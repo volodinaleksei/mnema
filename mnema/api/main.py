@@ -95,6 +95,40 @@ TEMPLATES_DIR = Path(__file__).parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 
+def _custom_openapi():
+    """P1-4: security scheme v OpenAPI — bez nego Swagger/ReDoc ne pokazuyut,
+    chto pri zadannom API_TOKEN marshruty trebuyut klyuch (middleware nesmyot
+    specifikatsiyu). Trebovanie opt-in: klyuch nuzhen tol'ko kogda API_TOKEN
+    nepust; iz'yatiya — AUTH_EXEMPT_PREFIXES."""
+    if app.openapi_schema:
+        return app.openapi_schema
+    from fastapi.openapi.utils import get_openapi
+    schema = get_openapi(title=app.title, version=app.version, routes=app.routes)
+    schema.setdefault("components", {})["securitySchemes"] = {
+        "ApiKeyAuth": {
+            "type": "apiKey", "in": "header", "name": "X-API-Key",
+            "description": "Znachenie API_TOKEN servera. Opt-in: trebuetsya, "
+                           "tol'ko kogda API_TOKEN ustanovlen; iz'yatiya: "
+                           "/health, /static/, /auth/, /confirm-end/.",
+        },
+        "BearerAuth": {
+            "type": "http", "scheme": "bearer",
+            "description": "Tot zhe API_TOKEN kak Bearer-token.",
+        },
+        "CookieAuth": {
+            "type": "apiKey", "in": "cookie", "name": "mnema_token",
+            "description": "Stavit GET /auth/login?token=<API_TOKEN> (30 dney).",
+        },
+    }
+    schema["security"] = [{"ApiKeyAuth": []}, {"BearerAuth": []},
+                          {"CookieAuth": []}]
+    app.openapi_schema = schema
+    return schema
+
+
+app.openapi = _custom_openapi
+
+
 # ---------------------------------------------------------- P1-4: perimetr auth
 # API_TOKEN pust (default) — auth vykluchen. Kak tol'ko postavlen — vse marsh-
 # ruty trebuyut X-API-Key (ali Bearer, ali cookie mnema_token iz /auth/login).

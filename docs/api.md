@@ -18,6 +18,38 @@ REST API сервиса `api` (FastAPI). Реализация: `mnema/api/main.p
   игнорируется — файл отдаётся целиком (`200`).
 - Ошибки: `404` — объект не найден, `409` — недопустимое состояние/переход,
   `400`/`422` — некорректные данные, `413` — превышен лимит размера.
+- Если на сервере задан `API_TOKEN` — все маршруты (кроме изъятий) требуют
+  ключ; см. «Авторизация». В Swagger UI (`/docs`) ключ вводится через
+  Authorize (ApiKeyAuth / Bearer / cookie).
+
+## Авторизация (API_TOKEN)
+
+Периметр включается опционально: пока `API_TOKEN` пуст (default) — доступ без
+ключа. Как только переменная установлена, middleware требует токен на всех
+маршрутах, кроме изъятий: `/health` (compose-healthcheck не знает токен),
+`/static/`, `/auth/` (сам вход), `/confirm-end/` (самодостаточный уникальный
+токен в ссылке письма).
+
+Способы передать токен (равнозначны, значение — `API_TOKEN` сервера):
+
+| Способ | Формат |
+|---|---|
+| Заголовок | `X-API-Key: <token>` |
+| Заголовок | `Authorization: Bearer <token>` |
+| Cookie | `mnema_token=<token>` (ставит `/auth/login`, 30 дней, httponly) |
+
+Без ключа:
+- `/api/*` и не-GET запросы → `401` `{"detail": "nedostupno: trebuetsya X-API-Key"}`;
+- GET HTML-навигация → `302` на `/auth/login`.
+
+### `GET /auth/login`
+
+Одностораничный вход оператора: `GET /auth/login?token=<token>` проверяет
+токен, ставит cookie `mnema_token` и редиректит на `/`. Неверный/пустой
+токен → `401` с формой ввода. При пустом `API_TOKEN` — редирект на `/` без
+действий. Защищённые эндпоинты, которые теперь требуют ключ при заданном
+`API_TOKEN`: в т.ч. `GET /api/jobs/{jid}/join-info` и `POST /api/alert`
+(web-bot и deploy guard передают `X-API-Key`).
 
 ## Статусы встречи (Job)
 
@@ -114,8 +146,9 @@ job переходит в `awaiting_llm` (этап LLM показывается 
 
 ### `GET /api/jobs/{jid}/join-info`
 
-Служебный эндпоинт для web-bot (только сетевой периметр): возвращает
-`{meeting_id, pwd, join_link, end_at}`; пароль берётся из secrets store.
+Служебный эндпоинт для web-bot: возвращает `{meeting_id, pwd, join_link,
+end_at}`; пароль берётся из secrets store. При заданном `API_TOKEN` требует
+ключ (`X-API-Key`, web-bot его передаёт); без ключа — `401`.
 
 ### `POST /api/jobs/{jid}/events`
 
@@ -501,6 +534,9 @@ maintenance по истечении `REVIEW_TIMEOUT_HOURS`; `mixed` — все �
 С `job_id` письмо получает тему/ссылку на задачу и кликабельную кнопку
 «Посмотреть экран совещания (noVNC)», если экранный слот встречи ещё жив
 (`ready`/`running` в `mnema:vnc_sessions`); без живой сессии — письмо без ссылки.
+Письмо отправляется в фоновом потоке (SMTP не блокирует HTTP-ответ), число
+повторов настраивается `NOTIFY_MAX_ATTEMPTS`. При заданном `API_TOKEN` требует
+ключ.
 Ответ: `{"queued": <notification_id|null>}`
 
 ---
@@ -520,6 +556,12 @@ maintenance по истечении `REVIEW_TIMEOUT_HOURS`; `mixed` — все �
 
 Проверяет: доступные возможности (LLM/ASR), состояние Zoom-сессии
 (последняя `SessionHealth`), доступность очереди (Redis ping).
+
+При недоступном Redis — `503` с тем же телом, где `"status": "degraded"` и
+`"queue": false` (healthcheck compose и мониторинг видят деградацию; раньше
+всегда был `200 "ok"` даже при мёртвой очереди). Возможности (llm/asr) в
+статус не входят: это capability, а не зависимость запуска. Эндпоинт изъят из
+периметра авторизации — работает и при заданном `API_TOKEN`.
 
 ---
 
@@ -541,7 +583,7 @@ maintenance по истечении `REVIEW_TIMEOUT_HOURS`; `mixed` — все �
 | `POST /jobs/{jid}/leave` | Выход из созвона (как `POST /api/jobs/{jid}/leave`) |
 | `POST /jobs/{jid}/vnc` | Экран встречи (как `POST /api/jobs/{jid}/vnc`) |
 | `POST /jobs/{jid}/rerun-llm` | Перезапуск LLM-анализа (только `done`/`awaiting_llm`, иначе `409`); повторный rerun не копит дубликаты в очереди — ждущая попытка переиспользуется |
-| `POST /jobs/import-ics` | Импорт встреч из ICS-файла (multipart `file`) → `{"imported": N}`; файл больше 64 МБ → `413` |
+| `POST /jobs/import-ics` | Импорт встреч из ICS-файла (multipart `file`) → `{"imported": N}`; файл больше 64 МБ → `413`; события с UID, уже присутствующим в БД (`jobs.ics_uid`), пропускаются — повторный импорт того же календаря не создаёт дублей |
 | `GET /jobs/upload` | Страница загрузки архива (`?job_id=`) |
 | `GET /jobs/{jid}` | Карточка встречи (стадии, события, протокол, reviews) |
 | `GET /jobs/{jid}/log` | Лог событий встречи |
@@ -561,12 +603,25 @@ maintenance по истечении `REVIEW_TIMEOUT_HOURS`; `mixed` — все �
   `POST /api/jobs/{jid}/status`, `/events`, `/finished`, читает
   `GET /api/jobs/{jid}/join-info`, шлёт `POST /api/alert`, при слепом
   детекторе уровня после `end_at` — `POST /api/jobs/{jid}/confirm-end`.
+  При заданном `API_TOKEN` передаёт `X-API-Key` (env `API_TOKEN` контейнера
+  web-bot).
   Потребляет redis-очередь salvage (`mnema:salvage`): по сигналу или при
   старте дособирает сырые webm-сегменты с диска в финальные файлы и шлёт
   `POST .../finished` (восстановление после падения, идемпотентно).
 - **worker** — берёт задачи из очереди (Redis); API с ним общается только
-  через очередь (`enqueue_job`) и общий volume `DATA_DIR`.
+  через очередь (`enqueue_job`) и общий volume `DATA_DIR`. Вход конвейера
+  (`run_orchestrate`) становится в выделенную очередь `prep` — тяжёлый ASR в
+  основной очереди не блокируется подготовительными этапами (VAD и пр.);
+  worker всегда слушает `prep` наряду с основной очередью.
 - **api maintenance** — `stalled_recording_watch`: job в `recording` без
   событий дольше `STALLED_RECORDING_MIN` → `rpush mnema:salvage` (событие
-  `salvage_requested`, без спама) + `review_timeout_check` (FT-28) +
-  ретраи выгрузки в SMB.
+  `salvage_requested`, без спама) + `stalled_processing_watch`: job в
+  `processing` без событий дольше `PROCESSING_STALL_MIN` (default 120) →
+  requeue из RQ `FailedJobRegistry`, при его пустоте — полный повторный
+  enqueue; после `PROCESSING_MAX_REQUEUES` (default 3) — `failed` + алерт
+  + `review_timeout_check` (FT-28) + `retention_purge` (`RETENTION_DAYS`,
+  default 180; 0 = выключено): чистка терминальных job'ов старше N дней
+  (строки БД + файлы, ≤50/тик) + ретраи выгрузки в SMB.
+  Команды stop/salvage/launch при недоступном Redis пишутся в таблицу
+  `pending_commands` и исполняются maintenance-циклом после восстановления
+  очереди; push запуска встречи ретраится каждые 60 с до исчерпания попыток.

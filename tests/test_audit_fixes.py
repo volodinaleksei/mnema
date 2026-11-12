@@ -539,3 +539,19 @@ def test_worker_queue_names_default_prep_first(monkeypatch):
     monkeypatch.delenv("WORKER_QUEUES", raising=False)
     import mnema.worker.main as wm
     assert wm._queue_names() == ["prep", "asr", "speaker", "structure"]
+
+
+# ------------------------------------------- P1-4 (docs): security scheme v OpenAPI
+def test_openapi_advertises_api_token_security(client):
+    r = client.get("/openapi.json")
+    assert r.status_code == 200
+    spec = r.json()
+    schemes = spec["components"]["securitySchemes"]
+    assert schemes["ApiKeyAuth"] == {
+        "type": "apiKey", "in": "header", "name": "X-API-Key",
+        "description": schemes["ApiKeyAuth"]["description"]}
+    assert schemes["BearerAuth"]["type"] == "http"
+    assert schemes["BearerAuth"]["scheme"] == "bearer"
+    assert schemes["CookieAuth"]["name"] == "mnema_token"
+    assert spec["security"] == [{"ApiKeyAuth": []}, {"BearerAuth": []},
+                                {"CookieAuth": []}]

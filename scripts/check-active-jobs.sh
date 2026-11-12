@@ -8,6 +8,8 @@
 # Aktivnyye statusy: launching, recording, uploading — v nikh web-bot derzhit
 # zhivoy brauzer, a `compose up -d --force-recreate web-bot` ubyet ego poserede
 # vstrechi (обрыв записи посреди встречи).
+# P1-2: + processing — `--force-recreate worker` uryvaet ASR/Diarizatsiyu na GPU
+# posered konveyera; job zavisal v processing bez vosstanovleniya.
 set -euo pipefail
 
 src="${1:--}"
@@ -26,7 +28,7 @@ except Exception:
 if not isinstance(jobs, list):
     sys.exit(2)
 
-ACTIVE = {"launching", "recording", "uploading"}
+ACTIVE = {"launching", "recording", "uploading", "processing"}
 bad = [j for j in jobs if isinstance(j, dict) and j.get("status") in ACTIVE]
 for j in bad:
     print("  #{} {}: {} (start {})".format(

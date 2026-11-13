@@ -278,11 +278,13 @@ salvage ubitogo web-bot) не даёт 409 — файлы перезаписыв
 `end_at` опционален. Ответ:
 `{"id", "topic", "status", "start_at", "end_at", "deduplicated": false}`.
 
-Идемпотентен по retry портала: повтор с тем же `title`+`start_at` (scheduled)
-возвращает уже созданную встречу с `"deduplicated": true`, дубликата нет.
+Идемпотентен по retry портала: повтор с тем же `title`+`start_at`, пока
+встреча живая (`scheduled`/`launching`/`recording`), возвращает уже созданную
+встречу с `"deduplicated": true`, дубликата нет.
 
 Ошибки: `400` — неизвестная комната; `409` — комната не настроена (нет пресета
-ссылок); `422` — пустое название, `end_at <= start_at`.
+ссылок с заголовком `Gold`/`Silver`/`VIP` — данные на сервере, см. AGENTS.md);
+`422` — пустое название, `end_at <= start_at`.
 
 ### `PATCH /api/planer/meetings`
 
@@ -316,8 +318,9 @@ salvage ubitogo web-bot) не даёт 409 — файлы перезаписыв
 `?title=…&date=YYYY-MM-DD&job_id=…`.
 
 Ответ `{id, topic, status, start_at, end_at, already_cancelled}`. Для
-запущенной записи (`launching`/`recording`) — отмена с остановкой web-bot
-(как cancel). Идемпотентен: уже `cancelled` → `already_cancelled: true`.
+запущенной записи (`launching`/`recording`/`uploading`) — отмена с остановкой
+web-bot и отменой незавершённых загрузок (как cancel). Идемпотентен: уже
+`cancelled` → `already_cancelled: true`.
 
 Ошибки: `404` — не найдена; `409` — несколько встреч по названию или статус,
 в котором отмена невозможна (`done`/`failed`).

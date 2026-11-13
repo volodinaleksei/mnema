@@ -45,6 +45,23 @@ def rooms(client):
     return client
 
 
+@pytest.fixture()
+def file_client(tmp_path, monkeypatch):
+    """Engine na faylovoy SQLite (pool razdelyayet soedineniya) — dlya paralel'nykh
+    zaprosov: v-memory StaticPool delit odno soedinenie sqlite na vse vetki."""
+    engine = create_engine(f"sqlite:///{tmp_path}/planer-race.sqlite",
+                           connect_args={"check_same_thread": False})
+    from mnema.core.db import Base, set_engine_for_test
+    Base.metadata.create_all(engine)
+    set_engine_for_test(engine)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ARCHIVE_DIR", str(tmp_path / "archive"))
+    from fastapi.testclient import TestClient
+    from mnema.api.main import app
+    with TestClient(app) as c:
+        yield c
+
+
 PLANER = dt.datetime(2026, 11, 20, 10, 0)  # naive = MSK = 07:00 UTC
 
 
@@ -111,6 +128,14 @@ def test_create_room_without_preset_409(client):
     assert r.status_code == 409
 
 
+def test_missing_room_presets_startup_check(client):
+    from mnema.core.planer_sync import missing_room_presets
+    assert missing_room_presets() == ["Gold", "Silver", "VIP"]
+    from mnema.core.presets_api import add_preset
+    add_preset(title="Gold", meeting_link="https://us02web.zoom.us/j/111111111")
+    assert missing_room_presets() == ["Silver", "VIP"]
+
+
 def test_create_empty_title_422(client, rooms):
     r = client.post("/api/planer/meetings", json=_body(title="   "))
     assert r.status_code == 422
@@ -128,6 +153,47 @@ def test_create_retry_deduplicates(client, rooms):
     assert again["deduplicated"] is True
     assert again["id"] == first["id"]
     jobs = [j for j in client.get("/api/jobs").json() if j["topic"] == "Planerka"]
+    assert len(jobs) == 1
+
+
+def test_create_retry_after_launch_deduplicates(client, rooms):
+    # set of dedup - zHivaya vstrecha: retry portala, dognavshiy zapusk, ne sodает dubl
+    jid = client.post("/api/planer/meetings", json=_body()).json()["id"]
+    assert client.post(f"/api/jobs/{jid}/status",
+                       json={"status": "launching"}).status_code == 200
+    again = client.post("/api/planer/meetings", json=_body()).json()
+    assert again["deduplicated"] is True
+    assert again["id"] == jid
+
+
+def test_concurrent_create_no_twins(file_client):
+    # parallel'nyye retry portala: SELECT dedupa + INSERT pod odnim lokom
+    import threading
+    from mnema.core.presets_api import add_preset
+    add_preset(title="Gold", meeting_link="https://us02web.zoom.us/j/111111111?pwd=goldpw")
+    add_preset(title="Silver", meeting_link="https://us02web.zoom.us/j/222222222?pwd=silvpw")
+    add_preset(title="VIP", meeting_link="https://us06web.zoom.us/j/333333333?pwd=vippw")
+
+    ids, errors = [], []
+
+    def post():
+        try:
+            r = file_client.post("/api/planer/meetings", json=_body())
+            if r.status_code != 200:
+                errors.append(AssertionError(f"HTTP {r.status_code}: {r.text}"))
+            else:
+                ids.append(r.json()["id"])
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=post) for _ in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    assert len(set(ids)) == 1
+    jobs = [j for j in file_client.get("/api/jobs").json() if j["topic"] == "Planerka"]
     assert len(jobs) == 1
 
 
@@ -220,6 +286,47 @@ def test_delete_disambiguates_by_date(client, rooms):
     assert r.status_code == 200
     assert r.json()["id"] == id2
     assert client.get(f"/api/jobs/{id1}").json()["status"] == "scheduled"
+
+
+def test_date_filter_deeper_than_limit(client, rooms):
+    # date is a SQL predicate: target found even when it is not in the freshest
+    # 10 rows of the title (the limit is only the ambiguity guard)
+    oldest = None
+    for n in range(14):  # 14 future meetings with the same title
+        jid = client.post("/api/planer/meetings", json=_body(
+            start_at=(PLANER + dt.timedelta(days=n + 1)).isoformat())).json()["id"]
+        oldest = jid if n == 0 else oldest
+    r = client.delete("/api/planer/meetings",
+                      params={"title": "Planerka", "date": "2026-11-21"})
+    assert r.status_code == 200, r.text
+    assert r.json()["id"] == oldest
+
+
+def test_delete_uploading_cancels_via_title(client, rooms):
+    # uploading — otsenyaemый status (cancel_job ego podderzhlivaet): otkaz
+    # po title i po job_id dolzhny sovpadat
+    jid = client.post("/api/planer/meetings", json=_body()).json()["id"]
+    assert client.post(f"/api/jobs/{jid}/status",
+                       json={"status": "uploading"}).status_code == 200
+    r = client.delete("/api/planer/meetings", params={"title": "Planerka"})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "cancelled"
+
+
+def test_delete_uploading_by_job_id_matches_title_path(client, rooms):
+    jid = client.post("/api/planer/meetings", json=_body()).json()["id"]
+    client.post(f"/api/jobs/{jid}/status", json={"status": "uploading"})
+    r = client.delete("/api/planer/meetings", params={"title": "x", "job_id": jid})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "cancelled"
+
+
+def test_patch_planer_error_status_shapes(client, rooms):
+    # exception_handler: PlanerError -> HTTP code v tom zhe formate, chto HTTPException
+    r = client.patch("/api/planer/meetings",
+                     json={"title": "", "start_at": PLANER.isoformat()})
+    assert r.status_code == 422
+    assert r.json() == {"detail": "Название встречи не может быть пустым"}
 
 
 def test_delete_started_recording_allowed(client, rooms):

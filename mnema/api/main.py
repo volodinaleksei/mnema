@@ -89,6 +89,14 @@ async def _lifespan(_app: FastAPI):
             log.info("rescheduled missed jobs: %s", n)
     except Exception as e:  # noqa: BLE001
         log.error("reschedule missed jobs failed: %s", e)
+    try:
+        from ..core.planer_sync import missing_room_presets
+        absent = missing_room_presets()
+        if absent:
+            log.warning("planer integration: нет пресетов ссылок для комнат: %s — "
+                        "POST /api/planer/meetings для них вернёт 409", ", ".join(absent))
+    except Exception as e:  # noqa: BLE001
+        log.error("planer presets check failed: %s", e)
     yield
 
 
@@ -814,34 +822,31 @@ def _planer_payload(job) -> dict:
             "start_at": job.start_at, "end_at": job.end_at}
 
 
+@app.exception_handler(PlanerError)
+async def planer_error_handler(_request: Request, exc: PlanerError):
+    """Edinyy mapping oshibok integracii v HTTP-kod (formats kak u HTTPException)."""
+    return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
+
+
 @app.post("/api/planer/meetings")
 def api_planer_create(body: PlanerMeetingIn):
-    try:
-        job, dedup = create_meeting(room=body.room, title=body.title,
-                                    start_at=body.start_at, end_at=body.end_at)
-    except PlanerError as e:
-        raise HTTPException(e.status, str(e))
+    job, dedup = create_meeting(room=body.room, title=body.title,
+                                start_at=body.start_at, end_at=body.end_at)
     return {**_planer_payload(job), "deduplicated": dedup}
 
 
 @app.patch("/api/planer/meetings")
 def api_planer_update(body: PlanerMeetingPatch):
-    try:
-        job = update_meeting(title=body.title, start_at=body.start_at,
-                             end_at=body.end_at, new_title=body.new_title,
-                             date=body.date, job_id=body.job_id)
-    except PlanerError as e:
-        raise HTTPException(e.status, str(e))
+    job = update_meeting(title=body.title, start_at=body.start_at,
+                         end_at=body.end_at, new_title=body.new_title,
+                         date=body.date, job_id=body.job_id)
     return _planer_payload(job)
 
 
 @app.delete("/api/planer/meetings")
 def api_planer_delete(title: str, date: dt.date | None = None,
                       job_id: int | None = None):
-    try:
-        job, already = cancel_meeting(title=title, date=date, job_id=job_id)
-    except PlanerError as e:
-        raise HTTPException(e.status, str(e))
+    job, already = cancel_meeting(title=title, date=date, job_id=job_id)
     return {**_planer_payload(job), "already_cancelled": already}
 
 

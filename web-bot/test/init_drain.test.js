@@ -32,6 +32,7 @@ function makeCtx() {
   class FakeAudioContext {
     constructor() { this.state = "running"; }
     resume() { this.state = "running"; return Promise.resolve(); }
+    close() { this.state = "closed"; return Promise.resolve(); }
     createMediaStreamDestination() { return { stream: new FakeMediaStream([{}]) }; }
     createAnalyser() {
       return { fftSize: 2048, connect() {},
@@ -197,4 +198,48 @@ test("gap po retention: dannye na kontse okna sohraneny (59 MB s b64)", async ()
   let gap = 0;
   for (const e of entries) if (e.gap) gap += e.len;
   assert.ok(gap >= 20 * 1024 * 1024);
+});
+
+test("__mnemaStopAll ostanavlivayet payplayn: rec.stop + ctx.close, stopped=true", async () => {
+  const t = makeCtx();
+  const rec = armPipeline(t);
+  rec.emit("AA");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(t.win.__mnemaStopAll(), true);
+  const st = t.win.__mnemaStatus();
+  assert.equal(st.stopped, true);
+  assert.equal(st.recording, false);
+  assert.equal(st.ctxState, "closed");
+  // sbrasyvannyy do stopa chunk ostayotsya drainable (ne destrukktivno)
+  const d = t.win.__mnemaDrain();
+  assert.ok(d.wins["1"], "chanki do stopa zhivy do ack");
+});
+
+test("posle __mnemaStopAll arm nie otkryvayet novoye okno", async () => {
+  const t = makeCtx();
+  armPipeline(t);
+  t.win.__mnemaStopAll();
+  const winBefore = t.win.__mnemaStatus().win;
+  t.win.__mnemaArm();
+  assert.equal(t.win.__mnemaStatus().win, winBefore, "okno ne otkryto");
+  assert.equal(t.win.__mnemaStatus().recording, false);
+});
+
+test("posle __mnemaStopAll revive nie ozhivlyayet payplayn", async () => {
+  const t = makeCtx();
+  armPipeline(t);
+  t.win.__mnemaStopAll();
+  assert.equal(t.win.__mnemaReviveIfStalled(), false);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(t.win.__mnemaStatus().win, 1, "novoye okno ne sozdano");
+  assert.equal(t.win.__mnemaStatus().recording, false);
+});
+
+test("novyy dokument s __mnemaStopped=true rozhdayetsya ostanovlennym (reload-guard)", () => {
+  const t = makeCtx();
+  t.win.__mnemaStopped = true;
+  const before = t.MediaRecorder.last;
+  t.win.__mnemaArm();
+  assert.equal(t.MediaRecorder.last, before || undefined, "MediaRecorder ne sozdan");
+  assert.equal(t.win.__mnemaStatus().win, 0);
 });

@@ -337,6 +337,55 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     }
   }, cfg.chunkFlushMs);
 
+  // Otdacha nakoplennogo iz vseh payplaynov na disk (route po oknam, okno 0 v
+  // korzinku). Idempotentno: povtorny drain bez ack dayet te zhe chanki.
+  async function drainAllFrames() {
+    let got = false;
+    for (const fr of page.frames()) {
+      try {
+        const d = await fr.evaluate(() =>
+          window.__mnemaDrain ? window.__mnemaDrain() : null).catch(() => null);
+        if (!d || !d.wins) continue;
+        for (const [wStr, entries] of Object.entries(d.wins)) {
+          const w = parseInt(wStr, 10);
+          if (!w || !entries || !entries.length) continue;
+          const rec = ensureSegFor(fr, w, d.docId);
+          if (rec.epochMs === undefined)
+            rec.epochMs = (d.epochs && d.epochs[w]) || Date.now();
+          let ackTo = 0;
+          for (const e of entries) {
+            try { ackTo = writeEntry(rec, e); got = true; } catch { break; }
+          }
+          await fr.evaluate(({ w: wN, upTo }) => {
+            try { window.__mnemaAck && window.__mnemaAck({ [wN]: upTo }); } catch (e) { /* */ }
+          }, { w, upTo: ackTo }).catch(() => {});
+        }
+      } catch { /* stranitsa uzhe mogla utochn */ }
+    }
+    if (got) state.lastChunksTs = Date.now();
+    return got;
+  }
+
+  // Pered graceful-vyhodom: shtatno ostanovit' MediaRecorder (rec.stop()
+  // sbrasyvaet nakoplennyy last-chunk v ondataavailable) i sdrenit' na disk,
+  // poka stranitsa Zoom eshche zhiva. Iначе Leave uryvaet potok na poluslove
+  // (neschitaemyy hvost poslednego raw.<n>_w<W>.webm), a native teardown
+  // mediastream pod zhivym MediaRecorder/AudioContext ronil node v libc
+  // (job 41/44: SIGSEGV za 0.3 s posle «ruchnoe zapreshchenie»).
+  state.stopRecorders = async function () {
+    // marker i dlya novyh dokumentov: esli Zoom peregruzit freym vo vremya
+    // vyhoda, novyy payplayn rozhdaetsya uze ostanovlennym
+    await page.addInitScript(() => { window.__mnemaStopped = true; }).catch(() => {});
+    for (const fr of page.frames()) {
+      await fr.evaluate(() => {
+        try { window.__mnemaStopAll && window.__mnemaStopAll(); } catch (e) { /* */ }
+      }).catch(() => {});
+    }
+    // dosborka b64 poslednego chunka (arrayBuffer()->then asinhronna)
+    await new Promise((r) => setTimeout(r, 1500));
+    await drainAllFrames();
+  };
+
   try {
     const attemptRes = await joinMeeting(page, cfg, state, onEvent, jobId);
     if (!attemptRes.ok) {
@@ -383,27 +432,7 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     }
 
     // ostannie chanki iz vseh payplaynov (route po oknam, okno 0 v korzinku)
-    for (const fr of page.frames()) {
-      try {
-        const d = await fr.evaluate(() =>
-          window.__mnemaDrain ? window.__mnemaDrain() : null).catch(() => null);
-        if (!d || !d.wins) continue;
-        for (const [wStr, entries] of Object.entries(d.wins)) {
-          const w = parseInt(wStr, 10);
-          if (!w || !entries || !entries.length) continue;
-          const rec = ensureSegFor(fr, w, d.docId);
-          if (rec.epochMs === undefined)
-            rec.epochMs = (d.epochs && d.epochs[w]) || Date.now();
-          let ackTo = 0;
-          for (const e of entries) {
-            try { ackTo = writeEntry(rec, e); } catch { break; }
-          }
-          await fr.evaluate(({ w: wN, upTo }) => {
-            try { window.__mnemaAck && window.__mnemaAck({ [wN]: upTo }); } catch (e) { /* */ }
-          }, { w, upTo: ackTo }).catch(() => {});
-        }
-      } catch { /* stranitsa uzhe mohla utochn */ }
-    }
+    await drainAllFrames();
 
     if (end.reason === "reload_exhausted") {
       // stranitsa umerla, no chast' zapisi uze na diske — chastichnaya zapis'
@@ -1270,6 +1299,7 @@ async function waitForEnd(page, cfg, state, onEvent) {
     if (d.leave) {
       onEvent(EVENT.ENDED,
         `тишина ${d.silenceMin.toFixed(1)} мин подряд (> ${cfg.silenceEndTimeoutMin}) — автовыход`);
+      await state.stopRecorders?.();
       await leaveMeetingGracefully(page, state, onEvent);
       return { reason: "silent_leave" };
     }
@@ -1285,9 +1315,13 @@ async function waitForEnd(page, cfg, state, onEvent) {
       state.lastChunksTs = Date.now(); // esli v zone — prodolzhaem zhidat'
     }
   }
-  // Ruchnaya ostanovka: graceful-wyhod iz sozwona (Leave -> подтверждение),
-  // dam vremya na poslednie chanki, posle chego finalize soberaet zapis'.
+  // Ruchnaya ostanovka: shtatno ostanavlivayem rekordery i sdrenyuem na disk
+  // PRI ZHIVOV ZOOM (do Leave), zato chto Leave uryvaet MediaRecorder na
+  // poluslove, a teardown pod zhivym rekorderom padal v libc (job 41/44).
+  // Zatem graceful-wyhod (Leave -> podtverzhdeniye), posle chego finalize
+  // soberaet zapis'.
   if (state.stopReason === "manual_leave") {
+    await state.stopRecorders?.();
     await leaveMeetingGracefully(page, state, onEvent);
     onEvent(EVENT.ENDED, "ручное завершение: выход из созвона");
     return { reason: "manual_leave" };
@@ -1398,11 +1432,21 @@ const INIT_SCRIPT = `
   let win = 0;
   const winEpochs = {};
   window.__mnemaGlobalArm = false;
+  // posle __mnemaStopAll (pered vyhodom iz sozwona) payplayn bolshe nie
+  // vozobnovlyaetsya: startWin/revive/arm gasyatsya flagom, chtoby teardown
+  // Zoom (Leave -> zakrytie PC/traek) nie lovilsya rekordyerom na zhivykh
+  // AudioContext/MediaRecorder — eto ronalo node v libc (job 41/44, SIGSEGV).
+  // Marker soidierzhitsya mezhdu dokumentami: Node pered vyhodom dodavlyaet
+  // addInitScript s window.__mnemaStopped = true, a novyy dokument (reload)
+  // uzhe rozhdaetsya ostanovlennym — poetomu ne peretyryvaem true-na-false.
+  window.__mnemaStopped = window.__mnemaStopped === true;
 
   function startWin() {
+    if (window.__mnemaStopped) return;
     if (!ctx) return;
     if (ctx.state === 'suspended') { ctx.resume().then(startWin).catch(() => {}); return; }
     const begin = () => {
+      if (window.__mnemaStopped) return;
       win += 1;
       winEpochs[win] = Date.now();
       winTotals[win] = 0;
@@ -1472,7 +1516,7 @@ const INIT_SCRIPT = `
   // vooruzheno. Ne chashche 60 s: za eto vremya odin restart uje v idyot.
   let reviving = false, lastReviveTs = 0;
   function revive() {
-    if (reviving || !window.__mnemaGlobalArm || win < 1) return;
+    if (reviving || window.__mnemaStopped || !window.__mnemaGlobalArm || win < 1) return;
     const healthy = rec && rec.state === 'recording' && ctx && ctx.state === 'running';
     if (healthy) return;
     if (ctx && ctx.state === 'closed') return; // novyye dorozhki peresozdut payplayn
@@ -1498,14 +1542,30 @@ const INIT_SCRIPT = `
   // Node kazhdy flush proveryaet zdorov'ye payplayna: umer MediaRecorder ili
   // zasp AudioContext pri vooruzhennom okne — restart s novym oknom.
   window.__mnemaReviveIfStalled = function () {
+    if (window.__mnemaStopped) return false;
     if (!window.__mnemaGlobalArm || win < 1) return false;
     const alive = rec && rec.state === 'recording' && ctx && ctx.state === 'running';
     if (!alive) revive();
     return !alive;
   };
 
+  // Ostanovit' payplayn PRZHDE vyhoda iz sozwona: rec.stop() sbrasyvaet
+  // nakoplennyy v MediaRecorder last-chunk (on popadaet v ondataavailable ->
+  // __mnemaChunks i budet otdranen Node), posle chego context zakryvaetsya.
+  // Bez etogo Leave v Zoom uryvaet potok na poluslove i razryvaet EBML
+  // (neschitaemyy hvost raw.<n>_w<W>.webm), a native teardown mediastream
+  // pod zhivym MediaRecorder ronil protsess (job 41/44).
+  window.__mnemaStopAll = function () {
+    window.__mnemaStopped = true;
+    try { if (rec && rec.state === 'recording') rec.stop(); } catch (e) { /* */ }
+    try { if (ctx && ctx.state !== 'closed') ctx.close(); } catch (e) { /* */ }
+    rec = null;
+    return true;
+  };
+
   window.__mnemaArm = function () {
     // arm odin raz na kontekst: esli uzhe pishem okno >=1 — nie pieriezazhyvat'
+    if (window.__mnemaStopped) return win;
     if (window.__mnemaGlobalArm) return win;
     window.__mnemaGlobalArm = true;
     startWin();
@@ -1513,7 +1573,7 @@ const INIT_SCRIPT = `
   };
 
   function ensurePipeline() {
-    if (ctx) return;
+    if (window.__mnemaStopped || ctx) return;
     ctx = new AudioContext();
     dest = ctx.createMediaStreamDestination();
     try {
@@ -1667,7 +1727,8 @@ const INIT_SCRIPT = `
   };
   window.__mnemaStatus = function () {
     return { tracks: window.__mnemaTracks, bytes: window.__mnemaTotal,
-             recording: rec && rec.state === 'recording',
+             recording: !!(rec && rec.state === 'recording'),
+             stopped: !!window.__mnemaStopped,
              ctxState: ctx && ctx.state, revives: window.__mnemaRevives || 0,
              micMixer: !!micMixerDest, win, startMs: winEpochs[win] || 0,
              unackedBytes: window.__mnemaChunks.reduce(

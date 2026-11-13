@@ -28,6 +28,8 @@ from ..core.models import (AudioFile, Job, Notification, PresetLink, Protocol,
                            Upload, VoiceProfile)
 from ..core.notify import NotifyService, safe_screenshot_path
 from ..core.pipeline import review_requests_resolved, transition
+from ..core.planer_sync import (PlanerError, cancel_meeting, create_meeting,
+                                update_meeting)
 from ..core.presets_api import add_preset, delete_preset, get_preset_join, list_presets
 from ..core.scheduler import import_ics, start_default_jobs
 from ..core.secrets_store import get_pwd
@@ -784,6 +786,63 @@ def api_alert(body: AlertIn, request: Request):
                    data=data)
     ns.dispatch_pending_async(limit=5)  # P2-9: SMTP vne HTTP
     return {"queued": n.id if n else None}
+
+
+# ------------------------------------------------- Integraciya s portalom planerok
+# portal.example.ru/meetings sozdaet/izmenyaet/udalyaet vstrechi v odnoy iz tryoh
+# Zoom-komnat (Room Gold/Silver/Vip -> presets Gold/Silver/VIP). Referens vstrechi
+# pri izmenenii/udalenii — nazvanie (+data) ili job_id ot POST.
+
+class PlanerMeetingIn(BaseModel):
+    room: str                      # "Room Gold" | "Room Silver" | "Room Vip"
+    title: str                     # nazvanie sobeshchaniya
+    start_at: dt.datetime          # naivnoe = MSK
+    end_at: dt.datetime | None = None
+
+
+class PlanerMeetingPatch(BaseModel):
+    title: str                     # tekushchee nazvanie dlya poiska
+    start_at: dt.datetime          # novoe vremya nachala (naivnoe = MSK)
+    end_at: dt.datetime | None = None
+    new_title: str | None = None   # pri переimenovanii
+    date: dt.date | None = None    # suzit' poisk po date (MSK)
+    job_id: int | None = None      # tochnaya ssylka vmesto poiska po nazvaniyu
+
+
+def _planer_payload(job) -> dict:
+    return {"id": job.id, "topic": job.topic, "status": job.status,
+            "start_at": job.start_at, "end_at": job.end_at}
+
+
+@app.post("/api/planer/meetings")
+def api_planer_create(body: PlanerMeetingIn):
+    try:
+        job, dedup = create_meeting(room=body.room, title=body.title,
+                                    start_at=body.start_at, end_at=body.end_at)
+    except PlanerError as e:
+        raise HTTPException(e.status, str(e))
+    return {**_planer_payload(job), "deduplicated": dedup}
+
+
+@app.patch("/api/planer/meetings")
+def api_planer_update(body: PlanerMeetingPatch):
+    try:
+        job = update_meeting(title=body.title, start_at=body.start_at,
+                             end_at=body.end_at, new_title=body.new_title,
+                             date=body.date, job_id=body.job_id)
+    except PlanerError as e:
+        raise HTTPException(e.status, str(e))
+    return _planer_payload(job)
+
+
+@app.delete("/api/planer/meetings")
+def api_planer_delete(title: str, date: dt.date | None = None,
+                      job_id: int | None = None):
+    try:
+        job, already = cancel_meeting(title=title, date=date, job_id=job_id)
+    except PlanerError as e:
+        raise HTTPException(e.status, str(e))
+    return {**_planer_payload(job), "already_cancelled": already}
 
 
 class SegmentPatch(BaseModel):

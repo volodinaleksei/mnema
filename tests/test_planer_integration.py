@@ -1,0 +1,232 @@
+"""Integraciya s portalom planerok (POST/PATCH/DELETE /api/planer/meetings).
+
+Redis niedostupen v testah — enqueue/stop padayut v no-op; komnaty — cherez
+presety Gold/Silver/VIP; vremya iz portala — naivnyye = MSK.
+"""
+import datetime as dt
+import os
+
+import pytest
+from sqlalchemy import StaticPool, create_engine
+
+os.environ.setdefault("ZOOM_PROFILE_DIR", "/tmp/test-zp")
+os.environ.setdefault("SMTP_HOST", "localhost")
+os.environ.setdefault("NOTIFY_EMAIL_TO", "ops@example.ru")
+os.environ.setdefault("ARCHIVE_DIR", "/tmp/test-archive")
+os.environ.setdefault("DATA_DIR", "/tmp/test-data")
+os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema-planer.sqlite")
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # zavedomo niet
+os.environ["LLM_BASE_URL"] = ""
+os.environ["ASR_BASE_URL"] = ""
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
+                           connect_args={"check_same_thread": False})
+    from mnema.core.db import Base, set_engine_for_test
+    Base.metadata.create_all(engine)
+    set_engine_for_test(engine)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ARCHIVE_DIR", str(tmp_path / "archive"))
+    from fastapi.testclient import TestClient
+    from mnema.api.main import app
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.fixture()
+def rooms(client):
+    """Tri komnaty nastroeny presetami, kak v boevoy konfiguracii."""
+    from mnema.core.presets_api import add_preset
+    add_preset(title="Gold", meeting_link="https://us02web.zoom.us/j/111111111?pwd=goldpw")
+    add_preset(title="Silver", meeting_link="https://us02web.zoom.us/j/222222222?pwd=silvpw")
+    add_preset(title="VIP", meeting_link="https://us06web.zoom.us/j/333333333?pwd=vippw")
+    return client
+
+
+PLANER = dt.datetime(2026, 11, 20, 10, 0)  # naive = MSK = 07:00 UTC
+
+
+def as_utc(value: str) -> dt.datetime:
+    """SQLite serializes naive (UTC) — privodim k aware UTC nedvusmyslenno."""
+    d = dt.datetime.fromisoformat(value)
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=dt.timezone.utc)
+    return d.astimezone(dt.timezone.utc)
+
+
+def _body(**over):
+    b = {"room": "Room Gold", "title": "Planerka",
+         "start_at": PLANER.isoformat(), "end_at": None}
+    b.update(over)
+    return b
+
+
+# ------------------------------------------------------------------ sozdanie
+
+def test_create_uses_room_preset_and_msk(client, rooms):
+    r = client.post("/api/planer/meetings", json=_body(end_at=(PLANER + dt.timedelta(hours=1)).isoformat()))
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["status"] == "scheduled"
+    assert j["deduplicated"] is False
+    assert as_utc(j["start_at"]) == dt.datetime(2026, 11, 20, 7, 0, tzinfo=dt.timezone.utc)
+    card = client.get(f"/api/jobs/{j['id']}").json()
+    assert card["topic"] == "Planerka"
+    detail = [e for e in card["events"] if e["event"] == "created"][0]["detail"]
+    assert "planer" in detail
+
+
+def test_created_job_uses_zoom_link_of_room(client, rooms):
+    jid = client.post("/api/planer/meetings", json=_body(room="Room Vip")).json()["id"]
+    info = client.get(f"/api/jobs/{jid}/join-info").json()
+    assert info["meeting_id"] == "333333333"
+    assert info["pwd"] == "vippw"
+
+
+def test_room_mapping_case_and_space_insensitive(client, rooms):
+    # "Room VIP" i "Room Vip " - odna komnata; pri odnom vremeni eto dedup
+    a = client.post("/api/planer/meetings",
+                    json=_body(room="Room VIP", title="A")).json()
+    b = client.post("/api/planer/meetings",
+                    json=_body(room="Room Vip ", title="A")).json()
+    assert a["id"] == b["id"] and b["deduplicated"] is True
+    # different rooms, same title -> different meetings
+    ids = {client.post("/api/planer/meetings", json=_body(
+        room=r, title="T",
+        start_at=(PLANER + dt.timedelta(days=n)).isoformat())).json()["id"]
+        for n, r in enumerate(["Room Gold", "Room silver"])}
+    assert len(ids) == 2
+
+
+def test_create_unknown_room_400(client, rooms):
+    r = client.post("/api/planer/meetings", json=_body(room="Zoom Bronze"))
+    assert r.status_code == 400
+    assert "Bronze" in r.json()["detail"]
+
+
+def test_create_room_without_preset_409(client):
+    r = client.post("/api/planer/meetings", json=_body())
+    assert r.status_code == 409
+
+
+def test_create_empty_title_422(client, rooms):
+    r = client.post("/api/planer/meetings", json=_body(title="   "))
+    assert r.status_code == 422
+
+
+def test_create_end_before_start_422(client, rooms):
+    r = client.post("/api/planer/meetings", json=_body(
+        end_at=(PLANER - dt.timedelta(minutes=5)).isoformat()))
+    assert r.status_code == 422
+
+
+def test_create_retry_deduplicates(client, rooms):
+    first = client.post("/api/planer/meetings", json=_body()).json()
+    again = client.post("/api/planer/meetings", json=_body()).json()
+    assert again["deduplicated"] is True
+    assert again["id"] == first["id"]
+    jobs = [j for j in client.get("/api/jobs").json() if j["topic"] == "Planerka"]
+    assert len(jobs) == 1
+
+
+# ------------------------------------------------------------------ izmenenie
+
+def test_update_by_title_changes_time(client, rooms):
+    jid = client.post("/api/planer/meetings", json=_body(
+        end_at=(PLANER + dt.timedelta(hours=1)).isoformat())).json()["id"]
+    new_start = PLANER + dt.timedelta(hours=2)
+    r = client.patch("/api/planer/meetings", json={
+        "title": "Planerka", "start_at": new_start.isoformat(),
+        "end_at": (new_start + dt.timedelta(hours=1)).isoformat()})
+    assert r.status_code == 200, r.text
+    assert r.json()["id"] == jid
+    assert as_utc(r.json()["start_at"]) == dt.datetime(2026, 11, 20, 9, 0, tzinfo=dt.timezone.utc)
+
+
+def test_update_with_new_title(client, rooms):
+    client.post("/api/planer/meetings", json=_body())
+    r = client.patch("/api/planer/meetings", json={
+        "title": "Planerka", "start_at": PLANER.isoformat(),
+        "new_title": "Planerka (perenesena)"})
+    assert r.status_code == 200
+    assert r.json()["topic"] == "Planerka (perenesena)"
+
+
+def test_update_not_found_404(client, rooms):
+    r = client.patch("/api/planer/meetings", json={
+        "title": "Net takoy", "start_at": PLANER.isoformat()})
+    assert r.status_code == 404
+
+
+def test_update_by_job_id(client, rooms):
+    jid = client.post("/api/planer/meetings", json=_body()).json()["id"]
+    r = client.patch("/api/planer/meetings", json={
+        "title": "lyuboe", "start_at": (PLANER + dt.timedelta(hours=3)).isoformat(),
+        "job_id": jid})
+    assert r.status_code == 200
+    assert r.json()["id"] == jid
+
+
+def test_update_started_meeting_422(client, rooms):
+    jid = client.post("/api/planer/meetings", json=_body()).json()["id"]
+    client.post(f"/api/jobs/{jid}/status", json={"status": "launching"})
+    client.post(f"/api/jobs/{jid}/status", json={"status": "recording"})
+    r = client.patch("/api/planer/meetings", json={
+        "title": "Planerka", "start_at": PLANER.isoformat()})
+    assert r.status_code == 422
+
+
+def test_update_end_before_start_422(client, rooms):
+    client.post("/api/planer/meetings", json=_body())
+    r = client.patch("/api/planer/meetings", json={
+        "title": "Planerka", "start_at": PLANER.isoformat(),
+        "end_at": (PLANER - dt.timedelta(minutes=1)).isoformat()})
+    assert r.status_code == 422
+
+
+# ------------------------------------------------------------------ udalenie
+
+def test_delete_by_title_cancels(client, rooms):
+    jid = client.post("/api/planer/meetings", json=_body()).json()["id"]
+    r = client.delete("/api/planer/meetings", params={"title": "Planerka"})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "cancelled"
+    assert r.json()["already_cancelled"] is False
+    assert client.get(f"/api/jobs/{jid}").json()["status"] == "cancelled"
+
+
+def test_delete_retry_idempotent(client, rooms):
+    client.post("/api/planer/meetings", json=_body())
+    client.delete("/api/planer/meetings", params={"title": "Planerka"})
+    r = client.delete("/api/planer/meetings", params={"title": "Planerka"})
+    assert r.status_code == 200
+    assert r.json()["already_cancelled"] is True
+
+
+def test_delete_not_found_404(client, rooms):
+    r = client.delete("/api/planer/meetings", params={"title": "Net takoy"})
+    assert r.status_code == 404
+
+
+def test_delete_disambiguates_by_date(client, rooms):
+    d2 = PLANER + dt.timedelta(days=1)
+    id1 = client.post("/api/planer/meetings", json=_body()).json()["id"]
+    id2 = client.post("/api/planer/meetings", json=_body(start_at=d2.isoformat())).json()["id"]
+    ambiguous = client.delete("/api/planer/meetings", params={"title": "Planerka"})
+    assert ambiguous.status_code == 409
+    r = client.delete("/api/planer/meetings", params={"title": "Planerka", "date": "2026-11-21"})
+    assert r.status_code == 200
+    assert r.json()["id"] == id2
+    assert client.get(f"/api/jobs/{id1}").json()["status"] == "scheduled"
+
+
+def test_delete_started_recording_allowed(client, rooms):
+    # udalenie iz portala nachavsheysya zapisi = otkaz s ostanovkoy web-bot
+    jid = client.post("/api/planer/meetings", json=_body()).json()["id"]
+    client.post(f"/api/jobs/{jid}/status", json={"status": "launching"})
+    client.post(f"/api/jobs/{jid}/status", json={"status": "recording"})
+    r = client.delete("/api/planer/meetings", params={"title": "Planerka"})
+    assert r.status_code == 200
+    assert r.json()["status"] == "cancelled"

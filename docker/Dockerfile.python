@@ -16,6 +16,7 @@ RUN if [ "$WITH_ASR" = "1" ]; then pip install --no-cache-dir -r requirements-as
 COPY mnema ./mnema
 COPY alembic.ini ./alembic.ini
 COPY alembic/ ./alembic/
+COPY config/ ./config/
 
 EXPOSE 8000
 CMD ["python", "-m", "mnema.api.main"]

@@ -15,6 +15,12 @@ services:
       # P2-7: `compose up` sam podnyimaet schyolku BDD (ran'she alembic zvalsya
       # tol'ko iz deploy-heredoc; pryamoy `up` na serve ostavlyal "no such column")
       - ALEMBIC_UPGRADE_ON_START=${ALEMBIC_UPGRADE_ON_START:-1}
+      # sopostavlenie komnat portala planerok -> preset (JSON {"Room Gold": "Gold"}).
+      # Pusto -> vstroeannyi default /app/config/planer_rooms.json (iz gita).
+      # Na serve mozhno pereopredelit' na postoyannyy untracked-fayl, napr.
+      # PLANER_ROOMS_FILE=/data/config/planer_rooms.json (sozdat' vnutri konteynera,
+      # pravka podhvatyvaetsya bez restarta; `git reset --hard` pri deploe ne zadet).
+      - PLANER_ROOMS_FILE=${PLANER_ROOMS_FILE:-}
       - EXPORT_DIR=${EXPORT_DIR:-}
       # vygruzka: obrezka tishiny po krayam kopii sharomy (0 - vykluchit')
       - EXPORT_TRIM_SILENCE=${EXPORT_TRIM_SILENCE:-1}

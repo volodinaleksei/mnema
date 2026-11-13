@@ -8,6 +8,10 @@
     "Room Vip"    -> пресет "VIP"
 
 Ссылка и пароль комнаты берутся из PresetLink (пароль — в secrets store).
+Сопоставление «комната портала -> заголовок пресета» — внешний JSON-файл
+(config/planer_rooms.json, путь — env PLANER_ROOMS_FILE); при отсутствии или
+битом файле — встроенный дефолт. Правка файла подхватывается без рестарта
+(кэш по mtime/size).
 При изменении/удалении встреча ищется по названию (опционально — за дату,
 локальный пояс) среди встреч, созданных интеграцией (created_by='planer').
 Наивные datetime из портала = локальное время (МСК), как в web-формах.
@@ -15,7 +19,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
+import logging
+import os
 import threading
+from pathlib import Path
 
 from sqlalchemy import select
 
@@ -25,12 +33,18 @@ from .models import Job
 from .presets_api import get_preset_join, list_presets
 from .tz import local_to_utc
 
+log = logging.getLogger("mnema.planer")
+
 # нормализованное название комнаты портала -> заголовок пресета ссылки Zoom
-ROOM_PRESETS = {
-    "Room gold": "Gold",
-    "Room silver": "Silver",
-    "Room vip": "VIP",
+# (fallback, когда внешний файл отсутствует/битый; основной источник — см. файл)
+DEFAULT_ROOM_PRESETS = {
+    "Room Gold": "Gold",
+    "Room Silver": "Silver",
+    "Room Vip": "VIP",
 }
+
+# путь по умолчанию: <корень репо>/config/planer_rooms.json (в контейнере /app/config)
+DEFAULT_ROOMS_FILE = Path(__file__).resolve().parents[2] / "config" / "planer_rooms.json"
 
 CREATED_BY = "planer"
 
@@ -58,28 +72,90 @@ class PlanerError(Exception):
         self.status = status
 
 
+_rooms_lock = threading.Lock()
+_rooms_cache: tuple | None = None  # (stamp, norm_map, raw_keys) | None
+
+
+def rooms_file_path() -> Path:
+    """Файл сопоставления комнат: env PLANER_ROOMS_FILE или config/planer_rooms.json."""
+    raw = (os.environ.get("PLANER_ROOMS_FILE") or "").strip()
+    return Path(raw) if raw else DEFAULT_ROOMS_FILE
+
+
 def _norm(value: str | None) -> str:
     return " ".join((value or "").strip().lower().split())
 
 
+def _parse_rooms_file(path: Path) -> tuple[dict[str, str], list[str]]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("ожидался JSON-объект {\"комната портала\": \"пресет\"}")
+    norm = {}
+    keys = []
+    for room, preset in raw.items():
+        room_s, preset_s = str(room).strip(), str(preset).strip()
+        if not room_s or not preset_s:
+            raise ValueError(f"пустая комната или пресет: {room!r}: {preset!r}")
+        norm[_norm(room_s)] = preset_s
+        keys.append(room_s)
+    if not norm:
+        raise ValueError("пустая карта комнат")
+    return norm, keys
+
+
+def load_room_map() -> tuple[dict[str, str], list[str]]:
+    """(normalized карта комнат->пресет, исходные названия комнат).
+
+    Источник — файл rooms_file_path(); правка подхватывается без рестарта
+    (кэш по mtime/size). Нет файла / битый JSON / пустая карта — warning и
+    встроенный DEFAULT_ROOM_PRESETS.
+    """
+    global _rooms_cache
+    path = rooms_file_path()
+    try:
+        st = path.stat()
+        stamp = (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        stamp = None
+    with _rooms_lock:
+        if _rooms_cache is not None and _rooms_cache[0] == stamp:
+            return _rooms_cache[1], _rooms_cache[2]
+        if stamp is None:
+            norm, keys = _norm_presets(DEFAULT_ROOM_PRESETS)
+        else:
+            try:
+                norm, keys = _parse_rooms_file(path)
+            except (OSError, ValueError) as e:
+                log.warning("planer rooms: не читается %s (%s) — "
+                            "использую встроенную карту комнат", path, e)
+                norm, keys = _norm_presets(DEFAULT_ROOM_PRESETS)
+        _rooms_cache = (stamp, norm, keys)
+        return norm, keys
+
+
+def _norm_presets(raw: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    return ({_norm(k): str(v).strip() for k, v in raw.items()}, list(raw))
+
+
 def _preset_for_room(room: str) -> str:
     """Заголовок пресета для комнаты портала; PlanerError если комната неизвестна."""
-    preset = ROOM_PRESETS.get(_norm(room))
+    norm, keys = load_room_map()
+    preset = norm.get(_norm(room))
     if preset is None:
         raise PlanerError(
-            f"Неизвестная комната: {room!r}. "
-            f"Допустимы: Room Gold, Room Silver, Room Vip", 400)
+            f"Неизвестная комната: {room!r}. Допустимы: {', '.join(keys)}", 400)
     return preset
 
 
 def missing_room_presets() -> list[str]:
-    """Заголовки пресетов комнат портала, для которых нет ссылки в preset_links.
+    """Заголовки пресетов из карты комнат, для которых нет ссылки в preset_links.
 
-    Пресеты Gold/Silver/VIP — данные на сервере (не миграция): без них POST
-    для комнаты отдаёт 409, и интеграция молча деградирует.
+    Пресеты (Gold/Silver/VIP по умолчанию) — данные на сервере (не миграция):
+    без них POST для комнаты отдаёт 409, и интеграция молча деградирует.
     """
-    titles = {_norm(p.title) for p in list_presets()}
-    return [t for t in dict.fromkeys(ROOM_PRESETS.values()) if _norm(t) not in titles]
+    norm, _ = load_room_map()
+    have = {_norm(p.title) for p in list_presets()}
+    return [t for t in dict.fromkeys(norm.values()) if _norm(t) not in have]
 
 
 def _room_join_info(room: str) -> tuple[str, str | None]:

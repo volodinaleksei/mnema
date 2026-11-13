@@ -34,6 +34,7 @@ RUN grep -vE '^torch(audio)?==' requirements-asr.txt > /tmp/asr-notorch.txt \
 COPY mnema ./mnema
 COPY alembic.ini ./alembic.ini
 COPY alembic/ ./alembic/
+COPY config/ ./config/
 
 # Dostupnost' CUDA proveryaetsya v runtime (worker log: torch.cuda.is_available()).
 

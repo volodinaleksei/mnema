@@ -329,6 +329,82 @@ def test_patch_planer_error_status_shapes(client, rooms):
     assert r.json() == {"detail": "Название встречи не может быть пустым"}
 
 
+# -------------------------------------------------- vneshniy fayl komnat
+
+ROOMS_JSON = '{"Room Platinum": "Platinum"}'
+
+
+def test_custom_rooms_file_room_resolves(client, tmp_path, monkeypatch):
+    rooms_file = tmp_path / "planer_rooms.json"
+    rooms_file.write_text(ROOMS_JSON, encoding="utf-8")
+    monkeypatch.setenv("PLANER_ROOMS_FILE", str(rooms_file))
+    from mnema.core.presets_api import add_preset
+    add_preset(title="Platinum", meeting_link="https://us02web.zoom.us/j/999999999?pwd=pltpw")
+    r = client.post("/api/planer/meetings", json=_body(room="Room Platinum"))
+    assert r.status_code == 200, r.text
+    info = client.get(f"/api/jobs/{r.json()['id']}/join-info").json()
+    assert info["meeting_id"] == "999999999"
+    # default rooms are gone when the external file is active
+    gone = client.post("/api/planer/meetings", json=_body(room="Room Gold", title="G"))
+    assert gone.status_code == 400
+    assert "Room Platinum" in gone.json()["detail"]
+
+
+def test_rooms_file_hot_reload(client, rooms, tmp_path, monkeypatch):
+    # pravka fil' podhvatyvaetsya bez restarta (kesh po mtime/size)
+    rooms_file = tmp_path / "rooms.json"
+    rooms_file.write_text(ROOMS_JSON, encoding="utf-8")
+    monkeypatch.setenv("PLANER_ROOMS_FILE", str(rooms_file))
+    assert client.post("/api/planer/meetings",
+                       json=_body(room="Room Gold", title="G")).status_code == 400
+    rooms_file.write_text('{"Room Gold": "Gold", "Room Platinum": "Platinum"}',
+                          encoding="utf-8")
+    r = client.post("/api/planer/meetings", json=_body(room="Room Gold", title="G"))
+    assert r.status_code == 200, r.text
+
+
+def test_rooms_file_case_insensitive(client, rooms, tmp_path, monkeypatch):
+    rooms_file = tmp_path / "rooms.json"
+    rooms_file.write_text('{"  Room VIP  ": "VIP"}', encoding="utf-8")
+    monkeypatch.setenv("PLANER_ROOMS_FILE", str(rooms_file))
+    r = client.post("/api/planer/meetings", json=_body(room="Room vip"))
+    assert r.status_code == 200, r.text
+
+
+def test_rooms_file_broken_json_falls_back(client, rooms, tmp_path, monkeypatch):
+    rooms_file = tmp_path / "rooms.json"
+    rooms_file.write_text("{ not json", encoding="utf-8")
+    monkeypatch.setenv("PLANER_ROOMS_FILE", str(rooms_file))
+    r = client.post("/api/planer/meetings", json=_body())  # default karta: Room Gold
+    assert r.status_code == 200, r.text
+
+
+def test_rooms_file_invalid_content_falls_back(client, rooms, tmp_path, monkeypatch):
+    rooms_file = tmp_path / "rooms.json"
+    rooms_file.write_text('{"Zoom X": "  "}', encoding="utf-8")  # pustyj preset
+    monkeypatch.setenv("PLANER_ROOMS_FILE", str(rooms_file))
+    r = client.post("/api/planer/meetings", json=_body())
+    assert r.status_code == 200, r.text
+
+
+def test_rooms_file_missing_falls_back(client, rooms, tmp_path, monkeypatch):
+    monkeypatch.setenv("PLANER_ROOMS_FILE", str(tmp_path / "nope.json"))
+    r = client.post("/api/planer/meetings", json=_body())
+    assert r.status_code == 200, r.text
+
+
+def test_missing_room_presets_uses_file(client, tmp_path, monkeypatch):
+    rooms_file = tmp_path / "rooms.json"
+    rooms_file.write_text('{"Room Platinum": "Platinum", "Room Gold": "Gold"}',
+                          encoding="utf-8")
+    monkeypatch.setenv("PLANER_ROOMS_FILE", str(rooms_file))
+    from mnema.core.planer_sync import missing_room_presets
+    assert missing_room_presets() == ["Platinum", "Gold"]
+    from mnema.core.presets_api import add_preset
+    add_preset(title="Gold", meeting_link="https://us02web.zoom.us/j/111111111")
+    assert missing_room_presets() == ["Platinum"]
+
+
 def test_delete_started_recording_allowed(client, rooms):
     # udalenie iz portala nachavsheysya zapisi = otkaz s ostanovkoy web-bot
     jid = client.post("/api/planer/meetings", json=_body()).json()["id"]

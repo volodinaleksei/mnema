@@ -1354,3 +1354,8 @@ def test_finished_done_status_ne_vozvraschaet_v_processing(client, tmp_path):
                     json={"webm_path": webm, "duration_s": 10.0, "sizes": {}})
     assert r.status_code == 200 and r.json().get("already") is True
     assert client.get(f"/api/jobs/{jid}").json()["status"] == "done"
+
+
+def test_protocol_unknown_format_rejected(client):
+    r = client.get("/api/protocols/1?format=bogus")
+    assert r.status_code == 400

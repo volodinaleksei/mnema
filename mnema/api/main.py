@@ -726,6 +726,8 @@ def api_job_vnc_close(jid: int):
 @app.get("/api/protocols/{pid}")
 def api_protocol(pid: int, format: str = "md"):
     from ..core.protocol_md import refresh_protocol
+    if format not in ("md", "docx", "json"):
+        raise HTTPException(400, "format: md|docx|json")
     if format in ("md", "docx"):
         refresh_protocol(pid)  # imena mogut utochnitsya posle publikacii
     with get_session() as s:

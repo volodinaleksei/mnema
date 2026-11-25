@@ -61,7 +61,7 @@ REST API сервиса `api` (FastAPI). Реализация: `mnema/api/main.p
 | `launching` | `recording`, `scheduled`, `cancelled`, `failed` |
 | `recording` | `processing`, `cancelled`, `failed` |
 | `uploading` | `processing`, `cancelled`, `failed` |
-| `processing` | `awaiting_llm`, `awaiting_review`, `done`, `failed` |
+| `processing` | `awaiting_llm`, `awaiting_review`, `done`, `failed`, `cancelled` |
 | `awaiting_llm` | `processing`, `done`, `failed` |
 | `awaiting_review` | `done`, `processing`, `failed` |
 | `done` | `processing` (rerun LLM) |

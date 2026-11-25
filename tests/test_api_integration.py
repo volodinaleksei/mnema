@@ -106,6 +106,17 @@ def test_cancel_scheduled(client):
     assert r.status_code == 200 and r.json()["status"] == "cancelled"
 
 
+def test_cancel_processing_job(client):
+    """Kнопка «Отменить» est' i u processing: DELETE ne dolzhen davat' 500."""
+    jid = client.post("/api/jobs", json={"meeting_id": "555666778"}).json()["id"]
+    for st in ("launching", "recording", "processing"):
+        assert client.post(f"/api/jobs/{jid}/status",
+                           json={"status": st}).status_code == 200
+    r = client.delete(f"/api/jobs/{jid}")
+    assert r.status_code == 200 and r.json()["status"] == "cancelled"
+    assert client.get(f"/api/jobs/{jid}").json()["status"] == "cancelled"
+
+
 def test_rename_job_updates_topic(client):
     jid = client.post("/api/jobs", json={"meeting_id": "111222333",
                                          "topic": "Staroe"}).json()["id"]

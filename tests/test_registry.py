@@ -74,3 +74,9 @@ def test_env_example_no_battle_placeholders():
     text = (ROOT / ".env.example").read_text(encoding="utf-8")
     for bad in ("changeme", "CHANGEME", "secret123"):
         assert bad not in text
+
+
+def test_preflight_exclude_skips_foreign_key():
+    errs = registry.preflight(env={}, exclude=("ZOOM_PROFILE_DIR",))
+    assert len(errs) == 3
+    assert all("ZOOM_PROFILE_DIR" not in e for e in errs)

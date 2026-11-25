@@ -71,7 +71,7 @@ def _alembic_upgrade_head() -> None:
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
-    errors = registry.preflight()
+    errors = registry.preflight(exclude=("ZOOM_PROFILE_DIR",))
     if errors:
         for e in errors:
             log.error("preflight error: %s", e)
@@ -1961,7 +1961,7 @@ def web_voices(request: Request):
 
 def main() -> None:
     import uvicorn
-    errors = registry.preflight()
+    errors = registry.preflight(exclude=("ZOOM_PROFILE_DIR",))
     if errors:
         for e in errors:
             log.error("preflight: %s", e)

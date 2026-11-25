@@ -532,18 +532,23 @@ def render_env_example() -> str:
 
 
 def preflight(services: tuple[str, ...] | None = None,
-              env: dict[str, str] | None = None) -> list[str]:
+              env: dict[str, str] | None = None,
+              exclude: tuple[str, ...] = ()) -> list[str]:
     """Proveryaet required-explicit (FT-38). Vozvrachaet spisok oshibok.
 
     Imenuet KLYUCH (ne znachenie) i govorit, gde vzyat primer.
     services: esli ukazan, proveryayutsya tol'ko klyuchi, kotorye chitaet servis
     (po podstroke v readers). Bez nego — vse.
+    exclude: klyuchi, kotorye etot servis ne chitaet (napr. ZOOM_PROFILE_DIR
+    dlya api): oni ne dolzhny blokirovat' ego start.
     """
     import os
     source = env if env is not None else dict(os.environ)
     errors: list[str] = []
     for block in REGISTRY:
         for k in block.keys:
+            if exclude and k.name in exclude:
+                continue
             if services and not any(s in k.readers for s in services):
                 continue
             if k.klass == REQUIRED:

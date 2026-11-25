@@ -20,7 +20,8 @@ from .notify import NotifyService
 log = logging.getLogger("mnema.pipeline")
 
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
-    "scheduled": {"launching", "cancelled", "failed", "uploading"},
+    "scheduled": {"launching", "processing", "cancelled", "failed",
+                  "uploading"},
     "launching": {"recording", "failed", "scheduled", "cancelled"},
     "recording": {"processing", "failed", "cancelled"},
     "uploading": {"processing", "failed", "cancelled"},

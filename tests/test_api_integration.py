@@ -1298,6 +1298,17 @@ def test_finished_idempotent_no_duplicate_rows(client, tmp_path):
         assert sorted(r.kind for r in rows) == ["wav", "webm"]
 
 
+def test_finished_from_scheduled_recovers_audio(client, tmp_path):
+    """Salvage do /status launching: syrye segmenty na diske est', status
+    ostalsya scheduled — finished ne dolzhen davat' 500."""
+    jid = client.post("/api/jobs", json={"meeting_id": "552255221"}).json()["id"]
+    webm = _touch(tmp_path, jid, "raw-sched.webm")
+    r = client.post(f"/api/jobs/{jid}/finished",
+                    json={"webm_path": webm, "duration_s": 5.0, "sizes": {}})
+    assert r.status_code == 200
+    assert client.get(f"/api/jobs/{jid}").json()["status"] == "processing"
+
+
 def test_finished_posle_failed_vozvrashchaet_v_processing(client, tmp_path):
     """Salvage upavshej zdachi: /finished iz failed -> processing +
     sobytie recording_recovered (dannye na diske — ASR prohodim)."""

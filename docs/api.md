@@ -57,7 +57,7 @@ REST API сервиса `api` (FastAPI). Реализация: `mnema/api/main.p
 
 | Текущий статус | Допустимые следующие |
 |---|---|
-| `scheduled` | `launching`, `uploading`, `cancelled`, `failed` |
+| `scheduled` | `launching`, `processing` (salvage `/finished`), `uploading`, `cancelled`, `failed` |
 | `launching` | `recording`, `scheduled`, `cancelled`, `failed` |
 | `recording` | `processing`, `cancelled`, `failed` |
 | `uploading` | `processing`, `cancelled`, `failed` |

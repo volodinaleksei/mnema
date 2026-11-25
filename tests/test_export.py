@@ -310,6 +310,30 @@ def test_retry_skips_exhausted_and_notifies(env, monkeypatch, tmp_path):
     assert not (tmp_path / "share" / "30.09.26").exists()
 
 
+def test_retry_notifies_exhausted_only_once(env, monkeypatch, tmp_path):
+    """Posle otpravki (status=sent) sleduyushchie maintenance-tiki ne dolzhny
+    sozdavat' novoe pis'mo kazhdye 5 minut."""
+    from mnema.core import export
+    from mnema.core.db import get_session
+    from mnema.core.models import Notification
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
+    monkeypatch.setenv("NOTIFY_EMAIL_TO", "ops@example.ru")
+    monkeypatch.setenv("NOTIFY_EVENTS", "job_export_failed=email")
+    (tmp_path / "share").mkdir()
+    jid = _mkjob(topic="Spam", ended_ts=DAY_UTC, status="processing",
+                 export_json={"attempts": 6})
+    _mk_audio(jid)
+    assert export.retry_pending_exports() == 0
+    with get_session() as s:
+        rows = s.scalars(select(Notification)).all()
+        assert len(rows) == 1
+        rows[0].status = "sent"
+        s.commit()
+    assert export.retry_pending_exports() == 0
+    with get_session() as s:
+        assert len(s.scalars(select(Notification)).all()) == 1
+
+
 def test_retry_noop_when_disabled(env, monkeypatch, tmp_path):
     from mnema.core import export
     jid = _mkjob(ended_ts=DAY_UTC)

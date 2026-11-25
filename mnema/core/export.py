@@ -402,6 +402,15 @@ def _notify_export_failed(job: Job) -> None:
     dedup = f"export_failed:{job.id}"
     try:
         from .notify import NotifyService
+        # Odno pis'mo na job navsegda, a ne na kazhdyy maintenance-tik:
+        # enqueue() dedupit tol'ko pending/digest, a sent-napisanie posle
+        # pervoy otpravki uzhe ne blokiruet novoe (bylo: spam kazhdye 5 min).
+        from .db import get_session
+        from .models import Notification
+        with get_session() as s:
+            if s.scalars(select(Notification).where(
+                    Notification.dedup_key == dedup)).first():
+                return
         NotifyService().enqueue(
             kind="job_export_failed",
             dedup_key=dedup,

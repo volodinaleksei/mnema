@@ -360,14 +360,15 @@ def test_schedule_job_for_push_retry_on_redis_down(db, monkeypatch):
                     replace_existing=False, kwargs=None):
             added.append({"id": id, "kwargs": kwargs, "fn": fn})
     monkeypatch.setattr("mnema.core.scheduler.get_scheduler", lambda: FakeScheduler())
+    jid = _mkjob("scheduled")
     future = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5)
-    assert jobs_launch.enqueue_launch(42, future) is True
-    assert any(i["id"] == "launch:42" for i in added)
+    assert jobs_launch.enqueue_launch(jid, future) is True
+    assert any(i["id"] == f"launch:{jid}" for i in added)
     # simulyuem srabatyvanie APScheduler: vyzovaem postavlennuyu fn s ee kwargs
-    item = next(i for i in added if i["id"] == "launch:42")
+    item = next(i for i in added if i["id"] == f"launch:{jid}")
     item["fn"](**item["kwargs"])
     # redis niz — vmesto propuska zadacha perezadana s retry-kwargs
-    retries = [i for i in added if i["id"] == "launch:42:retry"]
+    retries = [i for i in added if i["id"] == f"launch:{jid}:retry"]
     assert len(retries) == 1
     assert retries[0]["kwargs"]["remaining"] == 29
 
@@ -555,3 +556,4 @@ def test_openapi_advertises_api_token_security(client):
     assert schemes["CookieAuth"]["name"] == "mnema_token"
     assert spec["security"] == [{"ApiKeyAuth": []}, {"BearerAuth": []},
                                 {"CookieAuth": []}]
+

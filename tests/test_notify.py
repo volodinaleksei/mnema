@@ -470,3 +470,32 @@ def test_enqueue_job_failed_respects_notify_events(session, env_base,
     from mnema.core.models import Notification
     with session() as s:
         assert s.query(Notification).count() == 0
+
+
+def test_dispatch_is_serialized(monkeypatch):
+    """Dva potoka (maintenance + async) ne dolzhny odnovremenno vybirat' i
+    otpravlyat' odnu i tu zhe pending-stroku."""
+    import threading
+    import time
+    ns = NotifyService(sender=lambda m: None)
+    active = 0
+    max_active = 0
+    calls = 0
+
+    def fake(limit):
+        nonlocal active, max_active, calls
+        active += 1
+        max_active = max(max_active, active)
+        calls += 1
+        time.sleep(0.05)
+        active -= 1
+        return 1
+
+    monkeypatch.setattr(ns, "_dispatch_pending", fake)
+    threads = [threading.Thread(target=ns.dispatch_pending) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert calls == 4
+    assert max_active == 1

@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import smtplib
+import threading
 import ssl
 from email.message import EmailMessage
 from pathlib import Path
@@ -112,6 +113,9 @@ def job_failed_data(*, job_id: int, topic: str, meeting_id: str,
     if vnc_url:
         data["vnc_url"] = vnc_url
     return data
+
+
+_DISPATCH_LOCK = threading.Lock()
 
 
 class NotifyService:
@@ -248,6 +252,12 @@ class NotifyService:
         return msg
 
     def dispatch_pending(self, limit: int = 20) -> int:
+        """Serializuet dispatch vnutri processa: maintenance i async-potok
+        inache mogut vybrat' odnu pending-stroku i otpravit' pis'mo dvazhdy."""
+        with _DISPATCH_LOCK:
+            return self._dispatch_pending(limit)
+
+    def _dispatch_pending(self, limit: int) -> int:
         """Отдаёт письма-pending с retry/backoff (повторный вызов отлагает).
 
         P2-9: limит popytok nastroyaem (NOTIFY_MAX_ATTEMPTS); posle nego pismo

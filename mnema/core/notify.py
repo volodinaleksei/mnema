@@ -127,6 +127,8 @@ class NotifyService:
                            fail_reason: str, attempts: int,
                            attempted_at: dt.datetime | None = None,
                            screenshot_path: str | None = None) -> Notification | None:
+        if not should_notify("job_failed"):
+            return None
         dedup = f"job_failed:{job_id}:{fail_reason}"
         now = dt.datetime.now(dt.timezone.utc)
         cooldown_min = int(env("ALERT_COOLDOWN_MIN", "60") or 60)

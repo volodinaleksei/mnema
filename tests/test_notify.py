@@ -458,3 +458,15 @@ def test_job_failed_email_without_vnc_no_button(env_base, session, monkeypatch):
     html = _walk(ns.build_message(n), "text/html")[0].get_content()
     assert "noVNC" not in html
     assert "vnc.html" not in html
+
+
+def test_enqueue_job_failed_respects_notify_events(session, env_base,
+                                                   monkeypatch):
+    monkeypatch.setenv("NOTIFY_EVENTS", "protocol_ready=email")
+    ns = NotifyService(sender=lambda m: None)
+    n = ns.enqueue_job_failed(job_id=1, topic="T", meeting_id="1",
+                              fail_reason="timeout", attempts=1)
+    assert n is None
+    from mnema.core.models import Notification
+    with session() as s:
+        assert s.query(Notification).count() == 0

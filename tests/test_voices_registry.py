@@ -494,3 +494,19 @@ def test_profile_event_writes_match_stats(db_voice):
     with get_session() as s:
         st = s.get(VoiceProfile, vid).match_stats
         assert st["reverify_done"]["detail"] == "ok"
+
+
+def test_sample_embedding_failure_removes_uploaded_file(client, monkeypatch):
+    """P3: esli pyannote ne postroil embedding, ne ostavlyaem orphan-fayl."""
+    vid = _mk_profile(client)
+    monkeypatch.setattr("mnema.core.speaker.quality_gate",
+                        lambda p: (True, ""))
+    monkeypatch.setattr("mnema.core.speaker._embedding_backend",
+                        lambda: "pyannote")
+    monkeypatch.setattr("mnema.core.speaker.compute_embedding_for_file",
+                        lambda p: None)
+    r = client.post(f"/api/voice-profiles/{vid}/sample",
+                    files={"file": ("s.webm", b"fake", "audio/webm")})
+    assert r.status_code == 200 and r.json()["ok"] is False
+    d = Path(os.environ["DATA_DIR"]) / "voice_samples" / str(vid)
+    assert list(d.glob("sample_*.webm")) == []

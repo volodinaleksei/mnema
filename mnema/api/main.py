@@ -1234,6 +1234,7 @@ async def api_upload_sample(vid: int, file: UploadFile = File(...)):
     if _embedding_backend() == "pyannote":
         emb = await run_in_threadpool(compute_embedding_for_file, dest)
         if not emb:
+            dest.unlink(missing_ok=True)
             return {"ok": False,
                     "reason": "ne udalos' postroit' embedding (srabrable?)"}
         with get_session() as s:

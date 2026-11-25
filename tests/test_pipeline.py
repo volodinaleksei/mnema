@@ -30,6 +30,13 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("ASR_BASE_URL", "")         # not_configured
     monkeypatch.setenv("LLM_BASE_URL", "")         # not_configured
     monkeypatch.setenv("HF_TOKEN", "")
+    # Test dolzhen byt' germetichnym: dazhe esli v venv ustanovleny ASR-deps,
+    # ne gruzim real'nyy faster-whisper/pyannote (10 minut vmesto sekund).
+    monkeypatch.setattr(
+        "mnema.core.asr_client.transcribe_segments",
+        lambda wav, vad: [{"text": "тест", "lang": "ru", "confidence": 0.9}
+                          for _ in vad])
+    monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: None)
     return tmp_path
 
 

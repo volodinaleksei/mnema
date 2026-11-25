@@ -237,3 +237,29 @@ def test_reschedule_end_to_end_past_job_pushes_launch(db, monkeypatch):
     assert len(pushed) == 1
     assert pushed[0]["key"] == jobs_launch.LAUNCH_QUEUE_KEY
     assert pushed[0]["job_id"] == jid
+
+
+def test_stalled_launching_fails(db, monkeypatch):
+    from mnema.core import pipeline
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+
+    monkeypatch.setenv("LAUNCHING_STALL_MIN", "30")
+    jid = _mk_job("launching",
+                  dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1))
+    stops: list[tuple[int, str | None]] = []
+    monkeypatch.setattr("mnema.core.jobs_launch.request_stop",
+                        lambda jid, reason=None: stops.append((jid, reason)) or True)
+    assert pipeline.stalled_launching_watch() == 1
+    assert stops == [(jid, "launch_timeout")]
+    with get_session() as s:
+        job = s.get(Job, jid)
+        assert job.status == "failed"
+        assert job.fail_reason == "launch_timeout"
+
+
+def test_fresh_launching_not_failed(db, monkeypatch):
+    from mnema.core import pipeline
+    monkeypatch.setenv("LAUNCHING_STALL_MIN", "30")
+    _mk_job("launching", dt.datetime.now(dt.timezone.utc))
+    assert pipeline.stalled_launching_watch() == 0

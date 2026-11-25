@@ -425,6 +425,46 @@ def _requeue_failed(r, job_id: int) -> int:
     return requeued
 
 
+def stalled_launching_watch() -> int:
+    """Watchdog dlya 'launching': web-bot mog upast' do POST recording —
+    job navsegda zavisaet v aktivnom statuse i blokiruet deploy-guard.
+    Po istechenii LAUNCHING_STALL_MIN (30) stavim stop i perevodim v failed."""
+    try:
+        minutes = float(os.environ.get("LAUNCHING_STALL_MIN", "30") or 30)
+    except ValueError:
+        minutes = 30.0
+    if minutes <= 0:
+        return 0
+    now = dt.datetime.now(dt.timezone.utc)
+    with get_session() as s:
+        ids = [j.id for j in s.scalars(
+            select(Job).where(Job.status == "launching"))]
+    from . import jobs_launch
+    n = 0
+    for jid in ids:
+        with get_session() as s:
+            job = s.get(Job, jid)
+            if job is None or job.status != "launching":
+                continue
+            base = job.start_at or job.created_ts or now
+            if base.tzinfo is None:
+                base = base.replace(tzinfo=dt.timezone.utc)
+            if (now - base).total_seconds() / 60.0 < minutes:
+                continue
+        try:
+            jobs_launch.request_stop(jid, reason="launch_timeout")
+        except Exception:  # noqa: BLE001 — stop ne kritichen dlya perevoda
+            pass
+        try:
+            transition(jid, "failed", fail_reason="launch_timeout",
+                       event="launch_stalled",
+                       error=f"запуск не подтвердился за {int(minutes)} мин")
+            n += 1
+        except Exception:  # noqa: BLE001 — status uzhe smenilsya
+            pass
+    return n
+
+
 def stalled_processing_watch() -> dict:
     """P1-1: zalishchie `processing`. V pute shod pered nim (web-bot umer —
     sm. stalled_recording_watch), no esli ASR/Diar/LLM-jezhik umer vmeste s

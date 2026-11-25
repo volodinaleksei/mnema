@@ -195,6 +195,10 @@ REGISTRY: tuple[Block, ...] = (
             readers="api (maintenance_job)", when="watchdog recording",
             if_empty="20 min", comment="net eventov dolshe — v salvage-ochered'"
                     " (syryye segmenty -> final'nye fayly, POST finished)"),
+        Key("LAUNCHING_STALL_MIN", DEFAULTED, "30",
+            readers="api (maintenance_job)", when="watchdog launching",
+            if_empty="30 min", comment="web-bot ne soobshchil recording — "
+                    "stop + failed, chtoby job ne visel aktivnym vechno"),
         Key("MIN_FREE_DISK_MB", DEFAULTED, "100",
             readers="web-bot", when="disk-gard pri zapisi chankov",
             if_empty="100 MB", comment="padezh/IO oshibka -> alert + chanki"

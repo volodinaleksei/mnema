@@ -158,14 +158,18 @@ def digest_job() -> None:
 
 def maintenance_job() -> None:
     from .pipeline import (expire_confirm_end_requests, retention_purge,
-                           review_timeout_check, stalled_processing_watch,
-                           stalled_recording_watch)
+                           review_timeout_check, stalled_launching_watch,
+                           stalled_processing_watch, stalled_recording_watch)
     from .uploads import gc_stale_uploads
     review_timeout_check()
     try:
         expire_confirm_end_requests()
     except Exception:  # noqa: BLE001 — expiry ne dolzhen lonit' maintenance
         log.exception("expire_confirm_end_requests failed")
+    try:
+        stalled_launching_watch()
+    except Exception:  # noqa: BLE001 — watchdog ne dolzhen lonit' maintenance
+        log.exception("stalled_launching_watch failed")
     try:
         stalled_recording_watch()
     except Exception:  # noqa: BLE001 — watchdog ne dolzhen lonit' maintenance

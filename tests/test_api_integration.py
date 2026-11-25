@@ -287,7 +287,9 @@ def test_audio_range_request(tmp_path, monkeypatch):
     with TestClient(app) as c:
         # hand-in a job + wav + protocol to hit audio route via job
         jid = c.post("/api/jobs", json={"meeting_id": "700700700"}).json()["id"]
-        wavfile = tmp_path / "meeting.wav"
+        job_dir = tmp_path / "jobs" / str(jid)
+        job_dir.mkdir(parents=True, exist_ok=True)
+        wavfile = job_dir / "meeting.wav"
         _make_wav(wavfile)
         from mnema.core.db import get_session
         from mnema.core.models import AudioFile, Job
@@ -1224,9 +1226,45 @@ def test_protocol_md_two_voices_flag_not_trebuetsya_utochneniya(client):
     assert "[треб.уточнения]" not in text
 
 
-def _touch(path):
-    Path(path).write_bytes(b"\x1a\x45\xdf\xa3" + b"webm-fake" * 10)
-    return str(path)
+def _touch(tmp_path, jid, name):
+    d = Path(tmp_path) / "jobs" / str(jid)
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / name
+    p.write_bytes(b"\x1a\x45\xdf\xa3" + b"webm-fake" * 10)
+    return str(p)
+
+
+def test_finished_rejects_path_outside_job_dir(client, tmp_path):
+    """P1: /finished ne dolzhen registrirovat' proizvol'nye puti — inache
+    GET /audio otdaet lyuboy fayl servera."""
+    jid = client.post("/api/jobs", json={"meeting_id": "551155112"}).json()["id"]
+    client.post(f"/api/jobs/{jid}/status", json={"status": "launching"})
+    client.post(f"/api/jobs/{jid}/status", json={"status": "recording"})
+    outside = tmp_path / "secret.webm"
+    outside.write_bytes(b"secret")
+    r = client.post(f"/api/jobs/{jid}/finished",
+                    json={"webm_path": str(outside), "sizes": {}})
+    assert r.status_code == 400
+    from mnema.core.db import get_session
+    from mnema.core.models import AudioFile
+    from sqlalchemy import select
+    with get_session() as s:
+        assert s.scalars(select(AudioFile).where(AudioFile.job_id == jid)).all() == []
+    assert client.get(f"/api/jobs/{jid}/audio?format=webm").status_code == 404
+
+
+def test_audio_route_rejects_outside_path_from_db(client, tmp_path):
+    """Zashchita v glubinu: dazhe podlozhennaya v BDD AudioFile.path vne
+    kataloga joba ne otdaetsya."""
+    jid = client.post("/api/jobs", json={"meeting_id": "551155113"}).json()["id"]
+    outside = tmp_path / "secret.wav"
+    outside.write_bytes(b"secret")
+    from mnema.core.db import get_session
+    from mnema.core.models import AudioFile
+    with get_session() as s:
+        s.add(AudioFile(job_id=jid, kind="wav", path=str(outside)))
+        s.commit()
+    assert client.get(f"/api/jobs/{jid}/audio?format=wav").status_code == 404
 
 
 def test_finished_idempotent_no_duplicate_rows(client, tmp_path):
@@ -1235,8 +1273,8 @@ def test_finished_idempotent_no_duplicate_rows(client, tmp_path):
     jid = client.post("/api/jobs", json={"meeting_id": "551155111"}).json()["id"]
     client.post(f"/api/jobs/{jid}/status", json={"status": "launching"})
     client.post(f"/api/jobs/{jid}/status", json={"status": "recording"})
-    webm = _touch(tmp_path / "raw.webm")
-    wav = _touch(tmp_path / "meeting.wav")
+    webm = _touch(tmp_path, jid, "raw.webm")
+    wav = _touch(tmp_path, jid, "meeting.wav")
     body = {"webm_path": webm, "wav_path": wav, "duration_s": 12.5, "sizes": {}}
     assert client.post(f"/api/jobs/{jid}/finished", json=body).status_code == 200
     r2 = client.post(f"/api/jobs/{jid}/finished", json=body)
@@ -1257,7 +1295,7 @@ def test_finished_posle_failed_vozvrashchaet_v_processing(client, tmp_path):
     client.post(f"/api/jobs/{jid}/status", json={"status": "recording"})
     client.post(f"/api/jobs/{jid}/status",
                 json={"status": "failed", "fail_reason": "recording_lost"})
-    webm = _touch(tmp_path / "raw2.webm")
+    webm = _touch(tmp_path, jid, "raw2.webm")
     r = client.post(f"/api/jobs/{jid}/finished",
                     json={"webm_path": webm, "duration_s": 30.0, "sizes": {}})
     assert r.status_code == 200
@@ -1271,7 +1309,7 @@ def test_finished_done_status_ne_vozvraschaet_v_processing(client, tmp_path):
     jid = client.post("/api/jobs", json={"meeting_id": "553355333"}).json()["id"]
     client.post(f"/api/jobs/{jid}/status", json={"status": "launching"})
     client.post(f"/api/jobs/{jid}/status", json={"status": "recording"})
-    webm = _touch(tmp_path / "raw3.webm")
+    webm = _touch(tmp_path, jid, "raw3.webm")
     client.post(f"/api/jobs/{jid}/finished",
                 json={"webm_path": webm, "duration_s": 10.0, "sizes": {}})
     client.post(f"/api/jobs/{jid}/status", json={"status": "done"})

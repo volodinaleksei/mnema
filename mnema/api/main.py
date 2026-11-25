@@ -387,6 +387,32 @@ class FinishedIn(BaseModel):
     sizes: dict[str, int] | None = None
 
 
+def _data_root() -> Path:
+    return Path(os.environ.get("DATA_DIR", "/data")).resolve()
+
+
+def _job_dir(job_id: int) -> Path:
+    return (_data_root() / "jobs" / str(job_id)).resolve()
+
+
+def _path_in_job_dir(path: str | Path, job_id: int) -> bool:
+    """True esli put' (posle resolve) lezhit vnutri DATA_DIR/jobs/<id>."""
+    try:
+        return Path(path).resolve().is_relative_to(_job_dir(job_id))
+    except OSError:
+        return False
+
+
+def _safe_job_audio_path(value: str | None, job_id: int) -> str | None:
+    """Prinimaem tol'ko puti vnutri kataloga etogo joba (zashchita ot chteniya
+    proizvol'nyh faylov cherez /finished -> /audio)."""
+    if not value:
+        return None
+    if not _path_in_job_dir(value, job_id):
+        raise HTTPException(400, "audio path vne kataloga joba")
+    return str(Path(value).resolve())
+
+
 @app.post("/api/jobs/{jid}/finished")
 def api_job_finished(jid: int, body: FinishedIn):
     """web-bot soobschaet o zavershenii zapisi: audio_files + processing (FT-34).
@@ -402,7 +428,10 @@ def api_job_finished(jid: int, body: FinishedIn):
         recoverable = job.status == "failed"
         already = job.status not in ("recording", "launching", "scheduled",
                                      "failed")
-    register_recording_finished(jid, webm_path=body.webm_path, duration_s=body.duration_s)
+    webm_path = _safe_job_audio_path(body.webm_path, jid)
+    wav_path = _safe_job_audio_path(body.wav_path, jid)
+    mp3_path = _safe_job_audio_path(body.mp3_path, jid)
+    register_recording_finished(jid, webm_path=webm_path, duration_s=body.duration_s)
     sizes = body.sizes or {}
 
     def _add(kind: str, path: str | None) -> None:
@@ -416,8 +445,8 @@ def api_job_finished(jid: int, body: FinishedIn):
                 s.add(AudioFile(job_id=jid, kind=kind, path=path,
                                 bytes=sizes.get(kind), duration_s=body.duration_s))
                 s.commit()
-    _add("wav", body.wav_path)
-    _add("mp3", body.mp3_path)
+    _add("wav", wav_path)
+    _add("mp3", mp3_path)
     if already:
         return {"ok": True, "already": True}
     from ..core.pipeline import TransitionRace
@@ -756,9 +785,11 @@ def _serve_audio(job_id: int, fmt: str, request: Request | None):
     with get_session() as s:
         a = s.scalars(select(AudioFile).where(
             AudioFile.job_id == job_id, AudioFile.kind == fmt)).first()
-    if a is None or not Path(a.path).exists():
+    if a is None or not _path_in_job_dir(a.path, job_id):
         raise HTTPException(404, f"аудио {fmt} отсутствует")
-    path = Path(a.path)
+    path = Path(a.path).resolve()
+    if not path.exists():
+        raise HTTPException(404, f"аудио {fmt} отсутствует")
     mime = {"mp3": "audio/mpeg", "wav": "audio/wav", "webm": "audio/webm"}[fmt]
     return _serve_path(path, mime, request)
 

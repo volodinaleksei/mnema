@@ -82,6 +82,21 @@ def test_create_job_from_invite_link(client):
     assert ji["meeting_id"] == "9814832357" and ji["pwd"] == "abc"
 
 
+def test_create_job_from_raw_meeting_id_keeps_join_link_empty(client):
+    """UI razreshaet vvodit' nomer vstrechi: on ne dolzhen popadat' v
+    join_link kak est' (web-bot togda delaet page.goto('123456789'))."""
+    r = client.post("/api/jobs", json={
+        "meeting_link": "123456789", "topic": "Po nomeru"})
+    assert r.status_code == 200
+    jid = r.json()["id"]
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    with get_session() as s:
+        job = s.get(Job, jid)
+        assert job.zoom_meeting_id == "123456789"
+        assert job.join_link is None
+
+
 def test_job_lifecycle_events(client):
     jid = client.post("/api/jobs", json={
         "meeting_id": "123456789", "topic": "T"}).json()["id"]

@@ -568,7 +568,9 @@ async function joinMeeting(page, cfg, state, onEvent, jobId) {
 
 function joinUrlFromMeta(cfg, meta) {
   // Pryamoy prioglashatel'nyy ssylki (PMN /my/..., /j/...) s parolem.
-  if (meta.join_link) {
+  // Zashchita ot staryh zapisey s chistym nomerom v join_link: golyy ID —
+  // ne URL, page.goto on nikogda не otkroet. Togda stroim URL iz shablona.
+  if (meta.join_link && /^https?:\/\//i.test(String(meta.join_link))) {
     let u = meta.join_link;
     if (meta.pwd && !/[?&]pwd=/.test(u)) {
       u += (u.includes("?") ? "&" : "?") + "pwd=" + encodeURIComponent(meta.pwd);

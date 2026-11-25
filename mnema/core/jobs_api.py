@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 from pathlib import Path
 
 from sqlalchemy import select
@@ -10,6 +11,18 @@ from .db import get_session
 from .models import Job, Protocol, ReviewRequest, SessionEvent
 from .secrets_store import delete_pwd, store_pwd
 from .zoom_link import extract_meeting_id, normalize_join_link
+
+
+def _stored_join_link(meeting_link: str | None) -> str | None:
+    """join_link — tol'ko nastoyashchiy URL. Chistyy nomer vstrechi (9–11
+    cifr) ostavlyaem pustym: web-bot sam soberyot URL iz RECORDER_URL_TEMPLATE.
+    Inache page.goto('123456789') padal (podderzhivaemyy vvod lomal zapis')."""
+    if not meeting_link:
+        return None
+    value = meeting_link.strip()
+    if re.fullmatch(r"\d{9,11}", value):
+        return None
+    return normalize_join_link(value)
 
 
 def create_job(*, meeting_link: str | None = None, meeting_id: str | None = None,
@@ -32,7 +45,7 @@ def create_job(*, meeting_link: str | None = None, meeting_id: str | None = None
             if dup is not None:
                 raise ValueError(f"vstrecha s UID {ics_uid} uzhe importirovana (job #{dup.id})")
     pwd = pwd or extracted_pwd
-    join_link = normalize_join_link(meeting_link) if meeting_link else None
+    join_link = _stored_join_link(meeting_link)
     if start_at is not None and start_at.tzinfo is None:
         from .tz import local_to_utc
         start_at = local_to_utc(start_at)  # naivnyj vzor = lokal'noe vremya operatora
@@ -163,7 +176,7 @@ def update_job(job_id: int, *, meeting_link: str = "", pwd: str = "",
         if meeting_link:
             mid, extracted_pwd = extract_meeting_id(meeting_link)
             job.zoom_meeting_id = mid
-            job.join_link = normalize_join_link(meeting_link)
+            job.join_link = _stored_join_link(meeting_link)
         new_pwd = pwd or extracted_pwd
         if new_pwd:
             if job.pwd_ref:

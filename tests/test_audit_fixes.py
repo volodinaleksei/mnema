@@ -557,3 +557,30 @@ def test_openapi_advertises_api_token_security(client):
     assert spec["security"] == [{"ApiKeyAuth": []}, {"BearerAuth": []},
                                 {"CookieAuth": []}]
 
+
+def test_retention_purges_auxiliary_tables(db, monkeypatch):
+    from mnema.core.db import get_session
+    from mnema.core.models import (ConfirmEndRequest, Job, Notification,
+                                   PendingCommand, SessionHealth)
+    old = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=400)
+    with get_session() as s:
+        j = Job(topic="recent", status="done")
+        s.add(j)
+        s.flush()
+        s.add(Notification(kind="job_failed", subject="s", body="b",
+                           to_addr="ops@example.ru", status="sent",
+                           created_ts=old))
+        s.add(SessionHealth(ok=True, checked_ts=old))
+        s.add(PendingCommand(cmd="stop", job_id=j.id, status="pushed",
+                             created_ts=old))
+        s.add(ConfirmEndRequest(job_id=j.id, token="old-token",
+                                status="expired", created_ts=old))
+        s.commit()
+    monkeypatch.setenv("RETENTION_DAYS", "180")
+    from mnema.core.pipeline import retention_purge
+    assert retention_purge() == 0  # job svezhiy
+    with get_session() as s:
+        assert s.query(Notification).count() == 0
+        assert s.query(SessionHealth).count() == 0
+        assert s.query(PendingCommand).count() == 0
+        assert s.query(ConfirmEndRequest).count() == 0

@@ -566,7 +566,8 @@ def retention_purge() -> int:
         return 0
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
     from .models import (AudioFile, ConfirmEndRequest, PendingCommand,
-                         Protocol, ReviewRequest, Segment, Upload)
+                         Notification, Protocol, ReviewRequest, Segment,
+                         SessionHealth, Upload)
     purged = 0
     with get_session() as s:
         jobs = s.scalars(select(Job).where(
@@ -612,6 +613,25 @@ def retention_purge() -> int:
                 pass
             s.delete(j)
             purged += 1
+        # Ne tol'ko joby: zhurnal pisem, health-cron i fallback-komandy
+        # zhivut v otdel'nyh tablitsah i ranshe rosli vechno.
+        for n in s.scalars(select(Notification).where(
+                Notification.created_ts < cutoff,
+                Notification.status.in_(("sent", "error", "suppressed",
+                                         "digest")))).all():
+            s.delete(n)
+        for h in s.scalars(select(SessionHealth).where(
+                SessionHealth.checked_ts < cutoff)).all():
+            s.delete(h)
+        for pc in s.scalars(select(PendingCommand).where(
+                PendingCommand.created_ts < cutoff,
+                PendingCommand.status.in_(("pushed", "expired")))).all():
+            s.delete(pc)
+        for ce in s.scalars(select(ConfirmEndRequest).where(
+                ConfirmEndRequest.created_ts < cutoff,
+                ConfirmEndRequest.status.in_(("confirmed", "cancelled",
+                                              "expired")))).all():
+            s.delete(ce)
         s.commit()
     if purged:
         log.info("retention: udaleno jobov starshe %s dney: %s", days, purged)

@@ -1177,6 +1177,12 @@ def api_delete_profile(vid: int):
                 Path(p).unlink(missing_ok=True)
             except OSError:
                 pass
+        # ReviewRequest.candidate_profile_id — FK bez ON DELETE: na Postgres
+        # udalenie profilya s istoriey sravneniy upalo by. Istoriyu ostavlyaem,
+        # ssylku na udalennyy profil' — obnulyaem.
+        for r in s.scalars(select(ReviewRequest).where(
+                ReviewRequest.candidate_profile_id == vid)).all():
+            r.candidate_profile_id = None
         s.delete(v)
         s.commit()
     return {"ok": True}

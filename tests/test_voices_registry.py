@@ -510,3 +510,19 @@ def test_sample_embedding_failure_removes_uploaded_file(client, monkeypatch):
     assert r.status_code == 200 and r.json()["ok"] is False
     d = Path(os.environ["DATA_DIR"]) / "voice_samples" / str(vid)
     assert list(d.glob("sample_*.webm")) == []
+
+
+def test_delete_profile_clears_review_references(client):
+    """FK review_requests.candidate_profile_id bez ON DELETE: pered udaleniem
+    profilya ssylki nado obnulit' (inache Postgres otklonit DELETE)."""
+    vid = _mk_profile(client)
+    jid = client.post("/api/jobs", json={"meeting_id": "620620620"}).json()["id"]
+    _mk_review_row(client, vid, jid)
+    assert client.delete(f"/api/voice-profiles/{vid}").status_code == 200
+    from mnema.core.db import get_session
+    from mnema.core.models import ReviewRequest, VoiceProfile
+    with get_session() as s:
+        assert s.get(VoiceProfile, vid) is None
+        rows = s.scalars(select(ReviewRequest).where(
+            ReviewRequest.job_id == jid)).all()
+        assert rows and all(r.candidate_profile_id is None for r in rows)

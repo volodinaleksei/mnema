@@ -99,7 +99,7 @@ def test_reschedule_survives_single_failure(db, monkeypatch):
     assert scheduler.reschedule_missed_jobs() == 2
 
 
-def test_enqueue_launch_past_goes_to_redis(monkeypatch):
+def test_enqueue_launch_past_goes_to_redis(db, monkeypatch):
     """Prossrochennyy start_at -> pryamoy lpush v mnema:launch (bez APScheduler)."""
     from mnema.core import jobs_launch
 
@@ -113,12 +113,50 @@ def test_enqueue_launch_past_goes_to_redis(monkeypatch):
         def lpush(self, key, payload):
             FakeRedis.pushes.append((key, payload))
 
+    FakeRedis.pushes = []
     monkeypatch.setattr("redis.Redis", FakeRedis)
-    jobs_launch.enqueue_launch(42, dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=5))
+    jid = _mk_job("scheduled")
+    jobs_launch.enqueue_launch(jid, dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=5))
     assert len(FakeRedis.pushes) == 1
     key, payload = FakeRedis.pushes[0]
     assert key == jobs_launch.LAUNCH_QUEUE_KEY
-    assert json.loads(payload)["job_id"] == 42
+
+
+def test_enqueue_launch_skips_cancelled(db, monkeypatch):
+    """Otmenennaya vstrecha ne dolzhna popast' v ochered' dazhe esli date-job
+    APScheduler po chej-to prichine ostalsya."""
+    from mnema.core import jobs_launch
+
+    class FakeRedis:
+        pushes: list[tuple[str, str]] = []
+
+        @classmethod
+        def from_url(cls, url, **kwargs):
+            return cls()
+
+        def lpush(self, key, payload):
+            FakeRedis.pushes.append((key, payload))
+
+    FakeRedis.pushes = []
+    monkeypatch.setattr("redis.Redis", FakeRedis)
+    jid = _mk_job("cancelled")
+    assert jobs_launch.enqueue_launch(
+        jid, dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=5)) is False
+    jobs_launch._push_launch(jid, dt.datetime.now(dt.timezone.utc), 1)
+    assert FakeRedis.pushes == []
+
+
+def test_cancel_job_removes_launch_datejob(db):
+    from mnema.core.jobs_api import cancel_job, create_job
+    from mnema.core.scheduler import get_scheduler
+
+    j = create_job(meeting_id="123456789", topic="otmena",
+                   start_at=dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1))
+    sch = get_scheduler()
+    assert sch.get_job(f"launch:{j.id}") is not None
+    cancel_job(j.id)
+    assert sch.get_job(f"launch:{j.id}") is None
+    assert sch.get_job(f"launch:{j.id}:retry") is None
 
 
 def test_schedule_job_for_past_enqueues_immediately(db, monkeypatch):

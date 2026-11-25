@@ -81,6 +81,17 @@ def fail_if_room_busy(job_id: int) -> bool:
     return True
 
 
+def _job_is_scheduled(job_id: int) -> bool:
+    """Zapuskat' mozhno tol'ko status scheduled. Zashchita ot otmenennoj/
+    uzhe zapushchennoj vstrechi: date-job APScheduler perezhivaet cancel."""
+    try:
+        with get_session() as s:
+            job = s.get(Job, job_id)
+            return job is not None and job.status == "scheduled"
+    except Exception:  # noqa: BLE001 — net BDD: ne pushat' vslepuu
+        return False
+
+
 def _push_launch(job_id: int, run_at: dt.datetime,
                  remaining: int) -> None:
     """Odna popytka push + (P1-3) retry cherez 60 s pri redis-blip. Vmesto
@@ -90,6 +101,9 @@ def _push_launch(job_id: int, run_at: dt.datetime,
     gromkiy log."""
     import logging
     log = logging.getLogger("mnema.jobs_launch")
+    if not _job_is_scheduled(job_id):
+        log.info("launch #%s: status ne scheduled — push otmenen", job_id)
+        return
     if fail_if_room_busy(job_id):
         return
     if _queue_push(LAUNCH_QUEUE_KEY,
@@ -126,6 +140,8 @@ def enqueue_launch(job_id: int, run_at: dt.datetime) -> bool:
     momentu starta komnata zanyata nashey zhe idushchey zapisyu, job failitsya
     i v ochered' NE popadaet. P1-3: otkaz redis bol'she ne tishiy loss —
     _push_launch peresozdayaet sebya s retry."""
+    if not _job_is_scheduled(job_id):
+        return False
     now = dt.datetime.now(dt.timezone.utc)
     delay = (run_at - now).total_seconds()
     retries = int(os.environ.get("LAUNCH_PUSH_RETRIES", "30") or 30)
@@ -236,6 +252,11 @@ def drain_pending_commands(limit: int = 20) -> int:
         for pc in rows:
             job = s.get(Job, pc.job_id)
             if job is None or job.status in ("done", "cancelled", "failed"):
+                pc.status = "expired"
+                continue
+            if pc.cmd == "launch" and job.status != "scheduled":
+                # zapusk uzhe sostoyalsya / otmenen / v obrabotke — povtornyy
+                # launch sozdal by vtoroy zahod v sozvon
                 pc.status = "expired"
                 continue
             key = {"stop": STOP_QUEUE_KEY,

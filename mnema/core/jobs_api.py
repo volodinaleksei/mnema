@@ -64,6 +64,21 @@ def create_job(*, meeting_link: str | None = None, meeting_id: str | None = None
     return job
 
 
+def _remove_launch_jobs(job_id: int) -> None:
+    """Ubrat' otlozhennye push-i zapuska: inache otmenennaya vstrecha vse
+    ravno popadet v ochered' web-bot po date-jobu APScheduler."""
+    try:
+        from .scheduler import get_scheduler
+        sch = get_scheduler()
+        for jid in (f"launch:{job_id}", f"launch:{job_id}:retry"):
+            try:
+                sch.remove_job(jid)
+            except Exception:  # noqa: BLE001 — taska net / scheduler ne zapushchen
+                pass
+    except Exception:  # noqa: BLE001 — net scheduler: otlozhennyh taskov net
+        pass
+
+
 def cancel_job(job_id: int) -> Job | None:
     from .pipeline import transition
     with get_session() as s:
@@ -83,7 +98,9 @@ def cancel_job(job_id: int) -> Job | None:
         from . import jobs_launch
         jobs_launch.request_stop(job_id)
     if cur in ("scheduled", "launching", "recording", "processing", "uploading"):
-        return transition(job_id, "cancelled", event="cancelled")
+        job = transition(job_id, "cancelled", event="cancelled")
+        _remove_launch_jobs(job_id)
+        return job
     return job
 
 
@@ -180,12 +197,7 @@ def delete_job(job_id: int) -> bool:
     targets = list(kids) + [job_id]  # детей чистим раньше родителя (FK)
     for tid in targets:
         _purge_job(tid)
-    try:
-        from .scheduler import get_scheduler
-        for tid in targets:
-            get_scheduler().remove_job(f"launch:{tid}")
-    except Exception:  # noqa: BLE001 — no zadaschika / net taska
-        pass
+        _remove_launch_jobs(tid)
     return True
 
 

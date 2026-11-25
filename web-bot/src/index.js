@@ -253,7 +253,14 @@ async function runTask(task, redis) {
   const recordersHolder = { requestStop: null };
   recorders.set(job_id, recordersHolder);
   try {
-    await postStatus(job_id, "launching", null, null, 1);
+    const launched = await postStatus(job_id, "launching", null, null, 1);
+    if (!launched.ok) {
+      // Status mog byt' otmenen mezhdu push-em i startom (API: 409) ili API
+      // nedostupen. Bez "launching" zapisyvat' nel'zya: otmenennaya vstrecha
+      // inache voydet v Zoom i poteryaet zapis' (finished budet already).
+      log.warn(`job ${job_id}: launching rejected (${launched.status}) — skip`);
+      return;
+    }
     const onEvent = (ev, detail) => {
       postEvent(job_id, ev, detail).catch(() => {});
       if (ev === "joined") postStatus(job_id, "recording").catch(() => {});
@@ -340,6 +347,7 @@ async function postStatus(jobId, status, failReason, error, attempts, screenshot
     { status, fail_reason: failReason || null, error: error || null,
       attempts: attempts ?? null, screenshot_path: screenshotPath || null });
   if (!r.ok) log.error(`status post ${jobId} -> ${r.status} ${r.text || ""}`);
+  return r;
 }
 
 async function postFinished(jobId, run) {

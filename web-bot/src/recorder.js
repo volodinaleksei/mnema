@@ -8,7 +8,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { buildJoinUrl, apiHeaders } from "./config.js";
 import { createLogger } from "./log.js";
-import { decideSilence, shouldAskConfirmEnd } from "./silence.js";
+import { decideSilence, shouldAskConfirmEnd, shouldAlertSilence } from "./silence.js";
 import { segKey, MIN_SEGMENT_BYTES } from "./seg_key.js";
 import { finalize } from "./salvage.js";
 import { chunkWritePlan } from "./record_guard.js";
@@ -149,7 +149,7 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     stopRequested: false, stopReason: null, reloads: 0, joinedAt: null,
     lastChunksTs: Date.now(), lastSoundTs: Date.now(),
     lastNavTs: Date.now(), chunksSaved: 0, vnc, endAtMs: null,
-    jobId, confirmAskedTs: null, browserTotal: {},
+    jobId, confirmAskedTs: null, silenceAlerted: false, browserTotal: {},
   };
   holder.requestStop = (reason) => {
     state.stopRequested = true;
@@ -1288,6 +1288,26 @@ async function waitForEnd(page, cfg, state, onEvent) {
       endAtMs: state.endAtMs,
     });
     state.lastSoundTs = d.lastSoundTs;
+    // ranniy alert: tishina idyot dolgo, no vstrecha mogla byt' zhivoy —
+    // pish'om operatoru srazu, ne dozhidayas' avovyhoda po endAt, inache
+    // vsya vstrecha poteryaetsya (incident job 56: 29 min tishiny)
+    if (shouldAlertSilence({
+      nowMs: Date.now(), joinedAtMs: state.joinedAt,
+      lastSoundTsMs: d.lastSoundTs, levelDb,
+      alertMs: cfg.silenceAlertMin * 60 * 1000,
+      alreadyAlerted: state.silenceAlerted,
+    })) {
+      state.silenceAlerted = true;
+      onEvent(EVENT.SILENCE,
+        `нет звука ${cfg.silenceAlertMin} мин после входа — оповестил оператора`);
+      alertOperator("Нет звука во встрече",
+        `Встреча ${state.jobId}: уровень звука ниже ${cfg.silenceLevelDb} dBFS ` +
+        `уже ${cfg.silenceAlertMin} мин. Возможно, у участников выключены микрофоны ` +
+        "или не подключён аудиомаршрут. Бот продолжает запись: проверьте экран " +
+        "совещания (noVNC) и попросите участников включить звук — иначе протокол " +
+        "останется пустым.",
+        `silence:${state.jobId}`, state.jobId);
+    }
     // planovoye okonchaniye proshlo, no zvuk nie izmeryaetsya (slepoy detektor) —
     // nie vyhodim samii, a sprosivayem operatora (pismo: «Zavershit'» + VNC + shot)
     if (shouldAskConfirmEnd({ nowMs: Date.now(), endAtMs: state.endAtMs,

@@ -1,6 +1,7 @@
-// Chiistyy detektor tişiny dlya avovyhoda iz sozwona (bez DOM/zavisimostey,
-// testy: node --test). Period proveryayetsya ciklom waitForEnd; 5 minut —
-// eto dlitelnost' nepreryvnoy tişiny, a nichtastota oprosa.
+// Chiistyy detektor tişiny dlya avovyhoda iz sozwona i rannego alerta
+// operatoru (bez DOM/zavisimostey, testy: node --test). Period proveryayetsya
+// ciklom waitForEnd; 5 minut — eto dlitelnost' nepreryvnoy tişiny,
+// a nichtastota oprosa.
 //
 // levelDb — posledniy RMS uroven' sozwona v dBFS (null = izmerenie nedostupno:
 // net payplayna/analyzera). Nedostupnoye izmereniye NE golosuyet ni za zvuk,
@@ -51,6 +52,22 @@ export function shouldAskConfirmEnd({ nowMs, endAtMs, nullStreak, blindMin,
   if (nowMs < endAtMs) return false;
   if (nullStreak < blindMin) return false;
   return confirmAskedTs === null || confirmAskedTs === undefined;
+}
+
+// Ranniy signal operatoru: izmeryonnaya tishina >= alertMs s momenta vhoda
+// (ili poslednego zvuka) — pismo, chtoby uspet' vmeshat'sya, poka vstrecha
+// eshche idet. Ne opoveshchaem, poka uroven' ne izmeryaetsya (null — slepoy
+// detektor), i povtorno ne shlem (alreadyAlerted). alertMs <= 0 — vyklyucheno.
+export function shouldAlertSilence({ nowMs, joinedAtMs, lastSoundTsMs, levelDb,
+                                      alertMs, alreadyAlerted = false }) {
+  if (alreadyAlerted) return false;
+  const measured = levelDb !== null && levelDb !== undefined && Number.isFinite(levelDb);
+  if (!measured) return false;
+  if (!Number.isFinite(alertMs) || alertMs <= 0) return false;
+  const since = Math.max(
+    Number.isFinite(joinedAtMs) ? joinedAtMs : nowMs,
+    Number.isFinite(lastSoundTsMs) ? lastSoundTsMs : nowMs);
+  return nowMs - Math.min(nowMs, since) >= alertMs;
 }
 
 // Vozvraschaet { sound, lastSoundTs, silenceMin, graceDone, leave }.

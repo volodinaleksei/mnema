@@ -10,6 +10,9 @@ export function loadConfig() {
     prejoinSeconds: int(process.env.BOT_PREJOIN_SECONDS, 300),
     joinDeadlineMin: int(process.env.JOIN_DEADLINE_MIN, 10),
     silenceEndTimeoutMin: int(process.env.SILENCE_END_TIMEOUT_MIN, 5),
+    // ranniy alert operatoru: izmeryonnaya tishina >= eto vremya posle vhoda
+    // (ili poslednego zvuka) -> pismo, chtoby uspet' vmeshat'sya; 0 — vyklyucheno
+    silenceAlertMin: int(process.env.SILENCE_ALERT_MIN, 10),
     // avoviyod: posle vklyucheniya zapisi zhdyom greyys-min, daleyshiy
     // uroven' zvuka nizhe poroga (dBFS) >= silenceEndTimeoutMin podryad -> Leave
     silenceGraceMin: int(process.env.SILENCE_GRACE_MIN, 30),

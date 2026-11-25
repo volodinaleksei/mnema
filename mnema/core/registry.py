@@ -132,6 +132,12 @@ REGISTRY: tuple[Block, ...] = (
             readers="web-bot", when="FT-5", if_empty="10 min"),
         Key("SILENCE_END_TIMEOUT_MIN", DEFAULTED, "5",
             readers="web-bot", when="FT-4", if_empty="5 min"),
+        Key("SILENCE_ALERT_MIN", DEFAULTED, "10",
+            readers="web-bot", when="ranniy alert operatoru pri tishine",
+            if_empty="10 min; 0 — vyklyucheno",
+            comment="izmeryonnaya tishina >= eto vremya posle vhoda/poslednego "
+                    "zvuka -> pismo operatoru (zapis' prodolzhaetsya; ne zamenyaet "
+                    "avovyhod po SILENCE_END_TIMEOUT_MIN)"),
         Key("SILENCE_GRACE_MIN", DEFAULTED, "30",
             readers="web-bot", when="avovyhod po tişine", if_empty="30 min",
             comment="posle vklyucheniya zapisi zhdyom eto vremya; RMS nizhe "

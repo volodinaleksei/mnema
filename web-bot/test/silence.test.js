@@ -1,7 +1,8 @@
 // Testy chistogo detektora tişiny (silence.js). Zapusk: node --test web-bot/test/
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isSoundLevel, decideSilence, shouldAskConfirmEnd } from "../src/silence.js";
+import { isSoundLevel, decideSilence, shouldAskConfirmEnd,
+          shouldAlertSilence } from "../src/silence.js";
 
 const MIN = 60 * 1000;
 const GRACE = 30 * MIN;
@@ -183,6 +184,49 @@ test("endAt null/undefined — padenie na grace-rezhim (obratnaya sovmestimost')
     lastSoundTsMs: joined,
   }));
   assert.equal(early.leave, false);
+});
+
+// --- ranniy alert operatoru pri dlitel'noy tishine ---
+
+const ALERT = 10 * MIN;
+const alertBase = (over) => ({
+  nowMs: 1_000_000 + ALERT, joinedAtMs: 1_000_000, lastSoundTsMs: 1_000_000,
+  levelDb: -80, alertMs: ALERT, ...over,
+});
+
+test("alert: izmeryonnaya tishina rovno alertMs — pismo", () => {
+  assert.equal(shouldAlertSilence(alertBase({})), true);
+});
+
+test("alert: na sekundu ranshe poroga — bez pisma", () => {
+  assert.equal(shouldAlertSilence(alertBase({ nowMs: 1_000_000 + ALERT - 1 })), false);
+});
+
+test("alert: zvuk posle vhoda sbrasyvaet otschyot", () => {
+  const joined = 1_000_000;
+  assert.equal(shouldAlertSilence(alertBase({
+    nowMs: joined + ALERT + 5 * MIN, joinedAtMs: joined,
+    lastSoundTsMs: joined + 9 * MIN,
+  })), false);
+});
+
+test("alert: nedostupnoe izmerenie (null/NaN) ne shlem", () => {
+  assert.equal(shouldAlertSilence(alertBase({ levelDb: null })), false);
+  assert.equal(shouldAlertSilence(alertBase({ levelDb: NaN })), false);
+});
+
+test("alert: dolgaya prejoin ne schitaetsya tishinoy vstrechi", () => {
+  const joined = 1_000_000;
+  assert.equal(shouldAlertSilence(alertBase({
+    nowMs: joined + 1 * MIN, joinedAtMs: joined,
+    lastSoundTsMs: joined - 20 * MIN,
+  })), false);
+});
+
+test("alert: povtorno ne shlem i otklyuchaetsya nulem", () => {
+  assert.equal(shouldAlertSilence(alertBase({ alreadyAlerted: true })), false);
+  assert.equal(shouldAlertSilence(alertBase({ alertMs: 0 })), false);
+  assert.equal(shouldAlertSilence(alertBase({ alertMs: -1 })), false);
 });
 
 // --- накопитель пика уровня (между опросами цикла раз в 10 s) ---

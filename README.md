@@ -117,6 +117,9 @@ make gpu-down
   запишет их на диск и не подтвердит; ENOSPC/IO не теряет аудио;
 - disk‑guard (`MIN_FREE_DISK_MB`), мониторинг здоровья MediaRecorder/AudioContext
   с оживлением (`recorder_revived`);
+- ранний алерт о тишине: если уровень звука ниже порога держится
+  `SILENCE_ALERT_MIN` минут, оператор получает письмо с noVNC, не дожидаясь
+  автовыхода по `end_at`;
 - **salvage**: web‑бот дособирает сырые сегменты с диска (в т. ч. orphan'ы
   после краха) в финальные файлы и досылает через `POST .../finished`;
   watchdog `stalled_recording_watch` поднимает зависшие в `recording`;

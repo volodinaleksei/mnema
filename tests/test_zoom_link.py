@@ -66,3 +66,20 @@ def test_link_valid_rejects_garbage():
     assert not link_valid("   ")
     assert not link_valid("hello world")
     assert not link_valid("https://example.com/j/123456789")
+
+
+def test_normalize_strips_pwd_without_scheme():
+    from mnema.core.zoom_link import normalize_join_link
+    assert (normalize_join_link("us04web.zoom.us/j/1112223334?pwd=zz")
+            == "https://us04web.zoom.us/j/1112223334")
+
+
+def test_normalize_strips_pwd_with_scheme():
+    from mnema.core.zoom_link import normalize_join_link
+    assert (normalize_join_link("https://us02web.zoom.us/j/1112223334?pwd=zz&x=1")
+            == "https://us02web.zoom.us/j/1112223334?x=1")
+
+
+def test_normalize_keeps_raw_meeting_id():
+    from mnema.core.zoom_link import normalize_join_link
+    assert normalize_join_link("123456789") == "123456789"

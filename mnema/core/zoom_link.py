@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse
 
 # FT-5: strukturnye prizey, kotorye NE retrayutsya
 STRUCTURAL_FAIL_REASONS = frozenset({
@@ -50,14 +50,22 @@ def link_valid(candidate: str) -> bool:
 
 
 def normalize_join_link(link: str) -> str:
-    """Ssylka bez parolya dlya hrineniya (pwd - v secrets store)."""
-    if not link or "://" not in link:
+    """Ssylka bez parolya dlya hrineniya (pwd - v secrets store).
+
+    Ssylka bez skhemy (us04web.zoom.us/j/...) normalizuyetsya v https-URL;
+    chistyy nomer vstrechi ostayetsya kak est' (u nego net query)."""
+    if not link:
         return link
-    u = urlparse(link)
-    q = [(k, v) for k, v in parse_qs(u.query).items() if k not in ("pwd", "passcode")]
-    from urllib.parse import urlencode
-    new_q = urlencode(dict(q))
-    return u._replace(query=new_q).geturl()
+    s = link.strip()
+    if not s:
+        return s
+    if re.fullmatch(r"\d{9,11}", s):
+        return s
+    full = s if "://" in s else "https://" + s
+    u = urlparse(full)
+    q = [(k, v) for k, v in parse_qsl(u.query, keep_blank_values=True)
+         if k not in ("pwd", "passcode")]
+    return u._replace(query=urlencode(q)).geturl()
 
 
 def join_url_template(template: str, meeting_id: str, pwd: str | None) -> str:

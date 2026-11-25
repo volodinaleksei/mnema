@@ -319,6 +319,7 @@ def gc_stale_uploads(max_age_hours: int = 24) -> int:
     pomietkoy i unlink — GC podberet. complete (dannie v jobs/<id>) ne trayut."""
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=max_age_hours)
     removed = 0
+    stale_job_ids: set[int] = set()
     with get_session() as s:
         rows = s.scalars(select(Upload).where(
             Upload.status.in_(("pending", "uploading", "failed")))).all()
@@ -338,6 +339,7 @@ def gc_stale_uploads(max_age_hours: int = 24) -> int:
                 p.unlink(missing_ok=True)
             except OSError:
                 pass
+            stale_job_ids.add(up.job_id)
             if up.status == "failed":
                 # fail-puti mogut ne dohit' do unlink — dobiraem fayl, bez
                 # povtornoy pomietki statusa i bez dbley v zhurale
@@ -354,4 +356,18 @@ def gc_stale_uploads(max_age_hours: int = 24) -> int:
             _drop_upload_lock(up.id)
             removed += 1
         s.commit()
+    # Osirotevshaya zagruzka ostavlyala Job v uploading navsegda: deploy-guard
+    # schitaet uploading aktivnym i blokiruet vystraivanie stecka. Zakryvaem
+    # tol'ko te joby, kotorye deystvitel'no eshche v uploading (drugoj upload
+    # mog uspet' perevesti job v processing).
+    for jid in stale_job_ids:
+        with get_session() as s:
+            job = s.get(Job, jid)
+            st = job.status if job else None
+        if st == "uploading":
+            try:
+                from .pipeline import transition
+                transition(jid, "cancelled", event="upload_gc_cancelled")
+            except Exception:  # noqa: BLE001 — status uzhe smenilsya
+                pass
     return removed

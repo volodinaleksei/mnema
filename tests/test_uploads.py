@@ -286,8 +286,9 @@ def test_gc_stale_uploads(client, monkeypatch):
     from mnema.core.db import get_session
     from mnema.core.models import Upload
     from mnema.core.uploads import gc_stale_uploads
-    uid = client.post("/api/uploads", json={"filename": "g.mp4", "topic": "T",
-                                            "bytes_total": 100}).json()["upload_id"]
+    r = client.post("/api/uploads", json={"filename": "g.mp4", "topic": "T",
+                                          "bytes_total": 100})
+    uid, jid = r.json()["upload_id"], r.json()["job_id"]
     with get_session() as s:
         up = s.get(Upload, uid)
         import datetime as _dt
@@ -297,6 +298,8 @@ def test_gc_stale_uploads(client, monkeypatch):
     assert gc_stale_uploads(max_age_hours=24) == 1
     with get_session() as s:
         assert s.get(Upload, uid).status == "failed"
+        from mnema.core.models import Job
+        assert s.get(Job, jid).status == "cancelled"
 
 
 def test_upload_page_and_jobs_card_render(client):

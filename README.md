@@ -180,7 +180,7 @@ CIFS‑маунт (`scripts/smb-mount.sh`, обязателен `iocharset=utf8`
 
 ```bash
 python -m venv venv && ./venv/bin/pip install -r requirements.txt && ./venv/bin/pip install pytest
-./venv/bin/python -m pytest    # unit + api-integration + offline pipeline smoke (без сети/Zoom/GPU, ~11 мин)
+./venv/bin/python -m pytest    # unit + api-integration + offline pipeline smoke (без сети/Zoom/GPU, ~3 мин)
 node --test web-bot/test/      # модули web-bot: ack-drain, record guard, salvage, склейка webm, детектор тишины
 ```
 

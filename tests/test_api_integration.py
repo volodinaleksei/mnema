@@ -1359,3 +1359,9 @@ def test_finished_done_status_ne_vozvraschaet_v_processing(client, tmp_path):
 def test_protocol_unknown_format_rejected(client):
     r = client.get("/api/protocols/1?format=bogus")
     assert r.status_code == 400
+
+
+def test_import_ics_invalid_file_returns_400(client):
+    r = client.post("/jobs/import-ics",
+                    files={"file": ("bad.ics", b"not a calendar", "text/calendar")})
+    assert r.status_code == 400

@@ -1834,6 +1834,11 @@ async def web_import_ics(file: UploadFile = File(...)):
     text = raw.decode("utf-8", errors="replace")
     # parse + N*(create_job+scheduler add) — tyazhelyy sinkhronnyy kod: vnesh',
     # chtoby ne blokirovat' event loop na vse htmx-optrosy
+    from ..core.scheduler import parse_ics
+    try:
+        await run_in_threadpool(parse_ics, text)
+    except Exception:  # noqa: BLE001 — bityy kalendar' = 400, a ne 500
+        raise HTTPException(400, "Некорректный файл .ics") from None
     n = await run_in_threadpool(import_ics, text)
     return {"imported": n}
 

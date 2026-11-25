@@ -12,6 +12,7 @@ import { decideSilence, shouldAskConfirmEnd, shouldAlertSilence } from "./silenc
 import { segKey, MIN_SEGMENT_BYTES } from "./seg_key.js";
 import { finalize } from "./salvage.js";
 import { chunkWritePlan } from "./record_guard.js";
+import { redactUrl } from "./redact.js";
 import {
   END_CONTROL_SRC, LEAVE_SRCS, LEAVE_DIALOG_SRCS, EXIT_DIALOG_SRCS,
   MIC_CANDIDATE_SRC, MIC_MUTED_SRC, MIC_ACTIVE_SRC, MIC_MUTED_ICON_SRC,
@@ -715,9 +716,10 @@ async function dumpPageSummary(page) {
         const uniq = [...new Set(btns)].slice(0, 12);
         return uniq.join(", ");
       }).catch(() => "ERR");
-      parts.push(`${fr.url().slice(0, 40)} [${s}]`);
+      parts.push(`${redactUrl(fr.url()).slice(0, 40)} [${s}]`);
     }
-    return (page.url().slice(0, 50) + " || " + parts.join(" || ")).slice(0, 900);
+    return (redactUrl(page.url()).slice(0, 50) + " || " +
+            parts.join(" || ")).slice(0, 900);
   } catch { return null; }
 }
 

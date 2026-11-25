@@ -84,18 +84,64 @@ def test_confirm_link_confirms_once(client, monkeypatch):
         token = s.get(ConfirmEndRequest, rid).token
 
     r = client.get(f"/confirm-end/{token}")
-    assert r.status_code == 200 and "подтверждено" in r.text.lower()
+    assert r.status_code == 200 and "Завершить запись" in r.text
+    assert stops == []  # GET ne menyaet sostoyanie (prefetch pochty)
+
+    r1 = client.post(f"/confirm-end/{token}")
+    assert r1.status_code == 200 and "подтверждено" in r1.text.lower()
     assert stops == [(jid, "manual_leave")]
     with get_session() as s:
         assert s.get(ConfirmEndRequest, rid).status == "confirmed"
 
-    r2 = client.get(f"/confirm-end/{token}")  # powtornaya ssylka — nie pwtoryaet stop
+    r2 = client.post(f"/confirm-end/{token}")  # powtornaya ssylka — nie pwtoryaet stop
     assert r2.status_code == 200 and "уже обработан" in r2.text.lower()
     assert stops == [(jid, "manual_leave")]
 
 
 def test_confirm_link_unknown_token_404(client):
     assert client.get("/confirm-end/net-takogo-tokena").status_code == 404
+    assert client.post("/confirm-end/net-takogo-tokena").status_code == 404
+
+
+def test_confirm_link_expires(client, monkeypatch):
+    stops: list[tuple[int, str | None]] = []
+    monkeypatch.setattr("mnema.core.jobs_launch.request_stop",
+                        lambda jid, reason=None: stops.append((jid, reason)) or True)
+    monkeypatch.setenv("CONFIRM_END_TTL_HOURS", "1")
+    jid = _recording_job(client)
+    rid = client.post(f"/api/jobs/{jid}/confirm-end", json={"reason": "r"}).json()["request_id"]
+
+    import datetime as _dt
+    from mnema.core.db import get_session
+    from mnema.core.models import ConfirmEndRequest
+    with get_session() as s:
+        req = s.get(ConfirmEndRequest, rid)
+        token = req.token
+        req.created_ts = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=2)
+        s.commit()
+
+    r = client.post(f"/confirm-end/{token}")
+    assert r.status_code == 200 and "истёк" in r.text.lower()
+    assert stops == []
+    with get_session() as s:
+        assert s.get(ConfirmEndRequest, rid).status == "expired"
+
+
+def test_expire_confirm_end_maintenance(client, monkeypatch):
+    monkeypatch.setenv("CONFIRM_END_TTL_HOURS", "1")
+    jid = _recording_job(client)
+    rid = client.post(f"/api/jobs/{jid}/confirm-end", json={}).json()["request_id"]
+    import datetime as _dt
+    from mnema.core.db import get_session
+    from mnema.core.models import ConfirmEndRequest
+    with get_session() as s:
+        req = s.get(ConfirmEndRequest, rid)
+        req.created_ts = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=2)
+        s.commit()
+    from mnema.core.pipeline import expire_confirm_end_requests
+    assert expire_confirm_end_requests() == 1
+    with get_session() as s:
+        assert s.get(ConfirmEndRequest, rid).status == "expired"
 
 
 def test_confirm_end_notification_has_both_links_and_screenshot(

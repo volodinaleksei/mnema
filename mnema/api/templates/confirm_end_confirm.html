@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Завершение записи — Mnema{% endblock %}
+{% block content %}
+<div class="page-head"><h2>Завершить запись встречи?</h2></div>
+<div class="card">
+  <p><b>Встреча:</b> {{ topic or 'без темы' }}</p>
+  {% if reason %}<p><b>Причина запроса:</b> {{ reason }}</p>{% endif %}
+  <p>Запись продолжается, пока вы не подтвердите завершение.</p>
+  <form method="post" action="/confirm-end/{{ token }}">
+    <button class="primary" type="submit">Завершить запись</button>
+  </form>
+  <p class="muted">Если бот уже вышел или запись неактивна, завершать нечего — можно просто закрыть страницу.</p>
+</div>
+{% endblock %}

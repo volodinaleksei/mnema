@@ -27,7 +27,8 @@ from ..core.models import (AudioFile, Job, Notification, PresetLink, Protocol,
                            ReviewRequest, Segment, SessionEvent, SessionHealth,
                            Upload, VoiceProfile)
 from ..core.notify import NotifyService, safe_screenshot_path
-from ..core.pipeline import review_requests_resolved, transition
+from ..core.pipeline import (confirm_end_is_expired, review_requests_resolved,
+                             transition)
 from ..core.planer_sync import (PlanerError, cancel_meeting, create_meeting,
                                 update_meeting)
 from ..core.presets_api import add_preset, delete_preset, get_preset_join, list_presets
@@ -549,8 +550,50 @@ def api_job_confirm_end(jid: int, body: ConfirmEndIn, request: Request):
 
 @app.get("/confirm-end/{token}", response_class=HTMLResponse)
 def confirm_end_page(token: str, request: Request):
-    """Кнопка «Завершить» из письма: ставит stop web-botу (как ручное
-    завершение в WEB), запись уходит в processing. Одноразово."""
+    """Ssylka iz pis'ma: GET tol'ko pokazyvaet podtverzhdenie. Prefetch
+    pochtovymi skanerami ne dolzhen ostanavlivat' zhivuyu zapis' — stop
+    delaet otdelnyy POST po knopke."""
+    from ..core.models import ConfirmEndRequest
+
+    def _page(title: str, text: str, tone: str = "ok",
+              icon: str = "✓") -> HTMLResponse:
+        return templates.TemplateResponse(
+            request, "status_page.html",
+            {"request": request, "title": title, "text": text,
+             "tone": tone, "icon": icon})
+
+    with get_session() as s:
+        req = s.scalars(select(ConfirmEndRequest).where(
+            ConfirmEndRequest.token == token)).first()
+        if req is None:
+            raise HTTPException(404, "Ссылка не найдена")
+        job = s.get(Job, req.job_id)
+        topic = job.topic if job else ""
+        if req.status != "pending":
+            return _page("Уже обработано",
+                         f"Запрос по встрече «{topic}» уже обработан ранее.")
+        if confirm_end_is_expired(req):
+            req.status = "expired"
+            req.responded_ts = dt.datetime.now(dt.timezone.utc)
+            s.add(SessionEvent(job_id=req.job_id, event="confirm_end_expired",
+                               detail="срок действия ссылки истёк"))
+            s.commit()
+            return _page("Срок действия ссылки истёк",
+                         f"Запрос по встрече «{topic}» больше не действует.")
+        if job is None or job.status != "recording":
+            return _page("Запись уже не активна",
+                         f"Встреча «{topic}» уже не записывается — "
+                         "завершать нечего.", tone="warn", icon="⚠")
+        return templates.TemplateResponse(
+            request, "confirm_end_confirm.html",
+            {"request": request, "token": token, "topic": topic,
+             "reason": req.reason or ""})
+
+
+@app.post("/confirm-end/{token}", response_class=HTMLResponse)
+def confirm_end_submit(token: str, request: Request):
+    """Knopka «Завершить запись»: stavitsya stop web-botu (kak ruchnoe
+    zavershenie v WEB), zapis' uhodit v processing. Odnorazovo."""
     from ..core.jobs_launch import request_stop
     from ..core.models import ConfirmEndRequest
 
@@ -571,6 +614,14 @@ def confirm_end_page(token: str, request: Request):
         if req.status != "pending":
             return _page("Уже обработано",
                          f"Запрос по встрече «{topic}» уже обработан ранее.")
+        if confirm_end_is_expired(req):
+            req.status = "expired"
+            req.responded_ts = dt.datetime.now(dt.timezone.utc)
+            s.add(SessionEvent(job_id=req.job_id, event="confirm_end_expired",
+                               detail="срок действия ссылки истёк"))
+            s.commit()
+            return _page("Срок действия ссылки истёк",
+                         f"Запрос по встрече «{topic}» больше не действует.")
         was_jid, was_recording = req.job_id, job is not None and job.status == "recording"
         req.status = "confirmed"
         req.responded_ts = dt.datetime.now(dt.timezone.utc)

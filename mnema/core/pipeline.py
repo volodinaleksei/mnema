@@ -13,7 +13,8 @@ import os
 from sqlalchemy import select
 
 from .db import get_session
-from .models import AudioFile, Job, Notification, Protocol, ReviewRequest, SessionEvent
+from .models import (AudioFile, ConfirmEndRequest, Job, Notification, Protocol,
+                     ReviewRequest, SessionEvent)
 from .notify import NotifyService
 
 log = logging.getLogger("mnema.pipeline")
@@ -176,6 +177,47 @@ def resume_after_reviews(job_id: int) -> bool:
     enqueue_job("structure", "mnema.worker.tasks.run_structure", job_id,
                 dedupe=True)
     return True
+
+
+def confirm_end_ttl_hours() -> float | None:
+    """Srok zhizni ssylki «Завершить запись»; <=0 — bez ogranicheniya."""
+    try:
+        hours = float(os.environ.get("CONFIRM_END_TTL_HOURS", "48") or 48)
+    except ValueError:
+        hours = 48.0
+    return hours if hours > 0 else None
+
+
+def confirm_end_is_expired(req: ConfirmEndRequest,
+                           now: dt.datetime | None = None) -> bool:
+    hours = confirm_end_ttl_hours()
+    if hours is None or req.created_ts is None:
+        return False
+    ts = req.created_ts
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=dt.timezone.utc)
+    now = now or dt.datetime.now(dt.timezone.utc)
+    return now - ts >= dt.timedelta(hours=hours)
+
+
+def expire_confirm_end_requests() -> int:
+    """Maintenance: pending-confirm starshe TTL -> expired, ctoby starye
+    ssylki iz pisem ne mogli ostanovit' zapis' spustya dni."""
+    now = dt.datetime.now(dt.timezone.utc)
+    n = 0
+    with get_session() as s:
+        rows = s.scalars(select(ConfirmEndRequest).where(
+            ConfirmEndRequest.status == "pending")).all()
+        for req in rows:
+            if not confirm_end_is_expired(req, now):
+                continue
+            req.status = "expired"
+            req.responded_ts = now
+            s.add(SessionEvent(job_id=req.job_id, event="confirm_end_expired",
+                               detail="срок действия ссылки истёк"))
+            n += 1
+        s.commit()
+    return n
 
 
 def review_timeout_check() -> int:

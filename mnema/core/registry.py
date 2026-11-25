@@ -357,6 +357,9 @@ REGISTRY: tuple[Block, ...] = (
             if_empty="0.45"),
         Key("REVIEW_TIMEOUT_HOURS", DEFAULTED, "48",
             readers="worker:speaker", when="FT-28", if_empty="48 ch"),
+        Key("CONFIRM_END_TTL_HOURS", DEFAULTED, "48",
+            readers="api (maintenance)", when="ssylka «Завершить запись» iz pis'ma",
+            if_empty="48 ch", comment="<=0 — bez sroka deystviya (ne rekomenduetsya)"),
     )),
     Block("llm (capability:llm; strukturirovanie protokola)", (
         Key("LLM_BASE_URL", CAPABILITY, "http://ai-host:11434/v1", capability="llm",

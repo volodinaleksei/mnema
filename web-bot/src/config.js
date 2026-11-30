@@ -95,3 +95,15 @@ export function buildJoinUrl(cfg, meetingId, pwd) {
   url = url.replace(/[?&]$/, "");
   return url;
 }
+
+// §HT: noVNC bez parolya i bez bind-ogranicheniya — polnyy dostup k brauzeru
+// s zalognennoy Zoom-sessiey dlya lyubogo, kto dotyanetsya do publikuennogo
+// porta. Vozvrashchayet tekst warninga dlya starta (setVncDeps) ili null.
+export function vncExposureWarning(cfg) {
+  if (!cfg || cfg.vncPassword || cfg.vncBindAddr) return null;
+  return "noVNC is published without a password and without bind restriction " +
+    "(VNC_PASSWORD and VNC_BIND_ADDR are empty): anyone who can reach port " +
+    "8080+slot gets full control of the browser with the logged-in Zoom " +
+    "session. On untrusted networks set VNC_PASSWORD and/or " +
+    "VNC_PUBLISH_BIND=127.0.0.1: with an SSH tunnel.";
+}

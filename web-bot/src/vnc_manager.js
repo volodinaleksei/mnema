@@ -27,6 +27,7 @@ import net from "node:net";
 import fs from "node:fs";
 import path from "node:path";
 import { createLogger } from "./log.js";
+import { vncExposureWarning } from "./config.js";
 
 
 export const VNC_QUEUE = "mnema:vnc";
@@ -43,7 +44,11 @@ const sessions = new Map(); // "setup" | "job-<id>" -> sess
 let heartbeatTimer = null;
 let vncPasswordFile = null;
 
-export function setVncDeps(redis, cfg) { _redis = redis; _cfg = cfg; }
+export function setVncDeps(redis, cfg) {
+  _redis = redis; _cfg = cfg;
+  const w = vncExposureWarning(cfg);
+  if (w) log.warn(w);
+}
 export function profilesRoot() {
   const dataDir = _cfg?.dataDir || process.env.DATA_DIR || "/data";
   return path.join(dataDir, "zoom-profiles");

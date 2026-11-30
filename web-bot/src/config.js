@@ -43,9 +43,8 @@ export function loadConfig() {
     // disk-gard: menshe etogo svobodnogo meste na tome /data -> alert, zapis'
     // prodolzhaetsya poka mozhet (dannye vazhne; chanki kopitsya v pamyati)
     minFreeDiskBytes: int(process.env.MIN_FREE_DISK_MB, 100) * 1_000_000,
-    // P1-4: esli na api vklyuchen API_TOKEN — peredavat' X-API-Key v kazhdom
-    // zaprose (status/finished/events/alert/join-info). Pusto = bez auth.
-    apiKey: process.env.API_TOKEN || "",
+    // P1-4: X-API-Key v vseh HTTP-zaprosah k api — v apiHeaders(), tam zhe
+    // i chtenie API_TOKEN (pole cfg.apiKey nikto ne chital — udaleno)
   };
 }
 

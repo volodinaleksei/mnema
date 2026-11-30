@@ -343,11 +343,18 @@ def _smtp_send(msg: EmailMessage) -> None:
     port = int(env("SMTP_PORT", "587") or 587)
     user = env("SMTP_USER")
     password = _smtp_password()
+    require_tls = env("SMTP_REQUIRE_TLS", "0").lower() in ("1", "true", "yes", "on")
     with smtplib.SMTP(host, port, timeout=30) as c:
         try:
             c.starttls(context=ssl.create_default_context())
         except smtplib.SMTPNotSupportedError:
-            pass
+            if require_tls:
+                raise RuntimeError(
+                    f"SMTP {host}:{port} не поддерживает STARTTLS "
+                    "(SMTP_REQUIRE_TLS=1) — отправка запрещена")
+            log.warning("SMTP %s:%s без STARTTLS: письмо и логин идут открытым "
+                        "текстом; включите TLS на релее или SMTP_REQUIRE_TLS=1",
+                        host, port)
         if user and password:
             c.login(user, password)
         c.send_message(msg)

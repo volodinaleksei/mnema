@@ -499,3 +499,69 @@ def test_dispatch_is_serialized(monkeypatch):
         t.join()
     assert calls == 4
     assert max_active == 1
+
+
+class _FakeSMTP:
+    """smtplib.SMTP-zaglushka: starttls podderzhivan ili net (klass-level)."""
+    supports_tls = True
+    instances: list = []
+
+    def __init__(self, host, port, timeout=None):
+        self.host, self.port = host, port
+        self.tls = False
+        self.sent = False
+        _FakeSMTP.instances.append(self)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def starttls(self, context=None):
+        if not self.supports_tls:
+            import smtplib
+            raise smtplib.SMTPNotSupportedError("STARTTLS not supported")
+        self.tls = True
+
+    def login(self, user, password):
+        self.logged_in = True
+
+    def send_message(self, msg):
+        self.sent = True
+
+
+def _smtp_env(monkeypatch):
+    monkeypatch.setenv("SMTP_HOST", "relay.test")
+    monkeypatch.setenv("SMTP_USER", "u")
+    monkeypatch.setenv("SMTP_PASSWORD", "p")
+    monkeypatch.delenv("SMTP_REQUIRE_TLS", raising=False)
+    _FakeSMTP.instances = []
+    monkeypatch.setattr(notify.smtplib, "SMTP", _FakeSMTP)
+
+
+def test_smtp_starttls_used_when_supported(monkeypatch):
+    _smtp_env(monkeypatch)
+    _FakeSMTP.supports_tls = True
+    notify._smtp_send(EmailMessage())
+    assert _FakeSMTP.instances[0].tls is True
+    assert _FakeSMTP.instances[0].sent is True
+
+
+def test_smtp_plaintext_fallback_warns(monkeypatch, caplog):
+    _smtp_env(monkeypatch)
+    _FakeSMTP.supports_tls = False
+    import logging
+    with caplog.at_level(logging.WARNING, logger="mnema.notify"):
+        notify._smtp_send(EmailMessage())
+    assert _FakeSMTP.instances[0].sent is True
+    assert any("открытым" in r.message for r in caplog.records)
+
+
+def test_smtp_require_tls_rejects_plaintext(monkeypatch):
+    _smtp_env(monkeypatch)
+    monkeypatch.setenv("SMTP_REQUIRE_TLS", "1")
+    _FakeSMTP.supports_tls = False
+    with pytest.raises(RuntimeError, match="STARTTLS"):
+        notify._smtp_send(EmailMessage())
+    assert _FakeSMTP.instances[0].sent is False

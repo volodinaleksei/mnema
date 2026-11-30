@@ -234,6 +234,10 @@ REGISTRY: tuple[Block, ...] = (
             if_empty="=> servis ne startuet"),
         Key("SMTP_PORT", DEFAULTED, "587",
             readers="notifier", when="vsegda", if_empty="587 STARTTLS"),
+        Key("SMTP_REQUIRE_TLS", DEFAULTED, "0",
+            readers="notifier", when="relay obyazan podderzhivat' STARTTLS",
+            if_empty="0: bez STARTTLS pis'mo/login idut otkrytym tekstom "
+                     "(warning v log); 1: oshibka otpravki bez TLS"),
         Key("SMTP_USER", DEFAULTED, "", secret=False,
             readers="notifier", when="relay s avtorizaciey",
             if_empty="bez avtorizacii"),

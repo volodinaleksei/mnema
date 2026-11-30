@@ -29,3 +29,22 @@ def test_migrations_cover_orm_metadata(tmp_path, monkeypatch):
         cols = {c["name"] for c in insp.get_columns(name)}
         missing = {c.name for c in table.columns} - cols
         assert not missing, f"{name}: колонки без миграции: {missing}"
+
+
+def test_migrations_do_not_silence_app_loggers(tmp_path, monkeypatch):
+    # in-process `command.upgrade` vyzyvaet fileConfig(alembic.ini), kotoryy po
+    # defaultu glushit uzhe sozdannye loggery prilozheniya (mnema.*): ot syrogo
+    # caplog-flake do molchaniya v-process utility posle migraciy
+    import logging
+
+    from alembic import command
+    from alembic.config import Config
+    import mnema.core.models  # noqa: F401
+
+    probe = logging.getLogger("mnema.notify_probe")
+    db = tmp_path / "logdrift.sqlite"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db}")
+    cfg = Config(str(REPO / "alembic.ini"))
+    cfg.set_main_option("script_location", str(REPO / "alembic"))
+    command.upgrade(cfg, "head")
+    assert not probe.disabled

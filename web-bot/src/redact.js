@@ -9,3 +9,12 @@ export function redactUrl(value) {
     return raw.split(/[?#]/, 1)[0].slice(0, 80);
   }
 }
+
+// Redaktsiya pwd/passcode v proizvol'nom tekste: soobshcheniya ob oshibkah
+// Playwright (page.goto i dr.) soderzhat polnyy URL vhodnoy ssylki v call log.
+// Znachenie parametra menyayem na <redacted>, sam URL i ostal'noy tekst
+// ostayutsya dlya diagnostiki.
+const PWD_RE = /([?&](?:pwd|passcode)=)[^&#\s"'`<>()\]]+/gi;
+export function redactText(value) {
+  return String(value ?? "").replace(PWD_RE, "$1<redacted>");
+}

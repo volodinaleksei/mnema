@@ -8,6 +8,7 @@ import { launchAndRecord, healthCheckSession } from "./recorder.js";
 import { salvageFromDisk } from "./salvage.js";
 import { loadConfig, apiHeaders } from "./config.js";
 import { createLogger } from "./log.js";
+import { redactText } from "./redact.js";
 import {
   VNC_QUEUE, setVncDeps, handleVncCommand, ensureSetup, startHeartbeat,
   startupCleanup, ensureJobVnc, releaseJobVnc,
@@ -338,13 +339,14 @@ async function apiPost(url, body) {
 
 async function postEvent(jobId, event, detail) {
   const r = await apiPost(`${API}/api/jobs/${jobId}/events`,
-    { event, detail: detail || "" });
+    { event, detail: redactText(detail || "") });
   if (!r.ok) log.error(`event post ${jobId} -> ${r.status} ${r.text || ""}`);
 }
 
 async function postStatus(jobId, status, failReason, error, attempts, screenshotPath) {
   const r = await apiPost(`${API}/api/jobs/${jobId}/status`,
-    { status, fail_reason: failReason || null, error: error || null,
+    { status, fail_reason: failReason || null,
+      error: error ? redactText(error) : null,
       attempts: attempts ?? null, screenshot_path: screenshotPath || null });
   if (!r.ok) log.error(`status post ${jobId} -> ${r.status} ${r.text || ""}`);
   return r;

@@ -12,7 +12,7 @@ import { decideSilence, shouldAskConfirmEnd, shouldAlertSilence } from "./silenc
 import { segKey, MIN_SEGMENT_BYTES } from "./seg_key.js";
 import { finalize } from "./salvage.js";
 import { chunkWritePlan } from "./record_guard.js";
-import { redactUrl } from "./redact.js";
+import { redactUrl, redactText } from "./redact.js";
 import {
   END_CONTROL_SRC, LEAVE_SRCS, LEAVE_DIALOG_SRCS, EXIT_DIALOG_SRCS,
   MIC_CANDIDATE_SRC, MIC_MUTED_SRC, MIC_ACTIVE_SRC, MIC_MUTED_ICON_SRC,
@@ -427,7 +427,7 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     try {
       end = await waitForEnd(page, cfg, state, onEvent);
     } catch (e) {
-      onEvent(EVENT.ERROR, `наблюдение прервалось: ${e.message}`);
+      onEvent(EVENT.ERROR, `наблюдение прервалось: ${redactText(e.message)}`);
       // stranitsa/browser zakhrylis' v hoze zapisi — sohranyaem nakoopolnuyu zapis'
       end = { reason: "page_closed" };
     }
@@ -504,7 +504,7 @@ async function joinMeeting(page, cfg, state, onEvent, jobId) {
         await page.goto(joinUrl, { waitUntil: "domcontentloaded", timeout: 45000 });
         navigated = true;
       } catch (e) {
-        onEvent(EVENT.ERROR, `goto: ${e.message}`);
+        onEvent(EVENT.ERROR, `goto: ${redactText(e.message)}`);
         await page.waitForTimeout(5000);
         continue;
       }
@@ -737,7 +737,7 @@ async function wakeUi(page, onEvent = () => {}) {
     onEvent("wake_ui", "разбудил тулбар движением мыши");
     return true;
   } catch (e) {
-    onEvent(EVENT.ERROR, `wake_ui: ${e.message}`);
+    onEvent(EVENT.ERROR, `wake_ui: ${redactText(e.message)}`);
     return false;
   }
 }
@@ -842,7 +842,7 @@ async function fillNameAndJoin(page, cfg, onEvent, state = {}) {
       onEvent(EVENT.PREJOIN, "нажат «Join with computer audio»");
     }
   } catch (e) {
-    onEvent(EVENT.ERROR, `fillNameAndJoin: ${e.message}`);
+    onEvent(EVENT.ERROR, `fillNameAndJoin: ${redactText(e.message)}`);
   }
 }
 
@@ -1204,7 +1204,7 @@ async function leaveMeetingGracefully(page, state, onEvent) {
       }
     }
   } catch (e) {
-    onEvent(EVENT.ERROR, `leave: ${e.message}`);
+    onEvent(EVENT.ERROR, `leave: ${redactText(e.message)}`);
   }
   // zhём zatichiyu (recorder dosbiraet ostatnie chanki) do 10 s
   const quietUntil = Date.now() + 10000;
@@ -1355,7 +1355,7 @@ async function waitForEnd(page, cfg, state, onEvent) {
 
 
 async function cleanupContext(ctx, jobId, cfg, onEvent) {
-  try { await ctx.close(); } catch (e) { onEvent(EVENT.ERROR, `ctx close: ${e.message}`); }
+  try { await ctx.close(); } catch (e) { onEvent(EVENT.ERROR, `ctx close: ${redactText(e.message)}`); }
 }
 
 // ------------------------------------------------------------- obyavlenie FT-10

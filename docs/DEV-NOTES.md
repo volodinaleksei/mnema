@@ -5,7 +5,7 @@
 ## Особенности тестов (pytest)
 
 - Python: использовать venv проекта: `./venv/bin/python -m pytest` (см. правило python_venv.md).
-- **Полный прогон `tests/` медленный — ~13 минут (626 passed, 7 skipped).**
+- **Полный прогон `tests/` — ~2.5–3 минуты (766 passed, 7 skipped).**
   По умолчанию Bash-команды ограничены 120 с, поэтому pytest без явного `timeout`
   будет убит посреди прогона. Всегда передавайте большой `timeout`
   (≥300000 мс) или ограничивайтесь конкретными файлами тестов.
@@ -27,7 +27,7 @@
   `POST /api/jobs/{id}/status` (см. `ALLOWED_TRANSITIONS` в `mnema/core/pipeline.py`);
   недопустимый переход → 409, это проверяемое поведение.
 - web-bot (Node.js, `web-bot/`) — тесты на встроенном раннере: `node --test web-bot/test/`
-  (149 тестов, ~15 с, без npm-зависимостей; fast-check перед коммитом изменений в `web-bot/src/`).
+  (186 тестов, ~18 с, без npm-зависимостей).
   Минимальная синтаксическая проверка изменённого файла — `node --check src/<file>.js`.
 
 ## Деплой на GPU-сервер (удалённый ИИ-сервер)
@@ -44,12 +44,21 @@
   иначе up пересоздаст изменённые зависимости, напр. redis, и сбросит очередь).
   Требует чистое дерево (иначе выходит с ошибкой); коммитить нужно до деплоя.
   Перед деплоем проверяет активные записи через `GET :8000/api/jobs`
-  (`scripts/check-active-jobs.sh`: launching/recording/uploading → выход с ошибкой,
-  чтобы `--force-recreate web-bot` не убил живой браузер посередине встречи);
+  (`scripts/check-active-jobs.sh`: launching/recording/uploading/processing →
+  выход с ошибкой, чтобы `--force-recreate web-bot` не убил живой браузер,
+  а `--force-recreate worker` — не оборвал ASR/диаризацию посередине встречи);
   проверка повторяется на сервере непосредственно перед `force-recreate` (build/alembic
   длятся минуты — встречa может начаться в этом окне); неизвестное состояние
   (API недоступен/ответ не разобрался) блокирует так же; политика — `scripts/deploy-guard-lib.sh`
   (тестируется в tests/test_deploy_active_check.py); обход — `FORCE_DEPLOY=1`.
+- Периметр `API_TOKEN` (P1-4): когда в `.env` задан `API_TOKEN`, все `/api/*`
+  требуют заголовок `X-API-Key` (или Bearer/cookie); `curl` /api на сервере без
+  токена вернёт 401 = «неизвестное состояние», деплой заблокируется. Деплой-гард
+  берёт токен из `deploy-gpu.local.env` (локально) и из серверного `.env`
+  (на сервере); web-bot получает его же через `env_file: .env` и шлёт `X-API-Key`
+  в каждом запросе. `/health`, `/static/`, `/auth/`, `/confirm-end/` — без токена.
+  Миграции БД api поднимает сам при старте (`ALEMBIC_UPGRADE_ON_START=1` в
+  compose; в шапке deploy-скрипта `alembic upgrade head` остался как страховка).
 - **ВАЖНО: все команды compose на сервере — только с тремя `-f`.** Без
   `docker-compose.gpu.yml` worker поднимется из лёгкого CPU-образа и
   `ASR_DEVICE=cuda:0` потеряется (диаризация/ASR молча пойдут на CPU).
@@ -68,6 +77,31 @@
 - Проверка после деплоя: `docker compose ps`, `curl -s localhost:8000/health`,
   `docker exec mnema-worker-1 printenv ASR_DEVICE DIAR_FP16` (ожидание: `cuda:0`, `0`).
 
+## Разделение говорящих при перебиваниях (пословная резка)
+
+- Проблема: VAD режет речь по паузам, а не по говорящим. При частых перебиваниях
+  смена голоса попадает внутрь одной ASR-фразы, и вся фраза уходила доминантному
+  говорящему (либо строка помечалась `multi_voice`).
+- Решение: word-level таймстампы ASR (`segments.asr_json[].w`) + границы diar turns
+  режут фразу на реплики разных говорящих. Реализация:
+  `mnema/core/coalesce.py:split_parts_by_turns` (рендер стенограммы/протокола) и
+  `mnema/worker/tasks.py:_phrase_resort` (voiceprint-перепроверка в БД). Быстрый
+  индекс покрытия — `TurnTimeline` в `mnema/core/diarize.py` (bisect + sweep line,
+  семантика та же, что у `_dominant_label`).
+- Слова собирает faster-whisper всегда (`word_timestamps=True`); gigastt — только
+  если сервис возвращает `words` в verbose_json. Без слов остаётся прежняя
+  пофразовая резка (старые job тоже обрабатываются по-старому).
+- Короткие вставки (< `PHRASE_VERIFY_MIN_S`, по умолчанию 1 с) не дослушиваются
+  embedding'ом, а получают метку из diar turns. `_phrase_resort` теперь
+  обрабатывает и `multi_voice`-строки: флаг смешения снимается, когда якорь после
+  разбивки стал одноголосым; операторский `voice_mix` не трогается. Итоговые метки
+  синхронизируются в `jobs.diar_turns`, чтобы рендер не расходился с БД.
+- Kill-switch: `DIAR_WORD_SPLIT=0` (по умолчанию включено; ключ в registry.py и
+  `.env.example`). Смежные ручки: `COALESCE_SPLIT_TURNS`, `COALESCE_PART_MIN_COVERAGE`,
+  `PHRASE_VERIFY`, `OVERLAP_MIN_COVERAGE`.
+- Тесты: `tests/test_word_split.py` (индекс, резка, рендер, сбор слов ASR, resort,
+  multi_voice, rebase при разделении встреч).
+
 ## Выгрузка в самба-шару (SMB-зеркало, `mnema/core/export.py`)
 
 - Транспорт — CIFS-маунт на хосте (`//server/share` → `/mnt/mnema-export`,
@@ -82,3 +116,36 @@
 - Отказ сети не роняет job: ошибка → SessionEvent `export_error`, ретраи в
   `maintenance_job` (каждые 5 мин, ≤5 за проход, после 6 неудач — уведомление
   `job_export_failed`).
+
+## Интеграция с порталом планёрок (`mnema/core/planer_sync.py`)
+
+- Внешний портал (`portal.example.ru/meetings`) создаёт/меняет/отменяет записи через
+  `POST/PATCH/DELETE /api/planer/meetings` (`X-API-Key` при заданном `API_TOKEN`).
+- **Обязательное условие:** для каждой комнаты из карты должен существовать пресет
+  `preset_links` с соответствующим заголовком и валидной ссылкой Zoom — это ДАННЫЕ
+  на сервере, не миграция. Без них `POST` для комнаты возвращает 409 и планёрка не
+  пишется; интеграция деградирует молча (сигнал виден только порталу).
+- **Сопоставление комнат — внешний JSON** `config/planer_rooms.json` (в git), путь
+  переопределяется env `PLANER_ROOMS_FILE`. Формат — объект
+  `{"<комната портала>": "<заголовок пресета>"}`, по дефолту
+  `{"Room Gold":"Gold","Room Silver":"Silver","Room Vip":"VIP"}`. Правка файла
+  подхватывается без рестарта (кэш по mtime/size); нет/битый файл → warning в лог и
+  встроенная дефолтная карта. На сервере можно вынести за репозиторий:
+  `PLANER_ROOMS_FILE=/data/config/planer_rooms.json` (untracked, `git reset --hard`
+  при деплое не затронет).
+- Встречи интеграции помечаются `created_by=planer`; поиск при PATCH/DELETE — по
+  title (+date) или job_id только среди них, ручные встречи не затрагиваются.
+- Наивные datetime из портала = локальное время (APP_TZ, МСК). На сервере APP_TZ
+  закреплён в compose литералом `Europe/Moscow` — не менять, иначе съедет расписание.
+- Проверка после деплоя: API-логи на warning `planer integration: нет пресетов...`
+  (lifespan проверяет `missing_room_presets()` по карте комнат); при нём — завести
+  пресеты (`POST /presets/add`) для недостающих комнат.
+
+## Документация API
+
+- `docs/api.md` — описание REST API (маршруты, ответы, переходы статусов,
+  авторизация `API_TOKEN`); автодокументация FastAPI — `/docs`, `/redoc`
+  (security-схемы X-API-Key/Bearer/cookie регистрируются в `_custom_openapi`
+  в `mnema/api/main.py`). При изменении маршрутов/поведения/периметра —
+  обновляйте `docs/api.md` в том же коммите (проверялось по `26b1a8c`:
+  код ушёл без документации).

@@ -203,3 +203,58 @@ def _dominant_label(turns: list, t0: float, t1: float) -> tuple[str | None, floa
 def label_at_turns(turns: list, t0: float, t1: float) -> tuple[str | None, float]:
     """Pokrytie dlya vneshnikh vyzov (seriailizovannye turns iz BDD)."""
     return _dominant_label(turns, t0, t1)
+
+
+class TurnTimeline:
+    """Indeks diar turns dlya bystrykh zaprosov pokrytiya.
+
+    coverage_by_label skaniruet vse turns lineyno — na poslovnovykh zaprosakh
+    (desyatki tysyach slov na vstrechu) eto O(slova × turns) i nedopustimo
+    medlenno pri rendere. Zdes' pokrytie predschitano po elementarnym
+    intervalam mezhdu granitsami turns (sweep line), zapros — bisect +
+    prokhozhdenie neskol'kikh intervalov. Semantika ta zhe, chto u
+    _dominant_label: (dominantnyy govoryashchiy, dolya pokrytiya)."""
+
+    def __init__(self, turns: list):
+        import bisect
+        import heapq
+        self._bisect = bisect
+        pts = sorted({float(t[0]) for t in turns} | {float(t[1]) for t in turns})
+        self.pts = pts
+        self.covs: list[dict[str, float]] = []
+        if len(pts) < 2:
+            return
+        starts = sorted((float(t[0]), float(t[1]), str(t[2])) for t in turns)
+        heap: list[tuple[float, str]] = []
+        i = 0
+        for a, b in zip(pts, pts[1:]):
+            while i < len(starts) and starts[i][0] <= a:
+                heapq.heappush(heap, (starts[i][1], starts[i][2]))
+                i += 1
+            while heap and heap[0][0] <= a:
+                heapq.heappop(heap)
+            cov: dict[str, float] = {}
+            for te, lbl in heap:
+                if te >= b:
+                    cov[lbl] = cov.get(lbl, 0.0) + (b - a)
+            self.covs.append(cov)
+
+    def dominant(self, t0: float, t1: float) -> tuple[str | None, float]:
+        dur = max(1e-9, t1 - t0)
+        if not self.covs:
+            return None, 0.0
+        i0 = self._bisect.bisect_right(self.pts, t0) - 1
+        i1 = self._bisect.bisect_left(self.pts, t1)
+        cov: dict[str, float] = {}
+        for i in range(max(0, i0), min(i1, len(self.covs))):
+            a, b = self.pts[i], self.pts[i + 1]
+            ov = min(b, t1) - max(a, t0)
+            if ov <= 0:
+                continue
+            scale = ov / (b - a)
+            for lbl, c in self.covs[i].items():
+                cov[lbl] = cov.get(lbl, 0.0) + c * scale
+        if not cov:
+            return None, 0.0
+        best = max(cov, key=cov.get)
+        return best, min(1.0, cov[best] / dur)

@@ -16,6 +16,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from .diarize import TurnTimeline
+
 DEFAULT_MAX_GAP_S = 20.0
 DEFAULT_MIN_PART_COVERAGE = 0.35
 
@@ -62,6 +64,70 @@ def max_gap_s() -> float:
 def split_turns_enabled() -> bool:
     """Разбивать VAD-строку на реплики по границам говорящих (diar turns)."""
     return os.environ.get("COALESCE_SPLIT_TURNS", "1").strip() != "0"
+
+
+def word_split_enabled() -> bool:
+    """Резать ASR-фразы по словам на границах смены говорящего (diar turns).
+
+    При частых перебиваниях смена голоса происходит внутри одной ASR-фразы;
+    пословные таймстампы (asr_json[].w) позволяют разделить её на реплики
+    разных говорящих. 0 = выключить (остаётся пофразовая резка)."""
+    return os.environ.get("DIAR_WORD_SPLIT", "1").strip() != "0"
+
+
+def split_parts_by_turns(parts: list[dict], tl, min_cov: float) -> list[dict]:
+    """Разрезать ASR-части по словам там, где меняется доминантный говорящий.
+
+    Части без слов (старые jobы / ASR без word timestamps) остаются как есть.
+    Слово с покрытием ниже min_cov (или без покрытия) остаётся за доминантным
+    голосом всей части — мелкое наложение не режем. Смежные слова одного
+    голоса склеиваются обратно, чтобы не дробить реплику по словам."""
+    out: list[dict] = []
+    for p in parts:
+        ws: list[dict] = []
+        ok = True
+        for w in (p.get("w") or []):
+            if not (w.get("t") or "").strip():
+                continue
+            try:
+                float(w["s"])
+                float(w["e"])
+            except (KeyError, TypeError, ValueError):
+                ok = False
+                break
+            ws.append(w)
+        if not ok or len(ws) < 2:
+            out.append(p)
+            continue
+        try:
+            base, _ = tl.dominant(float(p["s"]), float(p["e"]))
+        except (KeyError, TypeError, ValueError):
+            out.append(p)
+            continue
+        labels: list[str | None] = []
+        for w in ws:
+            lbl, ratio = tl.dominant(float(w["s"]), float(w["e"]))
+            labels.append(lbl if (lbl and ratio >= min_cov) else base)
+        if len(set(labels)) <= 1:
+            out.append(p)
+            continue
+        grouped: list[tuple[str | None, list[dict]]] = []
+        cur_lbl, cur = None, []
+        for w, lbl in zip(ws, labels):
+            if cur_lbl is None:
+                cur_lbl = lbl
+            if lbl == cur_lbl:
+                cur.append(w)
+            else:
+                grouped.append((cur_lbl, cur))
+                cur_lbl, cur = lbl, [w]
+        if cur:
+            grouped.append((cur_lbl, cur))
+        for _lbl, grp in grouped:
+            out.append({"s": float(grp[0]["s"]), "e": float(grp[-1]["e"]),
+                        "t": " ".join((w["t"] or "").strip()
+                                      for w in grp).strip()})
+    return out
 
 
 def min_part_coverage() -> float:
@@ -111,6 +177,8 @@ def expand_segments(segments: list, turns: list | None = None) -> list:
     if not turns or not split_turns_enabled():
         return [s for s in segments if (s.text or "").strip()]
     min_cov = min_part_coverage()
+    tl = TurnTimeline(turns)
+    words_on = word_split_enabled()
     names: dict[str, str | None] = {}
     for seg in segments:
         lbl = getattr(seg, "diar_label", None) or seg.speaker_id
@@ -127,12 +195,16 @@ def expand_segments(segments: list, turns: list | None = None) -> list:
             continue
         parts = [p for p in (getattr(seg, "asr_json", None) or [])
                  if (p.get("t") or "").strip()]
+        if words_on:
+            parts = split_parts_by_turns(parts, tl, min_cov)
         if len(parts) < 2:
             out.append(seg)
             continue
         base = getattr(seg, "diar_label", None) or seg.speaker_id
-        labels = [_part_label(turns, float(p.get("s", 0)), float(p.get("e", 0)),
-                              base, min_cov) for p in parts]
+        labels = []
+        for p in parts:
+            label, ratio = tl.dominant(float(p.get("s", 0)), float(p.get("e", 0)))
+            labels.append(label if (label and ratio >= min_cov) else base)
         if len(set(labels)) <= 1:
             out.append(seg)
             continue

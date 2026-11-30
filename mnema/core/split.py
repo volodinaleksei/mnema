@@ -156,6 +156,23 @@ def _rebase_child_asr_json(s, child_id: int, b: float, hi: float) -> None:
             q = dict(p)
             q["s"] = round(ps, 3)
             q["e"] = round(pe, 3)
+            if p.get("w"):
+                qw = []
+                for w in p["w"]:
+                    try:
+                        ws0 = float(w.get("s", 0)) - b
+                        we0 = float(w.get("e", 0)) - b
+                    except (TypeError, ValueError):
+                        continue
+                    ws0 = max(lo_lim, ws0)
+                    we0 = min(hi_lim, we0)
+                    if we0 - ws0 <= 0.01:
+                        continue
+                    qw.append(dict(w, s=round(ws0, 3), e=round(we0, 3)))
+                if qw:
+                    q["w"] = qw
+                else:
+                    q.pop("w", None)
             rebased.append(q)
         seg.asr_json = rebased or None
 

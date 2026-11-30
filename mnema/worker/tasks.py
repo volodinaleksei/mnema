@@ -812,16 +812,26 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
     no-op pri otsutstvii pyannote (compute_embedding_for_file -> None).
 
     Vozvraschaet chiso sozdannykh dopolnitel'nykh strok. Zamochennye
-    operatorom klastery (locked) i multi_voice ne trogaem."""
+    operatorom klastery (locked) i voice_mix ne trogaem. multi_voice stroki
+    obrabatyvayutsya: posle razbivki na odnogolosye kuski flag smesheniya
+    snimaetsya (esli pokrytie yakorya bol'she ne smeshannoe)."""
     if os.environ.get("PHRASE_VERIFY", "1").strip() == "0":
         return 0
     import tempfile
     from ..core.speaker import cosine, match_cluster, compute_embedding_for_file
     from ..core.vad import extract_wav_slice
+    from ..core.coalesce import (min_part_coverage, split_parts_by_turns,
+                                 word_split_enabled)
+    from ..core.diarize import TurnTimeline
 
     keep, match_min = _phrase_keep_cos(), _phrase_match_cos()
     min_s = _phrase_verify_min_s()
     known_labels = set(centroids)
+    job0 = s.get(Job, job_id)
+    turns0 = job0.diar_turns if job0 is not None else None
+    tl = TurnTimeline(turns0) if turns0 else None
+    min_cov = min_part_coverage()
+    words_on = word_split_enabled() and tl is not None
 
     def phrase_emb(t0: float, t1: float):
         with tempfile.NamedTemporaryFile(suffix=".wav") as tf:
@@ -889,7 +899,7 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
     created = 0
     turn_edits: list[tuple[float, float, str, str]] = []
     for seg in segs:
-        if seg.excluded or seg.speaker_source in ("multi_voice", "voice_mix"):
+        if seg.excluded or seg.speaker_source == "voice_mix":
             continue
         base = seg.diar_label or seg.speaker_id
         if not base or base in locked or not centroids.get(base):
@@ -897,6 +907,8 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
         parts = [p for p in (seg.asr_json or [])
                  if (p.get("t") or "").strip()
                  and p.get("s") is not None and p.get("e") is not None]
+        if words_on:
+            parts = split_parts_by_turns(parts, tl, min_cov)
         if len(parts) < 2:
             continue
         # klyuch — indeks chasti, ne id(p): CPython mojet перeисpol'zovat'
@@ -909,7 +921,14 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
         for i, p in enumerate(parts):
             e = emb_cache.get(i)
             if e is None:
-                labels.append(base)  # ochen' korotkuyu frazu ne doslushaem
+                # korotkuyu frazu ne doslushaem: verim diarizatsii, esli yeyo
+                # pokrytie uverennoye; inache ostaetsya baza (kak ran'she)
+                lbl = base
+                if tl is not None:
+                    dl, dr = tl.dominant(float(p["s"]), float(p["e"]))
+                    if dl and dr >= min_cov:
+                        lbl = dl
+                labels.append(lbl)
                 continue
             labels.append(classify(e, base) or f"{base}-p{seg.id}")
         if len(set(labels)) <= 1:
@@ -927,12 +946,21 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
                 cur_lbl, cur = lbl, [(i, p)]
         if cur:
             grouped.append((cur_lbl, cur))
-        # perenesenyye frazy: okno v turns, gde base-klaster zamenyaetsya
-        # novoy metkoy — inache expand_segments pri rendere razrezebyu stroku
-        # po starey diagramme i vyyvod rassoglasuetsya s resortom
+        # perenesennyye frazy: okno v turns, gde metka istochnika zamenyaetsya
+        # itogovoy — inache expand_segments pri rendere razrezebyu stroku
+        # po starey diagramme i vyvod rassoglasuetsya s resortom. Istochnik —
+        # dominantnyy turn nad frazoy (dlya poslovnovykh kuskov on mozhet
+        # otlichat'sya ot bazy stroke)
         for i, (p, lbl) in enumerate(zip(parts, labels)):
-            if lbl != base and emb_cache.get(i):
-                turn_edits.append((float(p["s"]), float(p["e"]), lbl, base))
+            if not emb_cache.get(i):
+                continue
+            src = base
+            if tl is not None:
+                tl_lbl, _r = tl.dominant(float(p["s"]), float(p["e"]))
+                if tl_lbl:
+                    src = tl_lbl
+            if lbl != src:
+                turn_edits.append((float(p["s"]), float(p["e"]), lbl, src))
         for lbl, grp in grouped:
             if lbl not in centroids:
                 vecs = [emb_cache[i] for i, _p in grp if emb_cache.get(i)]
@@ -942,6 +970,7 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
         # segment sohanyaet pervuyu gruppirovku (nachalo stroke), ostal'nyye
         # idut novymi segmenty; pri smene golosa v nachale i segment menyaet
         # klaster na pervoy gruppy
+        was_multi = seg.speaker_source == "multi_voice"
         anchor_lbl, anchor_grp = grouped[0]
         rest = grouped[1:]
         if anchor_lbl != base:
@@ -952,6 +981,16 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
             seg.speaker_source = source
             seg.needs_review = (source != "voiceprint")
             ensure_review(anchor_lbl)
+        elif was_multi and tl is not None:
+            # stroka byla smeshannoy, no posle razbivki yakor' stal odnogolosym:
+            # snimaem flag smesheniya, esli pokrytie bol'she ne mixed
+            a0 = float(anchor_grp[0][1]["s"])
+            a1 = float(anchor_grp[-1][1]["e"])
+            _albl, aratio = tl.dominant(a0, a1)
+            if aratio >= _overlap_ratio_min():
+                seg.speaker_source = ("voiceprint" if seg.speaker_name
+                                      else "unresolved")
+                seg.needs_review = not bool(seg.speaker_name)
         seg.text = join_parts([p for _i, p in anchor_grp])
         seg.asr_json = [p for _i, p in anchor_grp]
         seg.t_start = float(anchor_grp[0][1]["s"])

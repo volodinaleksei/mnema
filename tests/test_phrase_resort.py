@@ -249,19 +249,23 @@ def test_kill_switch_disables(db, monkeypatch):
     assert len(_all_segs(110)) == 1
 
 
-def test_multi_voice_segment_skipped(db, monkeypatch):
+def test_multi_voice_segment_resorted(db, monkeypatch):
+    """multi_voice bol'she ne propuskayetsya (chast' C): frazy stroki
+    proverayutsya po embeddingam i chuzhaya ukhodit v podklaster."""
     _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
                                      (4.0, 6.0): [0.0, 1.0]})
     from mnema.core.db import get_session
     ids = _mk_job(111, [(0.0, 6.0, [{"s": 1.0, "e": 3.0, "t": "a"},
-                                    {"s": 4.0, "e": 6.0, "t": "b"}],
+                                     {"s": 4.0, "e": 6.0, "t": "b"}],
                          "SPEAKER_00")])
     with get_session() as s:
         from mnema.core.models import Segment
         s.get(Segment, ids[0]).speaker_source = "multi_voice"
         s.commit()
-    assert _resort(111, {"SPEAKER_00": [1.0, 0.0]}) == 0
-    assert len(_all_segs(111)) == 1
+    assert _resort(111, {"SPEAKER_00": [1.0, 0.0]}) == 1
+    segs = _all_segs(111)
+    assert len(segs) == 2
+    assert segs[1].speaker_id.startswith("SPEAKER_00-p")
 
 
 def test_names_from_resident_segments_propagate(db, monkeypatch):

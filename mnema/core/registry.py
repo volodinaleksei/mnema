@@ -308,6 +308,12 @@ REGISTRY: tuple[Block, ...] = (
             comment="shag slizheniya segmentation v s; "
                     "0 < DIAR_SEG_STEP < 10 (dlinna okna); "
                     "men'she — tochnye granicy, dorzhe raschet"),
+        Key("DIAR_WORD_SPLIT", DEFAULTED, "1",
+            readers="api/worker", when="rezka ASR-fraz po slovam na granitsakh smeny govoryashchego",
+            if_empty="vkl (0 = vyklyuchit' poslovnuyu rezku)",
+            comment="pri chastikh perebivaniyakh smena golosa popadaet vnutr' "
+                    "odnoy ASR-frazy; poslovnye timeshampy (asr_json[].w) "
+                    "rezhut yeyo na repliki raznykh govoryashchikh po diar turns"),
         Key("HF_TOKEN", CAPABILITY, "", secret=True, capability="asr",
             readers="worker:asr,worker:speaker", when="FT-25/FT-27",
             if_empty="pyannote gated wies nie dotupy: diari/embieddingi stub"),

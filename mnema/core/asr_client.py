@@ -88,10 +88,22 @@ def _retrofit_punctuation(payload: dict) -> dict:
     top_tokens = top.split()
     raw_words: list[str] = []
     counts: list[int] = []
+    seg_words: list[list | None] = []
     for s in segs:
-        w = (s.get("text") or "").split()
-        counts.append(len(w))
-        raw_words.extend(w)
+        txt_words = (s.get("text") or "").split()
+        ws = s.get("words") or []
+        usable = (len(ws) == len(txt_words) and len(ws) > 0
+                  and all(isinstance(w, dict) and (w.get("word") or "").strip()
+                          and w.get("start") is not None
+                          and w.get("end") is not None for w in ws))
+        if usable:
+            words = [(w["word"] or "").strip() for w in ws]
+            seg_words.append(ws)
+        else:
+            words = txt_words
+            seg_words.append(None)
+        counts.append(len(words))
+        raw_words.extend(words)
     if not raw_words or not top_tokens:
         return payload
     skel_a = [_norm_word(w) for w in raw_words]
@@ -133,9 +145,12 @@ def _retrofit_punctuation(payload: dict) -> dict:
     out = dict(payload)
     new_segs: list[dict] = []
     pos = 0
-    for s, n in zip(segs, counts):
+    for s, n, ws in zip(segs, counts, seg_words):
         ns = dict(s)
         ns["text"] = " ".join(mapped[pos:pos + n])
+        if ws is not None:
+            ns["words"] = [dict(w, word=mapped[pos + j])
+                           for j, w in enumerate(ws)]
         pos += n
         new_segs.append(ns)
     out["segments"] = new_segs
@@ -290,9 +305,17 @@ def _map_verbose_to_segments(payload: dict, vad_segments: list[dict]) -> list[di
         t = (r.get("text") or "").strip()
         if t:
             texts[idx].append(t)
-            parts[idx].append({"s": round(float(r.get("start", 0)), 3),
-                               "e": round(float(r.get("end", 0)), 3),
-                               "t": t})
+            part = {"s": round(float(r.get("start", 0)), 3),
+                    "e": round(float(r.get("end", 0)), 3),
+                    "t": t}
+            ws = r.get("words") or []
+            if len(ws) >= 2 and all((w.get("word") or "").strip()
+                                    and w.get("start") is not None
+                                    and w.get("end") is not None for w in ws):
+                part["w"] = [{"s": round(float(w["start"]), 3),
+                              "e": round(float(w["end"]), 3),
+                              "t": (w["word"] or "").strip()} for w in ws]
+            parts[idx].append(part)
         lp = r.get("avg_logprob")
         if lp is not None:
             logprobs[idx].append(lp)
@@ -347,6 +370,25 @@ def _whisper_model():
     return _whisper
 
 
+def _whisper_seg_dict(s) -> dict:
+    """Syroy segment v format gigastt + words (poslovnye timeshampy dlya
+    rezki fraz na granitsakh smeny govoryashchego). Words berutsya tol'ko
+    esli vse validny: chastichnyy spisok razorval by tekst frazy."""
+    d = {"start": s.start, "end": s.end, "text": s.text,
+         "avg_logprob": getattr(s, "avg_logprob", None)}
+    words = []
+    ok = True
+    for w in (getattr(s, "words", None) or []):
+        if w.start is None or w.end is None or not (w.word or "").strip():
+            ok = False
+            break
+        words.append({"start": float(w.start), "end": float(w.end),
+                      "word": w.word.strip()})
+    if ok and len(words) >= 2:
+        d["words"] = words
+    return d
+
+
 def _whisper_raw_bytes(wav_bytes: bytes) -> list[dict] | None:
     """Transkribirovat' WAV-byty lokâl'no v syroy format gigastt; None pri
     niedostupnosti modeli."""
@@ -354,9 +396,9 @@ def _whisper_raw_bytes(wav_bytes: bytes) -> list[dict] | None:
     if model is None:
         return None
     try:
-        seg_iter, _info = model.transcribe(io.BytesIO(wav_bytes), vad_filter=False)
-        return [{"start": s.start, "end": s.end, "text": s.text,
-                 "avg_logprob": getattr(s, "avg_logprob", None)} for s in seg_iter]
+        seg_iter, _info = model.transcribe(io.BytesIO(wav_bytes), vad_filter=False,
+                                           word_timestamps=True)
+        return [_whisper_seg_dict(s) for s in seg_iter]
     except Exception as e:  # noqa: BLE001
         log.error("faster-whisper chunk transcription failed: %s", e)
         return None
@@ -376,9 +418,9 @@ def _faster_whisper_transcribe(wav: Path, vad_segments: list[dict]) -> list[dict
         log.error("faster-whisper unavailable — empty transcript")
         return [{"text": "", "lang": None, "confidence": None} for _ in vad_segments]
     try:
-        seg_iter, _info = model.transcribe(str(wav), vad_filter=False)
-        raw = [{"start": s.start, "end": s.end, "text": s.text,
-                "avg_logprob": getattr(s, "avg_logprob", None)} for s in seg_iter]
+        seg_iter, _info = model.transcribe(str(wav), vad_filter=False,
+                                           word_timestamps=True)
+        raw = [_whisper_seg_dict(s) for s in seg_iter]
     except Exception as e:  # noqa: BLE001
         log.error("faster-whisper transcription failed: %s", e)
         raw = []

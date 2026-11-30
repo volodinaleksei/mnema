@@ -1,0 +1,489 @@
+"""Poslovnaya rezka ASR-fraz na granitsakh smeny govoryashchego (B + C).
+
+Pri chastikh perebivaniyakh smena golosa popadaet vnutr' odnoy ASR-frazy:
+poslovnye timeshampy (asr_json[].w) + diar turns rezhut yeyo na repliki
+raznykh govoryashchikh. TurnTimeline — bystryy indeks pokrytiya;
+_phrase_resort dopolnitel'no obrabatyvayet multi_voice stroki.
+"""
+import os
+from types import SimpleNamespace
+
+os.environ.setdefault("ZOOM_PROFILE_DIR", "/tmp/test-zp")
+os.environ.setdefault("SMTP_HOST", "localhost")
+os.environ.setdefault("NOTIFY_EMAIL_TO", "ops@example.ru")
+os.environ.setdefault("ARCHIVE_DIR", "/tmp/test-archive-wordsplit")
+os.environ.setdefault("DATA_DIR", "/tmp/test-data-wordsplit")
+os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema-wordsplit.sqlite")
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # zavedomo niet
+os.environ["LLM_BASE_URL"] = ""
+os.environ["ASR_BASE_URL"] = ""
+
+import pytest  # noqa: E402
+from sqlalchemy import create_engine, select  # noqa: E402
+
+
+# ---- TurnTimeline -----------------------------------------------------------
+
+def test_timeline_matches_dominant_label():
+    from mnema.core.diarize import TurnTimeline, _dominant_label
+    turns = [[0.0, 5.0, "A"], [3.0, 8.0, "B"], [7.0, 10.0, "A"],
+             [12.0, 14.0, "C"]]
+    tl = TurnTimeline(turns)
+    for t0, t1 in [(0, 10), (2, 6), (3, 8), (7, 9), (11, 13), (0, 14),
+                   (5, 7), (13, 15), (-1, 2), (9, 12)]:
+        lbl, ratio = tl.dominant(t0, t1)
+        want_lbl, want_ratio = _dominant_label(turns, t0, t1)
+        assert lbl == want_lbl
+        assert ratio == pytest.approx(want_ratio, abs=1e-9)
+
+
+def test_timeline_empty_turns():
+    from mnema.core.diarize import TurnTimeline
+    assert TurnTimeline([]).dominant(0, 5) == (None, 0.0)
+
+
+def test_timeline_zero_length_turn():
+    from mnema.core.diarize import TurnTimeline
+    assert TurnTimeline([[1.0, 1.0, "A"]]).dominant(0, 5) == (None, 0.0)
+
+
+def test_timeline_partial_coverage_ratio():
+    from mnema.core.diarize import TurnTimeline
+    tl = TurnTimeline([[2.0, 4.0, "A"]])
+    lbl, ratio = tl.dominant(0.0, 8.0)
+    assert lbl == "A"
+    assert ratio == pytest.approx(0.25)
+
+
+def test_timeline_query_outside_coverage():
+    from mnema.core.diarize import TurnTimeline
+    tl = TurnTimeline([[2.0, 4.0, "A"]])
+    assert tl.dominant(5.0, 9.0) == (None, 0.0)
+
+
+# ---- split_parts_by_turns ---------------------------------------------------
+
+def _part(s, e, t, words=None):
+    p = {"s": s, "e": e, "t": t}
+    if words is not None:
+        p["w"] = words
+    return p
+
+
+def _w(s, e, t):
+    return {"s": s, "e": e, "t": t}
+
+
+TURNS_AB = [[0.0, 4.0, "SPEAKER_00"], [4.0, 8.0, "SPEAKER_01"]]
+
+
+def _mixed_part():
+    return _part(0.5, 7.0, "moya fraza chuzhaya tozhe",
+                 [_w(0.5, 2.5, "moya"), _w(2.6, 3.9, "fraza"),
+                  _w(4.1, 5.5, "chuzhaya"), _w(5.6, 7.0, "tozhe")])
+
+
+def test_split_parts_without_words_untouched():
+    from mnema.core.coalesce import split_parts_by_turns
+    from mnema.core.diarize import TurnTimeline
+    parts = [_part(0.5, 3.9, "moya fraza"), _part(4.1, 7.0, "chuzhaya")]
+    tl = TurnTimeline(TURNS_AB)
+    assert split_parts_by_turns(parts, tl, 0.35) == parts
+
+
+def test_split_parts_single_speaker_untouched():
+    from mnema.core.coalesce import split_parts_by_turns
+    from mnema.core.diarize import TurnTimeline
+    p = _part(0.5, 3.9, "moya fraza",
+              [_w(0.5, 2.5, "moya"), _w(2.6, 3.9, "fraza")])
+    tl = TurnTimeline([[0.0, 10.0, "SPEAKER_00"]])
+    assert split_parts_by_turns([p], tl, 0.35) == [p]
+
+
+def test_split_parts_two_speakers():
+    from mnema.core.coalesce import split_parts_by_turns
+    from mnema.core.diarize import TurnTimeline
+    tl = TurnTimeline(TURNS_AB)
+    out = split_parts_by_turns([_mixed_part()], tl, 0.35)
+    assert len(out) == 2
+    assert out[0] == {"s": 0.5, "e": 3.9, "t": "moya fraza"}
+    assert out[1] == {"s": 4.1, "e": 7.0, "t": "chuzhaya tozhe"}
+
+
+def test_split_parts_alternating_voices():
+    from mnema.core.coalesce import split_parts_by_turns
+    from mnema.core.diarize import TurnTimeline
+    turns = [[0.0, 5.0, "A"], [5.0, 6.0, "B"], [6.0, 10.0, "A"]]
+    p = _part(0.5, 9.5, "a b a",
+              [_w(0.5, 4.9, "a"), _w(5.1, 5.9, "b"), _w(6.1, 9.5, "a")])
+    out = split_parts_by_turns([p], TurnTimeline(turns), 0.35)
+    assert [x["t"] for x in out] == ["a", "b", "a"]
+
+
+def test_split_parts_low_coverage_word_stays_base():
+    from mnema.core.coalesce import split_parts_by_turns
+    from mnema.core.diarize import TurnTimeline
+    # chuzhoy turn pokryvayet slovo lish' na 0.2 iz 1.0 (< 0.35) — ne rezhem
+    turns = [[0.0, 10.0, "A"], [5.0, 5.2, "B"]]
+    p = _part(0.5, 9.5, "a b",
+              [_w(0.5, 4.9, "a"), _w(5.0, 6.0, "b")])
+    out = split_parts_by_turns([p], TurnTimeline(turns), 0.35)
+    assert out == [p]
+
+
+def test_split_parts_garbage_word_times_kept():
+    from mnema.core.coalesce import split_parts_by_turns
+    from mnema.core.diarize import TurnTimeline
+    p = _part(0.5, 7.0, "a b", [{"s": "junk", "e": None, "t": "a"},
+                                _w(4.1, 7.0, "b")])
+    tl = TurnTimeline(TURNS_AB)
+    out = split_parts_by_turns([p], tl, 0.35)
+    assert out == [p]
+
+
+def test_word_split_kill_switch(monkeypatch):
+    from mnema.core.coalesce import word_split_enabled
+    monkeypatch.delenv("DIAR_WORD_SPLIT", raising=False)
+    assert word_split_enabled() is True
+    monkeypatch.setenv("DIAR_WORD_SPLIT", "0")
+    assert word_split_enabled() is False
+
+
+# ---- expand_segments: poslovnaya rezka pri rendere --------------------------
+
+def _line_with_words():
+    return SimpleNamespace(
+        t_start=0.0, t_end=10.0, text="moya fraza chuzhaya tozhe",
+        asr_json=[_mixed_part()], speaker_id="SPEAKER_00",
+        diar_label="SPEAKER_00", speaker_name=None, needs_review=False,
+        speaker_source=None)
+
+
+def test_expand_splits_single_part_by_words():
+    from mnema.core.coalesce import expand_segments
+    out = expand_segments([_line_with_words()], TURNS_AB)
+    assert len(out) == 2
+    assert out[0].speaker_id == "SPEAKER_00"
+    assert out[0].text == "moya fraza"
+    assert (out[0].t_start, out[0].t_end) == (0.5, 3.9)
+    assert out[1].speaker_id == "SPEAKER_01"
+    assert out[1].text == "chuzhaya tozhe"
+    assert (out[1].t_start, out[1].t_end) == (4.1, 7.0)
+    assert out[1].needs_review is True
+
+
+def test_expand_word_split_disabled_keeps_line(monkeypatch):
+    from mnema.core.coalesce import expand_segments
+    monkeypatch.setenv("DIAR_WORD_SPLIT", "0")
+    line = _line_with_words()
+    assert expand_segments([line], TURNS_AB) == [line]
+
+
+def test_expand_word_split_single_speaker_keeps_line():
+    from mnema.core.coalesce import expand_segments
+    line = _line_with_words()
+    out = expand_segments([line], [[0.0, 10.0, "SPEAKER_00"]])
+    assert out == [line]
+
+
+def test_expand_phrase_level_regression_without_words():
+    """Staroye povedeniye: frazy bez slov rezhutsya po granitsam parts."""
+    from mnema.core.coalesce import expand_segments
+    line = SimpleNamespace(
+        t_start=0.0, t_end=15.0, text="pervaya vtornaya",
+        asr_json=[_part(0.5, 8.5, "pervaya"), _part(9.4, 14.5, "vtornaya")],
+        speaker_id="SPEAKER_00", diar_label="SPEAKER_00", speaker_name=None,
+        needs_review=False, speaker_source=None)
+    turns = [[0.0, 9.0, "SPEAKER_00"], [9.0, 15.0, "SPEAKER_01"]]
+    out = expand_segments([line], turns)
+    assert len(out) == 2
+    assert [p.speaker_id for p in out] == ["SPEAKER_00", "SPEAKER_01"]
+
+
+# ---- ASR: sbor poslovnykh timeshampov ---------------------------------------
+
+def _ws(start, end, word):
+    return SimpleNamespace(start=start, end=end, word=word)
+
+
+def test_whisper_seg_dict_collects_words():
+    from mnema.core.asr_client import _whisper_seg_dict
+    s = SimpleNamespace(start=0.0, end=2.0, text="privet mir",
+                        avg_logprob=-0.1,
+                        words=[_ws(0.0, 1.0, " privet"), _ws(1.0, 2.0, " mir")])
+    d = _whisper_seg_dict(s)
+    assert d["words"] == [{"start": 0.0, "end": 1.0, "word": "privet"},
+                          {"start": 1.0, "end": 2.0, "word": "mir"}]
+
+
+def test_whisper_seg_dict_invalid_word_drops_words():
+    from mnema.core.asr_client import _whisper_seg_dict
+    s = SimpleNamespace(start=0.0, end=2.0, text="privet mir",
+                        avg_logprob=None,
+                        words=[_ws(None, 1.0, "privet"), _ws(1.0, 2.0, "mir")])
+    assert "words" not in _whisper_seg_dict(s)
+
+
+def test_whisper_seg_dict_single_word_drops_words():
+    from mnema.core.asr_client import _whisper_seg_dict
+    s = SimpleNamespace(start=0.0, end=1.0, text="privet",
+                        avg_logprob=None, words=[_ws(0.0, 1.0, "privet")])
+    assert "words" not in _whisper_seg_dict(s)
+
+
+def test_whisper_seg_dict_without_words_attr():
+    from mnema.core.asr_client import _whisper_seg_dict
+    s = SimpleNamespace(start=0.0, end=1.0, text="privet", avg_logprob=None)
+    assert "words" not in _whisper_seg_dict(s)
+
+
+def test_map_verbose_attaches_words_to_parts():
+    from mnema.core.asr_client import _map_verbose_to_segments
+    payload = {"segments": [{"start": 0.5, "end": 3.0, "text": "a b",
+                             "words": [{"word": "a", "start": 0.5, "end": 1.5},
+                                       {"word": "b", "start": 1.6, "end": 3.0}]}],
+               "language": "ru"}
+    out = _map_verbose_to_segments(payload, [{"t_start": 0.0, "t_end": 5.0}])
+    assert out[0]["parts"][0]["w"] == [{"s": 0.5, "e": 1.5, "t": "a"},
+                                       {"s": 1.6, "e": 3.0, "t": "b"}]
+
+
+def test_map_verbose_invalid_words_no_w():
+    from mnema.core.asr_client import _map_verbose_to_segments
+    payload = {"segments": [{"start": 0.5, "end": 3.0, "text": "a b",
+                             "words": [{"word": "a", "start": None, "end": 1.5},
+                                       {"word": "b", "start": 1.6, "end": 3.0}]}],
+               "language": "ru"}
+    out = _map_verbose_to_segments(payload, [{"t_start": 0.0, "t_end": 5.0}])
+    assert "w" not in out[0]["parts"][0]
+
+
+def test_retrofit_punctuation_writes_words():
+    from mnema.core.asr_client import _retrofit_punctuation
+    payload = {"text": "Privet, mir.",
+               "segments": [{"start": 0.0, "end": 2.0, "text": "privet mir",
+                             "words": [{"word": "privet", "start": 0.0, "end": 1.0},
+                                       {"word": "mir", "start": 1.0, "end": 2.0}]}]}
+    out = _retrofit_punctuation(payload)
+    seg = out["segments"][0]
+    assert seg["text"] == "Privet, mir."
+    assert [w["word"] for w in seg["words"]] == ["Privet,", "mir."]
+
+
+def test_retrofit_punctuation_without_words_regression():
+    from mnema.core.asr_client import _retrofit_punctuation
+    payload = {"text": "Privet, mir.",
+               "segments": [{"start": 0.0, "end": 2.0, "text": "privet mir"}]}
+    out = _retrofit_punctuation(payload)
+    assert out["segments"][0]["text"] == "Privet, mir."
+    assert "words" not in out["segments"][0]
+
+
+# ---- DB-fixture dlya resort/rebase (kak v test_phrase_resort) ---------------
+
+@pytest.fixture()
+def db(monkeypatch, tmp_path):
+    import mnema.core.models  # noqa: F401
+    engine = create_engine(f"sqlite:///{tmp_path}/mnema-test.db",
+                           connect_args={"check_same_thread": False})
+    from mnema.core.db import Base, set_engine_for_test
+    Base.metadata.create_all(engine)
+    set_engine_for_test(engine)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    yield engine
+
+
+def _mk_job(job_id, segs_spec, turns=None):
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, Segment
+    with get_session() as s:
+        s.add(Job(id=job_id, topic="t", status="processing", source="upload",
+                  diar_turns=turns))
+        ids = []
+        for t0, t1, parts, label in segs_spec:
+            seg = Segment(job_id=job_id, t_start=t0, t_end=t1,
+                          speaker_id=label, diar_label=label,
+                          text=" ".join(p["t"] for p in (parts or [])),
+                          asr_json=parts)
+            s.add(seg)
+            s.flush()
+            ids.append(seg.id)
+        s.commit()
+        return ids
+
+
+def _script_embeddings(monkeypatch, table):
+    from pathlib import Path
+
+    def fake_extract(src, t0, t1, dst):
+        Path(dst).write_text(f"{t0:.3f};{t1:.3f}", encoding="utf-8")
+
+    def fake_compute(path):
+        t0s, t1s = Path(path).read_text(encoding="utf-8").split(";")
+        return table.get((round(float(t0s), 3), round(float(t1s), 3)))
+
+    monkeypatch.setattr("mnema.core.vad.extract_wav_slice", fake_extract)
+    monkeypatch.setattr("mnema.core.speaker.compute_embedding_for_file",
+                        fake_compute)
+
+
+def _resort(job_id, centroids, locked=()):
+    from pathlib import Path
+    from mnema.core.db import get_session
+    from mnema.worker.tasks import _phrase_resort
+    with get_session() as s:
+        from mnema.core.models import Segment
+        segs = list(s.scalars(select(Segment).where(
+            Segment.job_id == job_id).order_by(Segment.t_start)).all())
+        n = _phrase_resort(s, job_id, Path("/unused.wav"), segs,
+                           dict(centroids), set(locked))
+        s.commit()
+        return n
+
+
+def _all_segs(job_id):
+    from mnema.core.db import get_session
+    from mnema.core.models import Segment
+    with get_session() as s:
+        return list(s.scalars(select(Segment).where(
+            Segment.job_id == job_id).order_by(Segment.t_start)).all())
+
+
+def _set_source(job_id, seg_id, source, needs_review=True):
+    from mnema.core.db import get_session
+    from mnema.core.models import Segment
+    with get_session() as s:
+        seg = s.get(Segment, seg_id)
+        seg.speaker_source = source
+        seg.needs_review = needs_review
+        s.commit()
+
+
+# ---- _phrase_resort: poslovnaya rezka ---------------------------------------
+
+def test_resort_splits_single_part_by_words(db, monkeypatch):
+    _script_embeddings(monkeypatch, {(0.5, 3.9): [1.0, 0.0],
+                                     (4.1, 7.0): [0.0, 1.0]})
+    _mk_job(200, [(0.0, 8.0, [_mixed_part()], "SPEAKER_00")], turns=TURNS_AB)
+    n = _resort(200, {"SPEAKER_00": [1.0, 0.0], "SPEAKER_01": [0.0, 1.0]})
+    assert n == 1
+    segs = _all_segs(200)
+    assert len(segs) == 2
+    assert segs[0].text == "moya fraza"
+    assert segs[0].speaker_id == "SPEAKER_00"
+    assert segs[1].text == "chuzhaya tozhe"
+    assert segs[1].speaker_id == "SPEAKER_01"
+    assert (segs[1].t_start, segs[1].t_end) == (4.1, 7.0)
+
+
+def test_resort_short_interjection_uses_turn_label(db, monkeypatch):
+    """Korotkaya vstavka (< PHRASE_VERIFY_MIN_S) ne doslushivaetsya, no
+    poluchayet metku iz diar turns, a ne bazy stroke."""
+    _script_embeddings(monkeypatch, {(0.5, 4.9): [1.0, 0.0],
+                                     (6.1, 9.5): [1.0, 0.0]})
+    turns = [[0.0, 5.0, "SPEAKER_00"], [5.0, 6.0, "SPEAKER_01"],
+             [6.0, 10.0, "SPEAKER_00"]]
+    p = _part(0.5, 9.5, "dlinnaya fraza da prodolzhenie",
+              [_w(0.5, 2.5, "dlinnaya"), _w(2.6, 4.9, "fraza"),
+               _w(5.1, 5.9, "da"), _w(6.1, 9.5, "prodolzhenie")])
+    _mk_job(201, [(0.0, 10.0, [p], "SPEAKER_00")], turns=turns)
+    n = _resort(201, {"SPEAKER_00": [1.0, 0.0], "SPEAKER_01": [0.0, 1.0]})
+    assert n == 2
+    segs = _all_segs(201)
+    assert [x.text for x in segs] == ["dlinnaya fraza", "da", "prodolzhenie"]
+    assert segs[1].speaker_id == "SPEAKER_01"
+    assert (segs[1].t_start, segs[1].t_end) == (5.1, 5.9)
+
+
+def test_resort_word_split_disabled_keeps_coarse(db, monkeypatch):
+    monkeypatch.setenv("DIAR_WORD_SPLIT", "0")
+    _script_embeddings(monkeypatch, {(0.5, 7.0): [1.0, 0.0]})
+    _mk_job(202, [(0.0, 8.0, [_mixed_part()], "SPEAKER_00")], turns=TURNS_AB)
+    # odna chast' -> rezki net, stroka ne tronuta
+    assert _resort(202, {"SPEAKER_00": [1.0, 0.0]}) == 0
+    assert len(_all_segs(202)) == 1
+
+
+# ---- _phrase_resort: multi_voice (chast' C) ----------------------------------
+
+def test_resort_multi_voice_resorted_and_flag_cleared(db, monkeypatch):
+    _script_embeddings(monkeypatch, {(0.5, 3.9): [1.0, 0.0],
+                                     (4.1, 7.0): [0.0, 1.0]})
+    ids = _mk_job(203, [(0.0, 8.0, [_mixed_part()], "SPEAKER_00")],
+                  turns=TURNS_AB)
+    _set_source(203, ids[0], "multi_voice")
+    n = _resort(203, {"SPEAKER_00": [1.0, 0.0], "SPEAKER_01": [0.0, 1.0]})
+    assert n == 1
+    segs = _all_segs(203)
+    assert len(segs) == 2
+    assert segs[0].speaker_source != "multi_voice"
+    assert segs[1].speaker_id == "SPEAKER_01"
+
+
+def test_resort_multi_voice_without_turns_still_resorted(db, monkeypatch):
+    """multi_voice bol'she ne propuskayetsya: dazhe bez turns frazy
+    proverayutsya po embeddingam (kak obychnye stroki)."""
+    _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
+                                     (4.0, 6.0): [0.0, 1.0]})
+    ids = _mk_job(204, [(0.0, 6.0, [_part(1.0, 3.0, "a"), _part(4.0, 6.0, "b")],
+                         "SPEAKER_00")])
+    _set_source(204, ids[0], "multi_voice")
+    n = _resort(204, {"SPEAKER_00": [1.0, 0.0]})
+    assert n == 1
+    segs = _all_segs(204)
+    assert len(segs) == 2
+    assert segs[1].speaker_id.startswith("SPEAKER_00-p")
+
+
+def test_resort_voice_mix_still_skipped(db, monkeypatch):
+    _script_embeddings(monkeypatch, {(0.5, 3.9): [1.0, 0.0],
+                                     (4.1, 7.0): [0.0, 1.0]})
+    ids = _mk_job(205, [(0.0, 8.0, [_mixed_part()], "SPEAKER_00")],
+                  turns=TURNS_AB)
+    _set_source(205, ids[0], "voice_mix", needs_review=False)
+    assert _resort(205, {"SPEAKER_00": [1.0, 0.0],
+                         "SPEAKER_01": [0.0, 1.0]}) == 0
+    assert len(_all_segs(205)) == 1
+
+
+# ---- split.py: rebase poslovnykh timeshampov --------------------------------
+
+def test_rebase_child_asr_json_rebases_words(db):
+    from mnema.core.db import get_session
+    from mnema.core.models import Segment
+    from mnema.core.split import _rebase_child_asr_json
+    ids = _mk_job(206, [(10.0, 20.0, None, "SPEAKER_00")])
+    with get_session() as s:
+        seg = s.get(Segment, ids[0])
+        seg.asr_json = [{"s": 10.0, "e": 20.0, "t": "a b c",
+                         "w": [{"s": 10.0, "e": 14.0, "t": "a"},
+                               {"s": 16.0, "e": 20.0, "t": "b"},
+                               {"s": 21.0, "e": 24.0, "t": "c"}]}]
+        s.commit()
+    with get_session() as s:
+        _rebase_child_asr_json(s, 206, 12.0, 18.0)
+        s.commit()
+    with get_session() as s:
+        parts = s.get(Segment, ids[0]).asr_json
+    assert parts[0]["s"] == 0.0 and parts[0]["e"] == 6.0
+    assert parts[0]["w"] == [{"s": 0.0, "e": 2.0, "t": "a"},
+                             {"s": 4.0, "e": 6.0, "t": "b"}]
+
+
+def test_rebase_child_asr_json_drops_empty_words(db):
+    from mnema.core.db import get_session
+    from mnema.core.models import Segment
+    from mnema.core.split import _rebase_child_asr_json
+    ids = _mk_job(207, [(10.0, 20.0, None, "SPEAKER_00")])
+    with get_session() as s:
+        seg = s.get(Segment, ids[0])
+        seg.asr_json = [{"s": 10.0, "e": 16.0, "t": "a",
+                         "w": [{"s": 21.0, "e": 24.0, "t": "daleko"}]}]
+        s.commit()
+    with get_session() as s:
+        _rebase_child_asr_json(s, 207, 12.0, 18.0)
+        s.commit()
+    with get_session() as s:
+        parts = s.get(Segment, ids[0]).asr_json
+    assert parts[0]["s"] == 0.0 and parts[0]["e"] == 4.0
+    assert "w" not in parts[0]

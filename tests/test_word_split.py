@@ -487,3 +487,67 @@ def test_rebase_child_asr_json_drops_empty_words(db):
         parts = s.get(Segment, ids[0]).asr_json
     assert parts[0]["s"] == 0.0 and parts[0]["e"] == 4.0
     assert "w" not in parts[0]
+
+
+# ---- itogovyy protokol: perebivayushchiy golos otdel'noy replikoy -------------
+
+def test_protocol_markdown_marks_interrupting_voice_separately():
+    """Final protocol transcript: smena golosa vnutri odnoy ASR-frazy daet
+    otdel'nye repliki s raznymi govoryashchimi, a ne odnu frazu dominante."""
+    from mnema.core.protocol_md import render_markdown
+    job = SimpleNamespace(topic="T", diar_turns=TURNS_AB)
+    md = render_markdown(job, {"date": ""}, [_line_with_words()])
+    lines = [x for x in md.splitlines() if x.startswith("`")]
+    assert len(lines) == 2
+    assert "Голос SPEAKER_00" in lines[0]
+    assert "moya fraza" in lines[0]
+    assert "Голос SPEAKER_01" in lines[1]
+    assert "chuzhaya tozhe" in lines[1]
+
+
+def test_resort_keeps_two_unknown_interrupting_voices_apart(db, monkeypatch):
+    """Dva raznykh neraspznannykh golosa vnutri odnoy VAD-stroki: rezk po
+    diar turns dayet B i C, no voiceprint ne znayet nikogo iz nikh. Metki
+    ne dolzhny skhlopyvat'sya v odin sinteticheskiy klaster (inache v
+    protokole eto odin 'golos')."""
+    turns = [[0.0, 4.0, "SPEAKER_00"], [4.0, 6.0, "SPEAKER_01"],
+             [6.0, 8.0, "SPEAKER_02"], [8.0, 10.0, "SPEAKER_00"]]
+    p = _part(0.5, 9.5, "a b c a",
+              [_w(0.5, 3.5, "a"), _w(4.1, 5.9, "b"),
+               _w(6.1, 7.9, "c"), _w(8.1, 9.5, "a")])
+    _script_embeddings(monkeypatch, {(0.5, 3.5): [1.0, 0.0, 0.0],
+                                     (4.1, 5.9): [0.0, 1.0, 0.0],
+                                     (6.1, 7.9): [0.0, 0.0, 1.0],
+                                     (8.1, 9.5): [1.0, 0.0, 0.0]})
+    _mk_job(300, [(0.0, 10.0, [p], "SPEAKER_00")], turns=turns)
+    _resort(300, {"SPEAKER_00": [1.0, 0.0, 0.0]})
+    segs = _all_segs(300)
+    assert [x.text for x in segs] == ["a", "b", "c", "a"]
+    assert len({x.speaker_id for x in segs}) == 3
+    assert segs[1].speaker_id != segs[2].speaker_id
+
+
+def test_protocol_keeps_two_unknown_interrupting_voices_apart(db, monkeypatch):
+    turns = [[0.0, 4.0, "SPEAKER_00"], [4.0, 6.0, "SPEAKER_01"],
+             [6.0, 8.0, "SPEAKER_02"], [8.0, 10.0, "SPEAKER_00"]]
+    p = _part(0.5, 9.5, "a b c a",
+              [_w(0.5, 3.5, "a"), _w(4.1, 5.9, "b"),
+               _w(6.1, 7.9, "c"), _w(8.1, 9.5, "a")])
+    _script_embeddings(monkeypatch, {(0.5, 3.5): [1.0, 0.0, 0.0],
+                                     (4.1, 5.9): [0.0, 1.0, 0.0],
+                                     (6.1, 7.9): [0.0, 0.0, 1.0],
+                                     (8.1, 9.5): [1.0, 0.0, 0.0]})
+    _mk_job(301, [(0.0, 10.0, [p], "SPEAKER_00")], turns=turns)
+    _resort(301, {"SPEAKER_00": [1.0, 0.0, 0.0]})
+    from mnema.core.protocol_md import render_markdown
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    with get_session() as s:
+        job_turns = s.get(Job, 301).diar_turns
+    job = SimpleNamespace(topic="T", diar_turns=job_turns)
+    md = render_markdown(job, {"date": ""}, _all_segs(301))
+    lines = [x for x in md.splitlines() if x.startswith("`")]
+    assert len(lines) == 4
+    speakers = [x.split("**")[1] for x in lines]
+    assert len(set(speakers)) == 3
+    assert speakers[1] != speakers[2]

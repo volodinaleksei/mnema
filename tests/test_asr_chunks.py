@@ -193,3 +193,61 @@ def test_chunked_path_retrofits_each_chunk(tmp_path, monkeypatch):
     _make_wav(wav, 60)
     out = asr_client._gigastt_chunks(wav)
     assert all(s["text"].strip() == "Predlozhenie." for s in out["segments"])
+
+
+def test_shift_segment_time_shifts_segment_and_words():
+    from mnema.core.asr_client import _shift_segment_time
+    seg = {"start": 1.0, "end": 3.0, "text": "a b",
+           "words": [{"word": "a", "start": 1.0, "end": 2.0},
+                     {"word": "b", "start": 2.0, "end": 3.0}]}
+    out = _shift_segment_time(seg, 30.0)
+    assert (out["start"], out["end"]) == (31.0, 33.0)
+    assert out["words"] == [{"word": "a", "start": 31.0, "end": 32.0},
+                            {"word": "b", "start": 32.0, "end": 33.0}]
+
+
+def test_shift_segment_time_drops_invalid_words_keeps_segment():
+    from mnema.core.asr_client import _shift_segment_time
+    seg = {"start": 1.0, "end": 3.0, "text": "a b",
+           "words": [{"word": "a", "start": None, "end": 2.0},
+                     {"word": "b", "start": 2.0, "end": 3.0}]}
+    out = _shift_segment_time(seg, 30.0)
+    assert (out["start"], out["end"]) == (31.0, 33.0)
+    assert "words" not in out
+
+
+def test_chunked_words_get_absolute_times(tmp_path, monkeypatch):
+    """Poslovnye timeshampy chanka sdvigayutsya vmeste s segmentom: inache
+    diar turns sravnivayutsya s otnositel'nymi vremenami i rezka po golosam
+    popadaet ne v te repliki."""
+    from mnema.core import asr_client
+
+    def fake_post(base, headers, model, body):
+        return {"segments": [{"start": 0.0, "end": 2.0, "text": "a b",
+                              "words": [{"word": "a", "start": 0.0, "end": 1.0},
+                                        {"word": "b", "start": 1.0, "end": 2.0}]}],
+                "language": "ru"}
+
+    monkeypatch.setattr(asr_client, "_gigastt_post", fake_post)
+    monkeypatch.setenv("ASR_MAX_UPLOAD_MB", "1")
+    wav = tmp_path / "words.wav"
+    _make_wav(wav, 60)
+    out = asr_client._gigastt_chunks(wav)
+    segs = out["segments"]
+    assert len(segs) >= 2
+    for s in segs:
+        starts = [w["start"] for w in s["words"]]
+        assert starts[0] == pytest.approx(s["start"])
+        assert starts[1] == pytest.approx(s["start"] + 1.0)
+    assert segs[-1]["words"][0]["start"] > 20.0
+
+
+def test_local_chunk_fallback_shifts_words(monkeypatch):
+    from mnema.core import asr_client
+    raw = [{"start": 0.0, "end": 1.0, "text": "a",
+            "words": [{"word": "a", "start": 0.0, "end": 1.0}]}]
+    monkeypatch.setattr(asr_client, "_whisper_raw_bytes",
+                        lambda body: [dict(raw[0], words=[dict(raw[0]["words"][0])])])
+    out = asr_client._local_chunk_fallback(b"", 30.0, 16000)
+    assert (out[0]["start"], out[0]["end"]) == (30.0, 31.0)
+    assert out[0]["words"][0]["start"] == 30.0

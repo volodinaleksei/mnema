@@ -185,16 +185,47 @@ def _gigastt_post_retry(base: str, headers: dict, model: str, body: bytes,
     raise RuntimeError(f"gigastt chunk failed after {n} attempts: {last}")
 
 
+def _shift_segment_time(s: dict, offset: float) -> dict:
+    """Perenesti segment chanka na absolyutnoye vremya vstrechi.
+
+    Vlozhennye words tozhe sdvigayutsya: oni nuzhny dlya poslovnoy rezki po
+    diar turns, a bez sdviga vtoroy i posleduyushchie chanki dayut vremena
+    otnositel'no nachala chanka i rezka popadaet ne v te repliki. Esli khotya
+    by odno slovo bez validnyh start/end — words otbrasyvaetsya celykom
+    (poslovnaya rezka ostayetsya pofrazovoy, no tekst ne teryaetsya)."""
+    out = dict(s)
+    out["start"] = s.get("start", 0) + offset
+    out["end"] = s.get("end", 0) + offset
+    ws = s.get("words")
+    if ws:
+        shifted: list[dict] = []
+        ok = True
+        for w in ws:
+            if not isinstance(w, dict) or w.get("start") is None \
+                    or w.get("end") is None:
+                ok = False
+                break
+            try:
+                q = dict(w, start=round(float(w["start"]) + offset, 3),
+                         end=round(float(w["end"]) + offset, 3))
+            except (TypeError, ValueError):
+                ok = False
+                break
+            shifted.append(q)
+        if ok and shifted:
+            out["words"] = shifted
+        else:
+            out.pop("words", None)
+    return out
+
+
 def _local_chunk_fallback(body: bytes, offset: float, rate: int) -> list[dict] | None:
     """Rasšifrovat' odin chunk lokâl'no (faster-whisper) — segm s absolyutnym
     vremem. None esli model' niedostupna (togda podnimem isklyucheniye)."""
     raw = _whisper_raw_bytes(body)
     if raw is None:
         return None
-    for s in raw:
-        s["start"] = s.get("start", 0) + offset
-        s["end"] = s.get("end", 0) + offset
-    return raw
+    return [_shift_segment_time(s, offset) for s in raw]
 
 
 def _gigastt_chunks(wav: Path) -> dict:
@@ -234,10 +265,7 @@ def _gigastt_chunks(wav: Path) -> dict:
                 payload = _retrofit_punctuation(
                     _gigastt_post_retry(base, headers, model, body))
                 for s in payload.get("segments") or []:
-                    s = dict(s)
-                    s["start"] = s.get("start", 0) + offset
-                    s["end"] = s.get("end", 0) + offset
-                    raw.append(s)
+                    raw.append(_shift_segment_time(s, offset))
                 lang = lang or payload.get("language")
             except Exception as e:  # noqa: BLE001
                 # otkaz etogo chunka — transkirbuem lokâl'no, SOHRANYAYA

@@ -930,7 +930,15 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
                         lbl = dl
                 labels.append(lbl)
                 continue
-            labels.append(classify(e, base) or f"{base}-p{seg.id}")
+            lbl = classify(e, base)
+            if lbl is None and tl is not None:
+                # dvukh raznykh neraspznannykh golosov v odnoy stroke nel'zya
+                # svodit' v odin sinteticheskiy klaster: diar uzhe razlichila
+                # ikh metki, sokhranyaem eyo vmesto obshchego base-p<id>
+                dl, dr = tl.dominant(float(p["s"]), float(p["e"]))
+                if dl and dl != base and dr >= min_cov:
+                    lbl = dl
+            labels.append(lbl or f"{base}-p{seg.id}")
         if len(set(labels)) <= 1:
             continue
         grouped: list[tuple[str, list[tuple[int, dict]]]] = []

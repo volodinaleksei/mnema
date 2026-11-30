@@ -46,7 +46,12 @@ function installShutdown() {
     draining = true;
     log.info(`${sig}: ostanavlivayu ${recorders.size} zapisey, dayu 25 s na finalize`);
     for (const [id, h] of recorders) {
-      try { h.requestStop?.("drain"); } catch { /* */ }
+      try {
+        if (h.requestStop) h.requestStop("drain");
+        // rekordesh eshche ne gotov (zapuskaetsya brauzer) — signal ne dolzhen
+        // propast': recorder proveryayet pendingStop pered nachalom zapisi
+        else h.pendingStop = "drain";
+      } catch { /* */ }
     }
     const t0 = Date.now();
     while (recorders.size && Date.now() - t0 < 25000) {

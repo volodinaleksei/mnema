@@ -17,8 +17,8 @@ test:          ## pytest v local'nom venv
 example:       ## peresobrat' .env.example iz reestra (FT-37)
 	./venv/bin/python -m mnema.core.registry > .env.example
 
-login:         ## headful perelogin Zoom-sessii (pervyy raz i kazhdye ~2 nedeli)
-	HEADFUL=1 docker compose run --rm web-bot
+login:         ## headful perelogin Zoom-sessii (porty 8080-8100 dolzhny byt' svobodny)
+	HEADFUL=1 docker compose run --rm --service-ports web-bot
 
 migrate:       ## primenit' alembic-migracii
 	DATABASE_URL=sqlite:////data/db.sqlite ./venv/bin/alembic upgrade head

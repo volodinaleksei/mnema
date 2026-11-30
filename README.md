@@ -41,15 +41,17 @@ fallback faster‑whisper в worker, протокол замирает на ст
 
 ```
 api      FastAPI + Jinja2/htmx + APScheduler (планировщик, maintenance)   :8000
-worker   RQ: очереди asr / speaker / structure (тот же python-образ)
+worker   RQ: очереди prep / asr / speaker / structure (тот же python-образ)
 web-bot  Node 20 + Playwright + Chromium, запись webm/wav/mp3,
          headful под Xvfb, экраны через noVNC                             :8080-8100
 redis    очередь RQ + локи                                                :6379
 db       не контейнер: SQLite на volume /data (Alembic; Postgres = смена DATABASE_URL)
 ```
 
-Worker потребляет три RQ‑очереди (`WORKER_QUEUES=asr,speaker,structure`,
+Worker потребляет четыре RQ‑очереди (`WORKER_QUEUES=prep,asr,speaker,structure`,
 `WORKER_CONCURRENCY` процессов + встроенный RQScheduler для depends_on).
+`prep` (распаковка/VAD) подключается всегда, даже если его нет в
+`WORKER_QUEUES`: тяжёлый ASR не блокируется подготовкой (head-of-line).
 Планировщик встреч и maintenance — APScheduler внутри `api`.
 
 Экраны браузера web‑бота доступны через noVNC: slot 0 (порт 8080) — экран
@@ -66,8 +68,10 @@ redis — одновременно к LLM идёт ровно один запр�
 ```bash
 cp .env.example .env         # заполните [R]-ключи: ZOOM_PROFILE_DIR, SMTP_HOST, NOTIFY_EMAIL_TO, ARCHIVE_DIR
 docker compose up -d --build # 4 контейнера
-# первый login/perelogin Zoom-сессии (headful, окно доступно по noVNC :8080):
-make login                   # = HEADFUL=1 docker compose run --rm web-bot
+# первый login/perelogin Zoom-сессии (headful, окно доступно по noVNC :8080;
+# если стек уже запущен — сначала `docker compose stop web-bot`, только когда нет
+# активных записей: порты 8080-8100 заняты):
+make login                   # = HEADFUL=1 docker compose run --rm --service-ports web-bot
 # панель: http://localhost:8000, noVNC-настройка: http://localhost:8080/vnc.html
 ```
 
@@ -89,8 +93,10 @@ make gpu-down
 Если CUDA недоступна, worker молча откатывается на CPU.
 
 Ключевые переменные: `ASR_DEVICE=cuda:0`, `WHISPER_COMPUTE_TYPE=float16`
-(ASR ~×2), `DIAR_FP16`, `DIAR_BATCH_SIZE` (разгон диаризации с потерей
-качества кластеризации — по умолчанию fp32). pyannote‑модели gated — нужен
+(ASR ~×2), `DIAR_BATCH_SIZE` (по умолчанию 32; на CPU снижайте до 4).
+`DIAR_FP16` по умолчанию 1, но `docker-compose.gpu.yml` выставляет
+`DIAR_FP16=0`: в fp16 pyannote склеивает разных говорящих в один кластер,
+а качество диаризации важнее скорости. pyannote‑модели gated — нужен
 `HF_TOKEN`.
 
 ## Конвейер обработки
@@ -194,10 +200,17 @@ node --test web-bot/test/      # модули web-bot: ack-drain, record guard, 
 ## Deploy на прод-сервер
 
 ```bash
-git pull && docker compose up -d --build   # миграции: alembic upgrade head (или make migrate)
+./scripts/deploy-gpu.sh    # эталонно: git-bundle из локального репо, push в origin не нужен
+
+# вручную на сервере — только с тремя -f (base + gpu + локальный override):
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml \
+  -f docker-compose.override.yml up -d --build
+# миграции api поднимает сам (ALEMBIC_UPGRADE_ON_START=1), либо:
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml \
+  -f docker-compose.override.yml run --rm --no-deps api python -m alembic upgrade head
 ```
 
-`scripts/deploy-gpu.sh` — эталонный деплой‑скрипт (git‑bundle на сервер +
+`scripts/deploy-gpu.sh` — эталонный деплой‑скрипт (git-bundle на сервер +
 compose с тремя `-f`: base + gpu + override). Реальные адрес сервера и каталог
 задаются в untracked `scripts/deploy-gpu.local.env` (`DEST_SSH`, `DEST_DIR`)
 или через переменные окружения. Подробности эксплуатации — `docs/DEV-NOTES.md`.

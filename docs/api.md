@@ -302,7 +302,7 @@ prefetch почтовых сканеров): показывает кнопку �
 встречу с `"deduplicated": true`, дубликата нет.
 
 Ошибки: `400` — неизвестная комната; `409` — комната не настроена (нет пресета
-ссылок с заголовком `Gold`/`Silver`/`VIP` — данные на сервере, см. AGENTS.md);
+ссылок с заголовком `Gold`/`Silver`/`VIP` — данные на сервере, см. `docs/DEV-NOTES.md`);
 `422` — пустое название, `end_at <= start_at`.
 
 ### `PATCH /api/planer/meetings`
@@ -726,15 +726,20 @@ maintenance по истечении `REVIEW_TIMEOUT_HOURS`; `mixed` — все �
   (`run_orchestrate`) становится в выделенную очередь `prep` — тяжёлый ASR в
   основной очереди не блокируется подготовительными этапами (VAD и пр.);
   worker всегда слушает `prep` наряду с основной очередью.
-- **api maintenance** — `stalled_recording_watch`: job в `recording` без
-  событий дольше `STALLED_RECORDING_MIN` → `lpush mnema:salvage` (событие
-  `salvage_requested`, без спама) + `stalled_processing_watch`: job в
-  `processing` без событий дольше `PROCESSING_STALL_MIN` (default 120) →
-  requeue из RQ `FailedJobRegistry`, при его пустоте — полный повторный
-  enqueue; после `PROCESSING_MAX_REQUEUES` (default 3) — `failed` + алерт
-  + `review_timeout_check` (FT-28) + `retention_purge` (`RETENTION_DAYS`,
-  default 180; 0 = выключено): чистка терминальных job'ов старше N дней
-  (строки БД + файлы, ≤50/тик) + ретраи выгрузки в SMB.
+- **api maintenance** (каждый шаг изолирован: сбой одного не останавливает
+  тик) — `stalled_recording_watch`: job в `recording` без событий дольше
+  `STALLED_RECORDING_MIN` → `lpush mnema:salvage` (событие
+  `salvage_requested`, без спама); `stalled_launching_watch`: job в
+  `launching` без событий дольше `LAUNCHING_STALL_MIN` (default 30) →
+  stop + `failed`; `stalled_processing_watch`: job в `processing` без событий
+  дольше `PROCESSING_STALL_MIN` (default 120) → requeue из RQ
+  `FailedJobRegistry`, при его пустоте — полный повторный enqueue; после
+  `PROCESSING_MAX_REQUEUES` (default 3) — `failed` + алерт;
+  `expire_confirm_end_requests` (ссылки старше `CONFIRM_END_TTL_HOURS`);
+  `gc_stale_uploads`; `review_timeout_check` (FT-28); `dispatch_pending`
+  (очередь писем); `retention_purge` (`RETENTION_DAYS`, default 180;
+  0 = выключено): чистка терминальных job'ов старше N дней (строки БД +
+  файлы, ≤50/тик) + ретраи выгрузки в SMB.
   Команды stop/salvage/launch при недоступном Redis пишутся в таблицу
   `pending_commands` и исполняются maintenance-циклом после восстановления
   очереди; push запуска встречи ретраится каждые 60 с до исчерпания попыток.

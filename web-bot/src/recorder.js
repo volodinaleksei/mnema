@@ -374,6 +374,8 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
   // mediastream pod zhivym MediaRecorder/AudioContext ronil node v libc
   // (job 41/44: SIGSEGV za 0.3 s posle «ruchnoe zapreshchenie»).
   state.stopRecorders = async function () {
+    if (state.recordersStopped) return; // povtor bezopasen i besplaten
+    state.recordersStopped = true;
     // marker i dlya novyh dokumentov: esli Zoom peregruzit freym vo vremya
     // vyhoda, novyy payplayn rozhdaetsya uze ostanovlennym
     await page.addInitScript(() => { window.__mnemaStopped = true; }).catch(() => {});
@@ -431,6 +433,14 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
       // stranitsa/browser zakhrylis' v hoze zapisi — sohranyaem nakoopolnuyu zapis'
       end = { reason: "page_closed" };
     }
+
+    // Shtatnaya ostanovka MediaRecorder na VSEKH putyakh zaversheniya
+    // (meeting_ended, max_duration, removed_by_host, drain, page_closed...):
+    // rec.stop() sbrasyvaet posledniy taymslayn (do 4 s khvosta), i teardown
+    // konteksta ne idyot pod zhivym rekorderom — tot samyy SIGSEGV job 41/44.
+    // manual_leave/silent_leave uzhe ostanovili vnutri waitForEnd — povtor
+    // gasitsya flagom recordersStopped.
+    await state.stopRecorders?.();
 
     // ostannie chanki iz vseh payplaynov (route po oknam, okno 0 v korzinku)
     await drainAllFrames();

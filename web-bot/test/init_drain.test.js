@@ -243,3 +243,17 @@ test("novyy dokument s __mnemaStopped=true rozhdayetsya ostanovlennym (reload-gu
   assert.equal(t.MediaRecorder.last, before || undefined, "MediaRecorder ne sozdan");
   assert.equal(t.win.__mnemaStatus().win, 0);
 });
+
+test("__mnemaStopAll idempotenten: povtor ne padaet i ne stopit dvazhdy", async () => {
+  // tsentral'naya ostanovka posle waitForEnd mozhet povtorit' uzhe
+  // vypolnennuyu (manual_leave/silent_leave) — rec.stop() tol'ko odin raz
+  const t = makeCtx();
+  const rec = armPipeline(t);
+  let stops = 0;
+  const origStop = rec.stop.bind(rec);
+  rec.stop = () => { stops++; origStop(); };
+  assert.equal(t.win.__mnemaStopAll(), true);
+  assert.equal(t.win.__mnemaStopAll(), true);
+  assert.equal(stops, 1);
+  assert.equal(t.win.__mnemaStatus().ctxState, "closed");
+});

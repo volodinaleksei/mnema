@@ -727,7 +727,7 @@ maintenance по истечении `REVIEW_TIMEOUT_HOURS`; `mixed` — все �
   основной очереди не блокируется подготовительными этапами (VAD и пр.);
   worker всегда слушает `prep` наряду с основной очередью.
 - **api maintenance** — `stalled_recording_watch`: job в `recording` без
-  событий дольше `STALLED_RECORDING_MIN` → `rpush mnema:salvage` (событие
+  событий дольше `STALLED_RECORDING_MIN` → `lpush mnema:salvage` (событие
   `salvage_requested`, без спама) + `stalled_processing_watch`: job в
   `processing` без событий дольше `PROCESSING_STALL_MIN` (default 120) →
   requeue из RQ `FailedJobRegistry`, при его пустоте — полный повторный

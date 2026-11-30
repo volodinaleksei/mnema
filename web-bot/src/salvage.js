@@ -114,6 +114,15 @@ export async function finalize(jobId, segs, webmPath, wavPath, mp3Path, state, e
   const base = (inputs[0] && inputs[0].epochMs) || Date.now();
   const tmpMix = webmPath + ".mix.webm";
   try { fs.rmSync(tmpMix, { force: true }); } catch { /* */ }
+  // tmp reenkoda donora, ostavlennyy crash-em proshlogo protsa: ne «uzhe
+  // finalize», no i ne musor — podchishchaem pered svoey sborkoy
+  try {
+    const dir = path.dirname(webmPath);
+    const prefix = path.basename(webmPath) + ".donor.";
+    for (const f of fs.readdirSync(dir)) {
+      if (f.startsWith(prefix)) fs.rmSync(path.join(dir, f), { force: true });
+    }
+  } catch { /* */ }
   try {
     if (inputs.length === 1) {
       fs.copyFileSync(inputs[0].p, tmpMix);
@@ -180,7 +189,17 @@ export async function finalize(jobId, segs, webmPath, wavPath, mp3Path, state, e
       // peresbor donorа. Esli reencode ne udalsya, otverzhenyy miks vse ravno
       // NE prodvigaem (eto imenno tot skenary, ot kotorego zashishalis
       // job 17/24) — berem atomarnuyu kopiyu naibolee krupnogo syrogo.
-      const donorOk = await reencodeWebm(bestSeg.p, webmPath);
+      // Reenkod — v tmp + rename: pryamaya zapis' v webmPath pri crash-e
+      // ostavlyala obrezannyy fayl, kotoryy salvageFromDisk priznaval
+      // «uzhe finalize» (size>0) i otdaval v API bez peresborki.
+      const donorTmp = `${webmPath}.donor.${process.pid}.webm`;
+      let donorOk = false;
+      try {
+        donorOk = await reencodeWebm(bestSeg.p, donorTmp);
+        if (donorOk) fs.renameSync(donorTmp, webmPath);
+      } finally {
+        try { fs.rmSync(donorTmp, { force: true }); } catch { /* */ }
+      }
       if (!donorOk) {
         onEvent(ERROR, "reencode donora ne udalsya — beru kopiyu krupneyshego syrogo fragmenta");
         const biggest = [...inputs].sort((a, b) => b.bytes - a.bytes)[0];
@@ -199,7 +218,7 @@ export async function finalize(jobId, segs, webmPath, wavPath, mp3Path, state, e
     /* bolshe vsego potokov — beriem naibolee polnyy bez shkly */
     if (!fs.existsSync(webmPath) || fs.statSync(webmPath).size === 0) {
       const biggest = [...inputs].sort((a, b) => b.bytes - a.bytes)[0];
-      if (biggest) { try { fs.copyFileSync(biggest.p, webmPath); } catch { /* */ } }
+      if (biggest) { try { copyAtomic(biggest.p, webmPath); } catch { /* */ } }
     }
   } finally {
     try { fs.rmSync(tmpMix, { force: true }); } catch { /* */ }

@@ -137,3 +137,20 @@ test("salvage: staryye leftover-y proshlogo protsa ne vklyuchayutsya v sborku (a
   assert.ok(res.duration_s >= 1.5 && res.duration_s < 5,
     `v miksh tol'ko tekushchiy prots (2 c), a ne 32: ${res.duration_s}`);
 });
+
+test("salvage: crash posredi reenkoda — tmp ne «uzhe finalize», raw.webm peresobiraetsya", { skip: !haveFfmpeg() }, async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "salv-"));
+  const jobDir = path.join(d, "jobs", "45");
+  fs.mkdirSync(jobDir, { recursive: true });
+  streamedWebm(path.join(jobDir, "raw.0_w1.webm"), 3);
+  // obryvok reenkoda donora, ostavlennyj crash-em: do fiksa ffmpeg pisal
+  // pryamo v raw.webm, i takoy obryvok priznavalsya gotovym rezultatom
+  fs.writeFileSync(path.join(jobDir, `raw.webm.donor.${process.pid}.webm`),
+    Buffer.alloc(500, 0x42));
+  const res = await salvageFromDisk(45, { dataDir: d });
+  assert.equal(res.ok, true, `fail=${res.fail_reason}`);
+  assert.notEqual(res.already_finalized, true, "tmp ne dolzhen schitat'sya finalize");
+  assert.ok(res.duration_s >= 2, `peresborka iz syryh: ${res.duration_s}`);
+  assert.ok(!fs.readdirSync(jobDir).some((f) => f.includes(".donor.")),
+    "tmp reenkoda ubran");
+});

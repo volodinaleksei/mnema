@@ -79,8 +79,9 @@ REGISTRY: tuple[Block, ...] = (
             comment="zavischiy ffmpeg derzhal RQ-horse do 4-ch queue-taymauta i "
                     "osirablyal process; teper' kill po gruppy i returncode=124"),
         Key("ROOM_BUSY_GATE", DEFAULTED, "1",
-            readers="api/worker (jobs_launch)", when="ne zapuskat' zapisi v zanyatom slote",
-            if_empty="vklyuchen (0 = ne proveryat' zanyatost' ekrana)"),
+            readers="api/worker (jobs_launch)", when="ne zapuskat' vstrechu s tem zhe "
+            "zoom_meeting_id, kotoryy uzhe zhiv (launching/recording)",
+            if_empty="vklyuchen (0 = ne proveryat' zanyatost' komnaty)"),
         Key("API_TOKEN", DEFAULTED, "", secret=True,
             readers="api", when="P1-4: perimetr auth dlya /api/* i web-UI",
             if_empty="auth vyklyuchen (doverennaya set'/reverse-proxy)",

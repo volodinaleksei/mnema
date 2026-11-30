@@ -453,9 +453,10 @@ def api_job_finished(jid: int, body: FinishedIn):
     from ..core.pipeline import TransitionRace
     try:
         transition(jid, "processing", event="recording_finished")
-    except TransitionRace:
+    except (TransitionRace, ValueError):
         # paralel'nyy writer (cancel/finished retry) uzhe smenil status —
-        # eto ne 500, a shtatnoe "uzhe ne recording"
+        # eto ne 500, a shtatnoe "uzhe ne recording". ValueError — perehod
+        # stal nedopustimym mezhdu nashim chteniem i UPDATE (napr. cancel).
         return {"ok": True, "already": True}
     if recoverable:
         with get_session() as s:

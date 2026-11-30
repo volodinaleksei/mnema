@@ -79,6 +79,22 @@ def test_transition_invalid_still_valueerror(db):
         transition(jid, "done")
 
 
+def test_finished_parallel_cancel_returns_already_not_500(client, monkeypatch):
+    # mezhdu chteniem statusa (recording) i transition parallelnyy cancel
+    # zakommitil svoy perekhod: nash stal nedopustimym (ValueError) —
+    # otvet 'already', a ne 500 (retry web-bot ne dolzhen padat')
+    jid = _mkjob("recording")
+    import mnema.api.main as api_main
+
+    def _race(*a, **kw):
+        raise ValueError("Недопустимый переход статуса: cancelled -> processing")
+
+    monkeypatch.setattr(api_main, "transition", _race)
+    r = client.post(f"/api/jobs/{jid}/finished", json={})
+    assert r.status_code == 200
+    assert r.json().get("already") is True
+
+
 # ------------------------------------------------------- P3-18: fallback komand
 def test_request_stop_writes_pending_command_when_redis_down(db, monkeypatch):
     monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")

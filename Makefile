@@ -1,4 +1,4 @@
-.PHONY: up down build test lint example login migrate gpu-up gpu-build gpu-down gpu-logs
+.PHONY: up down build test example login migrate gpu-up gpu-build gpu-down gpu-logs
 
 COMPOSE_GPU = docker compose -f docker-compose.yml -f docker-compose.gpu.yml
 

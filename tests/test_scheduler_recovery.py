@@ -263,3 +263,22 @@ def test_fresh_launching_not_failed(db, monkeypatch):
     monkeypatch.setenv("LAUNCHING_STALL_MIN", "30")
     _mk_job("launching", dt.datetime.now(dt.timezone.utc))
     assert pipeline.stalled_launching_watch() == 0
+
+
+def test_maintenance_tick_survives_failing_step(db, monkeypatch):
+    """Otkaz odnogo shaga (napr. BDD zablokirovana) ne dolzhen propuskat'
+    ostatok tika: drain komand, GC zagruzok, retention, retri exporta."""
+    import mnema.core.pipeline as pipeline
+    import mnema.core.jobs_launch as jl
+    calls: list[str] = []
+
+    def _boom(*a, **kw):
+        raise RuntimeError("db locked")
+
+    monkeypatch.setattr(pipeline, "review_timeout_check", _boom)
+    monkeypatch.setattr(jl, "drain_pending_commands",
+                        lambda limit=20: calls.append("drain") or 0)
+    monkeypatch.setattr(jl, "request_session_healthcheck", lambda: None)
+    from mnema.core.scheduler import maintenance_job
+    maintenance_job()
+    assert "drain" in calls

@@ -161,7 +161,10 @@ def maintenance_job() -> None:
                            review_timeout_check, stalled_launching_watch,
                            stalled_processing_watch, stalled_recording_watch)
     from .uploads import gc_stale_uploads
-    review_timeout_check()
+    try:
+        review_timeout_check()
+    except Exception:  # noqa: BLE001 — odin shag ne dolzhen propuskat' ostal'nyye
+        log.exception("review_timeout_check failed")
     try:
         expire_confirm_end_requests()
     except Exception:  # noqa: BLE001 — expiry ne dolzhen lonit' maintenance
@@ -178,7 +181,10 @@ def maintenance_job() -> None:
         stalled_processing_watch()
     except Exception:  # noqa: BLE001 — P1-1: sweeper ne lonit maintenance
         log.exception("stalled_processing_watch failed")
-    NotifyService().dispatch_pending()
+    try:
+        NotifyService().dispatch_pending()
+    except Exception:  # noqa: BLE001 — otkaz SMTP/rendera ne lonit ostatok tika
+        log.exception("dispatch_pending failed")
     try:
         from .jobs_launch import drain_pending_commands
         drain_pending_commands()

@@ -21,13 +21,13 @@ export function loadConfig() {
     // SILENCE_LEVEL_DB=0 delayu kazhdiy tik "tishinoy" -> avovyhod v lyuboy
     // vstreche posle greyysa.
     silenceLevelDb: silenceDb(process.env.SILENCE_LEVEL_DB, -50),
-    maxDurationMin: int(process.env.BOT_MAX_DURATION_MIN, 360),
+    maxDurationMin: posInt(process.env.BOT_MAX_DURATION_MIN, 360, 1),
     pageReloadRetries: int(process.env.PAGE_RELOAD_RETRIES, 2),
     announceEnabled: isAnnounceEnabled(process.env),
     announceWav: process.env.ANNOUNCE_WAV || "templates/announce.wav",
     headful: process.env.HEADFUL === "1",
     captchaWaitMin: int(process.env.CAPTCHA_WAIT_MIN, 15),
-    chunkFlushMs: int(process.env.CHUNK_FLUSH_MS, 5000),
+    chunkFlushMs: posInt(process.env.CHUNK_FLUSH_MS, 5000, 500),
     // molotok zhivost'i web-bot na obshchem /data dla watchdog-a v api
     heartbeatFile: process.env.WEBBOT_HEARTBEAT_FILE
       || `${process.env.DATA_DIR || "/data"}/web-bot.heartbeat`,
@@ -62,6 +62,16 @@ export function apiHeaders(contentType = "application/json") {
 function int(v, d) {
   const n = parseInt(v, 10);
   return Number.isFinite(n) ? n : d;
+}
+
+// Celyy s nizhney granicey dlya klyuchey, gde 0/minus opasny kak znachenie,
+// a ne kak 'vyklyucheno': CHUNK_FLUSH_MS=0 davat setInterval(0) (molotka po
+// disku i CDP), BOT_MAX_DURATION_MIN=0 uryval zapis' v pervuyu sekundu.
+// Validnoe chisko — clampim k granice; NaN — default.
+function posInt(v, d, min) {
+  const n = parseInt(v, 10);
+  if (!Number.isFinite(n)) return d;
+  return Math.max(min, n);
 }
 
 // dBFS porog: tol'ko otritsatel'nyy v razumnom diapazone; 0/+/NaN -> default.

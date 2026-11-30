@@ -6,7 +6,7 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { buildJoinUrl, apiHeaders } from "./config.js";
+import { buildJoinUrl, apiHeaders, apiTimeoutMs, metaRetryDelayMs } from "./config.js";
 import { createLogger } from "./log.js";
 import { decideSilence, shouldAskConfirmEnd, shouldAlertSilence } from "./silence.js";
 import { segKey, MIN_SEGMENT_BYTES } from "./seg_key.js";
@@ -22,6 +22,7 @@ import {
 import { freshProfileCopy, profilesRoot, publicVncPort } from "./vnc_manager.js";
 
 const log = createLogger("recorder");
+const API_TIMEOUT = apiTimeoutMs();
 
 // Fake-audio-device Chrome (fake-device-for-media-stream) generiruet
 // periodicheskiye bip-y — ik slishat vse uchastniki vstrechi, i oni zhe
@@ -321,6 +322,7 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
           onEvent(EVENT.ERROR, `свободно на томе записи ${Math.round(free / 1e6)} МБ (< ${Math.round(MIN_FREE_BYTES / 1e6)}) — запись вот-вот упадёт, освободите /data`);
           fetch(`${process.env.API_URL || "http://api:8000"}/api/alert`, {
             method: "POST", headers: apiHeaders(),
+            signal: AbortSignal.timeout(API_TIMEOUT),
             body: JSON.stringify({ subject: "Диск web-bot почти заполнен",
               body: `Осталось ${Math.round(free / 1e6)} МБ на томе /data. Запись встреч останавливается при переполнении — очистите архив задач.`,
               dedup_key: "disk_low" }),
@@ -593,13 +595,22 @@ function joinUrlFromMeta(cfg, meta) {
 
 async function fetchJobMeta(jobId) {
   const API = process.env.API_URL || "http://api:8000";
-  try {
-    const r = await fetch(`${API}/api/jobs/${jobId}/join-info`,
-      { headers: apiHeaders("") });
-    if (!r.ok) return null;
-    return await r.json(); // {meeting_id, pwd|null}
-  } catch {
-    return null;
+  const timeoutMs = API_TIMEOUT;
+  // Odin транзиentny sboy API (restart/pod gruzkoy) ne dolzhen ubivat' zadachu
+  // 'net mety vstrechi': do 3 popytok s narastayushchey zaderzhkoy; 4xx
+  // (zadacha real'no nets) — null bez retrya.
+  for (let i = 0; ; i++) {
+    try {
+      const r = await fetch(`${API}/api/jobs/${jobId}/join-info`,
+        { headers: apiHeaders(""), signal: AbortSignal.timeout(timeoutMs) });
+      if (r.ok) return await r.json(); // {meeting_id, pwd|null}
+      if (r.status >= 400 && r.status < 500) return null;
+      throw new Error(`join-info -> ${r.status}`);
+    } catch {
+      const delay = metaRetryDelayMs(i);
+      if (delay === null) return null;
+      await new Promise((res) => setTimeout(res, delay));
+    }
   }
 }
 
@@ -614,6 +625,7 @@ async function askConfirmEnd(page, cfg, state, onEvent, reason) {
   try {
     const r = await fetch(`${API}/api/jobs/${state.jobId}/confirm-end`, {
       method: "POST", headers: apiHeaders(),
+      signal: AbortSignal.timeout(API_TIMEOUT),
       body: JSON.stringify({ reason, screenshot_path: shot || null }),
     });
     if (!r.ok) {
@@ -1139,6 +1151,7 @@ function alertOperator(subject, body, dedupKey = "captcha", jobId = null) {
   const API = process.env.API_URL || "http://api:8000";
   fetch(`${API}/api/alert`, {
     method: "POST", headers: apiHeaders(),
+    signal: AbortSignal.timeout(API_TIMEOUT),
     body: JSON.stringify({ subject, body, dedup_key: dedupKey,
                            job_id: jobId ?? null }),
   }).catch((e) => log.error("alert post failed:", e.message));

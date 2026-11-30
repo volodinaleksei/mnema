@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { launchAndRecord, healthCheckSession } from "./recorder.js";
 import { salvageFromDisk } from "./salvage.js";
-import { loadConfig, apiHeaders } from "./config.js";
+import { loadConfig, apiHeaders, apiTimeoutMs } from "./config.js";
 import { createLogger } from "./log.js";
 import { redactText } from "./redact.js";
 import {
@@ -316,6 +316,7 @@ function classifyFatal(e) {
 // ispravit'sya povtorom.
 const API = process.env.API_URL || "http://api:8000";
 const API_RETRIES = 5;
+const API_TIMEOUT = apiTimeoutMs();
 
 async function apiPost(url, body) {
   let lastErr = "";
@@ -324,6 +325,7 @@ async function apiPost(url, body) {
       const r = await fetch(url, {
         method: "POST", headers: apiHeaders(),
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(API_TIMEOUT),
       });
       if (r.ok) return { ok: true, status: r.status };
       const text = await r.text().catch(() => "");

@@ -107,3 +107,16 @@ export function vncExposureWarning(cfg) {
     "session. On untrusted networks set VNC_PASSWORD and/or " +
     "VNC_PUBLISH_BIND=127.0.0.1: with an SSH tunnel.";
 }
+
+// Taymaut HTTP zaprosa k api: u undici bez nega default ~300 s, i zavishiy
+// API tormozit konretnuyu zadachu na minuty. Nilhniy porg — 5 s.
+export function apiTimeoutMs(env = process.env) {
+  const n = parseInt(env.API_TIMEOUT_MS, 10);
+  return Number.isFinite(n) && n >= 5000 ? n : 15000;
+}
+
+// Zaderzhka pered popytkoy nomer attempt (ot schetcha 0) pri retrah
+// korotkikh API-zaprosov; null — popytok bolshe net.
+export function metaRetryDelayMs(attempt, total = 3) {
+  return attempt + 1 >= total ? null : 1000 * (attempt + 1);
+}

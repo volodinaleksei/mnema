@@ -228,6 +228,21 @@ def test_update_job_end_before_start_rejected(client):
     assert r.status_code == 422
 
 
+def test_update_job_end_only_before_stored_start_rejected(client):
+    # update_job s odnim end_at (bez start_at): ranshe takoy end prokhodil,
+    # nesmotrya c on ran'she uzhe sokhrannogo nachala
+    import datetime as dt
+    from mnema.core.jobs_api import create_job, update_job
+    j = create_job(topic="T", meeting_id="111222406",
+                   start_at=dt.datetime(2030, 1, 1, 10, 0,
+                                        tzinfo=dt.timezone.utc))
+    with pytest.raises(ValueError):
+        update_job(j.id, topic="T", end_at=dt.datetime(2030, 1, 1, 9, 0,
+                                                       tzinfo=dt.timezone.utc))
+    update_job(j.id, topic="T", end_at=dt.datetime(2030, 1, 1, 11, 0,
+                                                   tzinfo=dt.timezone.utc))
+
+
 def test_update_job_bad_link_rejected(client):
     jid = client.post("/api/jobs", json={"meeting_id": "111222404"}).json()["id"]
     r = client.post(f"/jobs/{jid}/update",

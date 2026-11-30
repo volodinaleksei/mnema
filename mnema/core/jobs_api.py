@@ -171,6 +171,15 @@ def update_job(job_id: int, *, meeting_link: str = "", pwd: str = "",
         if job.status != "scheduled":
             raise ValueError(
                 "Менять параметры можно только до начала встречи")
+        # esli start_at ne prislali, sravnivat' s uzhe sokhrannym nachalom
+        # (BDD otdaet ego naivnym UTC): PATCH s odnim end_at ne dolzhen
+        # neytralizovat' proverku 'konce ranshe nachala'
+        eff_start = start_at if isinstance(start_at, dt.datetime) else job.start_at
+        if isinstance(end_at, dt.datetime) and isinstance(eff_start, dt.datetime):
+            if eff_start.tzinfo is None:
+                eff_start = eff_start.replace(tzinfo=dt.timezone.utc)
+            if end_at <= eff_start:
+                raise ValueError("Время окончания должно быть позже начала")
         job.topic = topic
         extracted_pwd = None
         if meeting_link:

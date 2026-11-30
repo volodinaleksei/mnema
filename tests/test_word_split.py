@@ -551,3 +551,17 @@ def test_protocol_keeps_two_unknown_interrupting_voices_apart(db, monkeypatch):
     speakers = [x.split("**")[1] for x in lines]
     assert len(set(speakers)) == 3
     assert speakers[1] != speakers[2]
+
+
+def test_split_zero_duration_word_inherits_neighbor_voice():
+    """Punktuacionnye/empty-tokeny s nulevoy dlitel'nost'yu ne imeyut
+    coverage i ne dolzhny stanovit'sya otdel'noy replikoy base-golosa."""
+    from mnema.core.coalesce import split_parts_by_turns
+    from mnema.core.diarize import TurnTimeline
+    turns = [[0.0, 4.0, "SPEAKER_00"], [4.0, 8.0, "SPEAKER_01"]]
+    p = _part(0.5, 7.5, "a x b y",
+              [_w(0.5, 1.0, "a"), _w(1.1, 1.1, "x"),
+               _w(4.2, 4.5, "b"), _w(4.6, 4.6, "y")])
+    out = split_parts_by_turns([p], TurnTimeline(turns), 0.35)
+    assert [x["t"] for x in out] == ["a x", "b y"]
+    assert [x["s"] for x in out] == [0.5, 4.2]

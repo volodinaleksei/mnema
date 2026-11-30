@@ -106,8 +106,28 @@ def split_parts_by_turns(parts: list[dict], tl, min_cov: float) -> list[dict]:
             continue
         labels: list[str | None] = []
         for w in ws:
-            lbl, ratio = tl.dominant(float(w["s"]), float(w["e"]))
+            w0, w1 = float(w["s"]), float(w["e"])
+            if w1 - w0 <= 1e-6:
+                # punktuaciya / pustoy tok s nulevoy dlitel'nost'yu: coverage
+                # na tochke raven nulyu, poetomu metku nasleduem u soseda
+                # (inache on raspadalsya by v otdel'nuyu repliku base-golosa)
+                labels.append(None)
+                continue
+            lbl, ratio = tl.dominant(w0, w1)
             labels.append(lbl if (lbl and ratio >= min_cov) else base)
+        last = None
+        for i, lbl in enumerate(labels):
+            if lbl is None:
+                labels[i] = last
+            else:
+                last = lbl
+        nxt = None
+        for i in range(len(labels) - 1, -1, -1):
+            if labels[i] is None:
+                labels[i] = nxt
+            else:
+                nxt = labels[i]
+        labels = [lbl if lbl is not None else base for lbl in labels]
         if len(set(labels)) <= 1:
             out.append(p)
             continue

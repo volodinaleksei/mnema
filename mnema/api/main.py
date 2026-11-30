@@ -1915,7 +1915,11 @@ def web_job_stages(request: Request, jid: int):
 def web_protocols(request: Request):
     with get_session() as s:
         protos = s.scalars(select(Protocol).order_by(Protocol.created_ts.desc()).limit(200)).all()
-        jobs = {j.id: j for j in s.scalars(select(Job)).all()}
+        # tol'ko svyazannye vstrechi: `select(Job)` bez filtra gruzil vsyu
+        # tablitsu kazhdyy raz (sotyazhi zapisey pri vyklyuchennom retention)
+        job_ids = {p.job_id for p in protos}
+        jobs = ({j.id: j for j in s.scalars(select(Job).where(
+            Job.id.in_(job_ids))).all()} if job_ids else {})
     return templates.TemplateResponse(request, "protocols.html", {
         "request": request, "protocols": protos, "jobs": jobs})
 
@@ -1950,7 +1954,10 @@ def web_reviews(request: Request, job_id: int | None = None):
                             .order_by(ReviewRequest.id.desc())).all()
         profiles = sorted(s.scalars(select(VoiceProfile)).all(),
                           key=lambda v: (v.employee_name or "").lower())
-        jobs = {j.id: j for j in s.scalars(select(Job)).all()}
+        # sm. web_protocols: temy tol'ko dlya svyazannyh vstrech
+        review_job_ids = {r.job_id for r in pending}
+        jobs = ({j.id: j for j in s.scalars(select(Job).where(
+            Job.id.in_(review_job_ids))).all()} if review_job_ids else {})
         # etalonnie fragmenty: po segmentu na klastery
         refsegs = {}
         for r in pending:

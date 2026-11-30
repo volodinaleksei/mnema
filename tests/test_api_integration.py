@@ -581,6 +581,26 @@ def test_reviews_page_filtered_by_job(client):
     assert "CLUSTER_ONE" in allr.text and "CLUSTER_TWO" in allr.text
 
 
+def test_protocols_reviews_pages_show_topic_of_linked_job(client):
+    """Stranicy gruziat tol'ko svyazannye vstrechi — temy pri etom na meste,
+    chuzhie vstrechi v /protocols ne pasut."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Protocol, ReviewRequest
+    jid = client.post("/api/jobs", json={"meeting_id": "111222333",
+                                         "topic": "Тема протокола"}).json()["id"]
+    client.post("/api/jobs", json={"meeting_id": "444555666",
+                                   "topic": "Фоновая"}).json()["id"]
+    with get_session() as s:
+        s.add(Protocol(job_id=jid, json_data={}))
+        s.add(ReviewRequest(job_id=jid, cluster_label="SPK_9"))
+        s.commit()
+    html = client.get("/protocols").text
+    assert "Тема протокола" in html
+    assert "Фоновая" not in html
+    html2 = client.get("/reviews").text
+    assert "SPK_9" in html2 and "Тема протокола" in html2
+
+
 def _make_review_fixture(client):
     """Job v awaiting_review + pending review + segmenty + meeting.wav (3 s)."""
     from mnema.core.db import get_session

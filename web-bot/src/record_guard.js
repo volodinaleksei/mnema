@@ -9,6 +9,24 @@
 //     (propusy zalivayutsya nulami, taimlayn sohranyayetsya).
 //  2) Resheniye o revive MediaRecorder/AudioContext po dannым statusa stranicy.
 //  3) Imena syrykh segmentov okonnogo rekorda dlya salvage.
+import fs from "node:fs";
+
+// Dopisyvaet buffer do kontsa nachinaya s position: write(2) na regularnom
+// fayle mozhet vernut' korotkoe chislo bayt (chast' zapisana, zatem ENOSPC)
+// bez isklyucheniya. Bez tsikla ack obgonyal fakticheski zapisannoye, i
+// stranitsa udalyala iz pamyati eshche ne zapisannyy khvost chunka —
+// bezvozvratnaya poterya audio. Pri isklyuchenii ack ne dvizhetsya, povtorny
+// drain perezapishet te zhe bayty v te zhe pozicii (idempotentno).
+// writeSync peredayotsya parametrom dlya testov (stub korotkikh zapisey).
+export function writeAllSync(fd, buffer, position, writeSync = fs.writeSync) {
+  let done = 0;
+  while (done < buffer.length) {
+    const n = writeSync(fd, buffer, done, buffer.length - done, position + done);
+    if (!(n > 0)) throw new Error("writeAllSync: zero progress (disk full?)");
+    done += n;
+  }
+  return done;
+}
 
 // Plan dopiski chanka dlinoy len so smeshcheniem off, yesli na diskе uzhe
 // lezhit existing bajt zapisannogo vperedi kontinual'no.

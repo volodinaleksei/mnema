@@ -11,7 +11,7 @@ import { createLogger } from "./log.js";
 import { decideSilence, shouldAskConfirmEnd, shouldAlertSilence } from "./silence.js";
 import { segKey, MIN_SEGMENT_BYTES } from "./seg_key.js";
 import { finalize } from "./salvage.js";
-import { chunkWritePlan } from "./record_guard.js";
+import { chunkWritePlan, writeAllSync } from "./record_guard.js";
 import { redactUrl, redactText } from "./redact.js";
 import {
   END_CONTROL_SRC, LEAVE_SRCS, LEAVE_DIALOG_SRCS, EXIT_DIALOG_SRCS,
@@ -220,8 +220,8 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
       zerosBytes = plan.zeros;
       if (e.b64) payload = Buffer.from(e.b64, "base64").subarray(plan.sliceFrom);
     }
-    if (zerosBytes > 0) fs.writeSync(rec.fd, Buffer.alloc(zerosBytes), 0, zerosBytes, rec.acked);
-    if (payload.length > 0) fs.writeSync(rec.fd, payload, 0, payload.length, rec.acked + zerosBytes);
+    if (zerosBytes > 0) writeAllSync(rec.fd, Buffer.alloc(zerosBytes), rec.acked);
+    if (payload.length > 0) writeAllSync(rec.fd, payload, rec.acked + zerosBytes);
     const added = zerosBytes + payload.length;
     rec.acked += added;
     rec.bytes += added;

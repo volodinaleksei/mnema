@@ -251,3 +251,140 @@ def test_local_chunk_fallback_shifts_words(monkeypatch):
     out = asr_client._local_chunk_fallback(b"", 30.0, 16000)
     assert (out[0]["start"], out[0]["end"]) == (30.0, 31.0)
     assert out[0]["words"][0]["start"] == 30.0
+
+
+def test_attach_top_level_words_distributes_without_loss():
+    from mnema.core import asr_client
+    payload = {"segments": [{"start": 0.0, "end": 2.0},
+                            {"start": 3.0, "end": 5.0}],
+               "words": [{"word": "a", "start": 0.1, "end": 0.4},
+                         {"word": "b", "start": 2.5, "end": 2.7},
+                         {"word": "c", "start": 4.6, "end": 4.9}]}
+    out = asr_client._attach_top_level_words(payload)
+    counts = [len(s.get("words") or []) for s in out["segments"]]
+    assert sum(counts) == 3
+    assert counts[0] >= 1 and counts[1] >= 1
+
+
+def test_attach_top_level_words_keeps_nested_words():
+    from mnema.core import asr_client
+    nested = [{"word": "a", "start": 0.0, "end": 1.0}]
+    payload = {"segments": [{"start": 0.0, "end": 2.0, "words": nested}],
+               "words": [{"word": "x", "start": 0.5, "end": 1.5}]}
+    out = asr_client._attach_top_level_words(payload)
+    assert out["segments"][0]["words"] == nested
+
+
+def test_retrofit_keeps_raw_words_when_token_counts_differ():
+    """Chislo words i tokenov segmenta mozhet ne sovpadat' (punktuaciya/ITN);
+    tajmstampy slov dlya rezki po govoryashchim nuzhno sokhranit'."""
+    from mnema.core.asr_client import _retrofit_punctuation
+    payload = {"text": "Privet, mir, segodnya.",
+               "segments": [{"start": 0.0, "end": 3.0,
+                             "text": "privet mir segodnya",
+                             "words": [{"word": "privet", "start": 0.0, "end": 1.0},
+                                       {"word": "mir", "start": 1.0, "end": 2.0}]}]}
+    out = _retrofit_punctuation(payload)
+    seg = out["segments"][0]
+    assert seg["text"] == "Privet, mir, segodnya."
+    assert seg["words"] == [{"word": "privet", "start": 0.0, "end": 1.0},
+                            {"word": "mir", "start": 1.0, "end": 2.0}]
+
+
+class _Resp:
+    def __init__(self, status, payload):
+        self.status_code = status
+        self._payload = payload
+        self.text = ""
+
+    def json(self):
+        return self._payload
+
+
+def test_gigastt_post_requests_word_granularities(monkeypatch):
+    import httpx
+    from mnema.core import asr_client
+    seen = []
+
+    def fake_post(url, headers=None, files=None, data=None, timeout=None):
+        seen.append(dict(data or {}))
+        return _Resp(200, {"segments": [], "text": ""})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    assert asr_client._gigastt_post("http://x", {}, "m", b"wav") == \
+        {"segments": [], "text": ""}
+    assert seen and "timestamp_granularities[]" in seen[0]
+    assert "word" in seen[0]["timestamp_granularities[]"]
+
+
+def test_gigastt_post_falls_back_without_word_granularities(monkeypatch):
+    import httpx
+    from mnema.core import asr_client
+    seen = []
+
+    def fake_post(url, headers=None, files=None, data=None, timeout=None):
+        seen.append(dict(data or {}))
+        if len(seen) == 1:
+            return _Resp(422, {})
+        return _Resp(200, {"segments": [], "text": ""})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    asr_client._gigastt_post("http://x", {}, "m", b"wav")
+    assert len(seen) == 2
+    assert "timestamp_granularities[]" not in seen[1]
+
+
+def test_gigastt_transcribe_uses_top_level_words(tmp_path, monkeypatch):
+    from mnema.core import asr_client
+    payload = {"text": "a b c d",
+               "segments": [{"start": 0.0, "end": 4.0, "text": "a b c d"}],
+               "words": [{"word": "a", "start": 0.1, "end": 0.5},
+                         {"word": "b", "start": 1.0, "end": 1.5},
+                         {"word": "c", "start": 2.0, "end": 2.5},
+                         {"word": "d", "start": 3.0, "end": 3.5}]}
+    monkeypatch.setattr(asr_client, "_gigastt_post", lambda *a: payload)
+    wav = tmp_path / "top.wav"
+    _make_wav(wav, 5)
+    out = asr_client._gigastt_transcribe(wav, [{"t_start": 0.0, "t_end": 5.0}])
+    part = out[0]["parts"][0]
+    assert [w["t"] for w in part["w"]] == ["a", "b", "c", "d"]
+    assert part["w"][0] == {"s": 0.1, "e": 0.5, "t": "a"}
+
+
+def test_gigastt_transcribe_keeps_words_on_token_mismatch(tmp_path, monkeypatch):
+    from mnema.core import asr_client
+    payload = {"text": "a b c d e",
+               "segments": [{"start": 0.0, "end": 5.0, "text": "a b c d e"}],
+               "words": [{"word": "a", "start": 0.1, "end": 0.5},
+                         {"word": "b", "start": 1.0, "end": 1.5},
+                         {"word": "c", "start": 2.0, "end": 2.5},
+                         {"word": "d", "start": 3.0, "end": 3.5}]}
+    monkeypatch.setattr(asr_client, "_gigastt_post", lambda *a: payload)
+    wav = tmp_path / "mismatch.wav"
+    _make_wav(wav, 5)
+    out = asr_client._gigastt_transcribe(wav, [{"t_start": 0.0, "t_end": 5.0}])
+    part = out[0]["parts"][0]
+    assert len(part["w"]) == 4
+
+
+def test_chunked_top_level_words_get_absolute_times(tmp_path, monkeypatch):
+    from mnema.core import asr_client
+
+    def fake_post(base, headers, model, body):
+        return {"segments": [{"start": 0.0, "end": 2.0, "text": "a b"}],
+                "words": [{"word": "a", "start": 0.0, "end": 1.0},
+                          {"word": "b", "start": 1.0, "end": 2.0}],
+                "language": "ru"}
+
+    monkeypatch.setattr(asr_client, "_gigastt_post", fake_post)
+    monkeypatch.setenv("ASR_MAX_UPLOAD_MB", "1")
+    wav = tmp_path / "topchunk.wav"
+    _make_wav(wav, 60)
+    out = asr_client._gigastt_chunks(wav)
+    segs = out["segments"]
+    assert len(segs) >= 2
+    for s in segs:
+        starts = [w["start"] for w in s["words"]]
+        assert starts[0] == pytest.approx(s["start"])
+        assert starts[1] == pytest.approx(s["start"] + 1.0)
+    assert segs[-1]["words"][0]["start"] > 20.0

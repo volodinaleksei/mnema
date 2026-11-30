@@ -68,6 +68,65 @@ def _trail_punct(t: str) -> str:
 _ALIGN_WINDOW = 12
 
 
+def _attach_top_level_words(payload: dict) -> dict:
+    """Razlozhit' top-level `words` po segmentam.
+
+    OpenAI-sovmestimyy verbose_json s `timestamp_granularities[]=word` odayot
+    slova otdel'no ot segmentov (top-level `words`), a pipeline zhdet ih vnutri
+    `segments[].words`. Slovo popadaet rovno v odin segment po seredine svoego
+    intervala (s utochneniem po peresecheniyu na granitse), poetomu net dubl ey
+    i poteryannyh slov."""
+    words = payload.get("words")
+    segs = payload.get("segments")
+    if not words or not segs:
+        return payload
+    import bisect
+
+    valid: list[tuple[float, float, int]] = []
+    for idx, s in enumerate(segs):
+        if s.get("words"):
+            continue  # uzhe vlozheny (faster-whisper / staryy format)
+        try:
+            a, b = float(s.get("start", 0)), float(s.get("end", 0))
+        except (TypeError, ValueError):
+            continue
+        valid.append((a, b, idx))
+    if not valid:
+        return payload
+    valid.sort()
+    starts = [a for a, _b, _i in valid]
+    buckets: dict[int, list] = {}
+    for w in words:
+        if not isinstance(w, dict) or w.get("start") is None \
+                or w.get("end") is None:
+            continue
+        try:
+            ws, we = float(w["start"]), float(w["end"])
+        except (TypeError, ValueError):
+            continue
+        mid = (ws + we) / 2.0
+        j = bisect.bisect_right(starts, mid) - 1
+        j = min(max(j, 0), len(valid) - 1)
+        a, b, idx = valid[j]
+        pick, best = idx, min(b, we) - max(a, ws)
+        if j + 1 < len(valid):
+            a2, b2, idx2 = valid[j + 1]
+            ov2 = min(b2, we) - max(a2, ws)
+            if ov2 > best:
+                pick, best = idx2, ov2
+        buckets.setdefault(pick, []).append(w)
+    out_segs: list[dict] = []
+    for idx, s in enumerate(segs):
+        ns = dict(s)
+        ws = buckets.get(idx)
+        if ws:
+            ns["words"] = ws
+        out_segs.append(ns)
+    out = dict(payload)
+    out["segments"] = out_segs
+    return out
+
+
 def _retrofit_punctuation(payload: dict) -> dict:
     """gigastt v verbose_json derzhit segments[].text syrym (bez punktuacii i
     registra) - perzeom, ITN i punktuaciya privyatsya tol'ko k top-level 'text'
@@ -81,6 +140,7 @@ def _retrofit_punctuation(payload: dict) -> dict:
     povtoruyushimsya legal'nom tekste 2-3 chasov (odnim POST pri
     ASR_MAX_UPLOAD_MB>=1 GB) kvadratichnyy i vesit worker. Esli sovmalenie
     khuzhe ~30% - segmenty ne trogayu."""
+    payload = _attach_top_level_words(payload)
     top = (payload.get("text") or "").strip()
     segs = payload.get("segments") or []
     if not top or not segs:
@@ -88,17 +148,22 @@ def _retrofit_punctuation(payload: dict) -> dict:
     top_tokens = top.split()
     raw_words: list[str] = []
     counts: list[int] = []
-    seg_words: list[list | None] = []
+    seg_words: list[tuple[str, list] | None] = []
     for s in segs:
         txt_words = (s.get("text") or "").split()
         ws = s.get("words") or []
-        usable = (len(ws) == len(txt_words) and len(ws) > 0
-                  and all(isinstance(w, dict) and (w.get("word") or "").strip()
-                          and w.get("start") is not None
-                          and w.get("end") is not None for w in ws))
-        if usable:
+        valid_ws = (len(ws) > 0
+                    and all(isinstance(w, dict) and (w.get("word") or "").strip()
+                            and w.get("start") is not None
+                            and w.get("end") is not None for w in ws))
+        if valid_ws and len(ws) == len(txt_words):
             words = [(w["word"] or "").strip() for w in ws]
-            seg_words.append(ws)
+            seg_words.append(("aligned", ws))
+        elif valid_ws:
+            # chislo slov ne sovpalo s tokenami teksta (punktuaciya/ITN):
+            # tekst vyravnivaem po tokenam, a tajmstampy slov sokhranyaem
+            words = txt_words
+            seg_words.append(("raw", ws))
         else:
             words = txt_words
             seg_words.append(None)
@@ -145,12 +210,16 @@ def _retrofit_punctuation(payload: dict) -> dict:
     out = dict(payload)
     new_segs: list[dict] = []
     pos = 0
-    for s, n, ws in zip(segs, counts, seg_words):
+    for s, n, entry in zip(segs, counts, seg_words):
         ns = dict(s)
         ns["text"] = " ".join(mapped[pos:pos + n])
-        if ws is not None:
-            ns["words"] = [dict(w, word=mapped[pos + j])
-                           for j, w in enumerate(ws)]
+        if entry is not None:
+            mode, ws = entry
+            if mode == "aligned":
+                ns["words"] = [dict(w, word=mapped[pos + j])
+                               for j, w in enumerate(ws)]
+            else:
+                ns["words"] = [dict(w) for w in ws]
         pos += n
         new_segs.append(ns)
     out["segments"] = new_segs
@@ -160,9 +229,21 @@ def _retrofit_punctuation(payload: dict) -> dict:
 def _gigastt_post(base: str, headers: dict, model: str, body: bytes) -> dict:
     import httpx
     files = {"file": ("chunk.wav", io.BytesIO(body), "audio/wav")}
-    data = {"model": model, "language": "auto", "response_format": "verbose_json"}
+    data = {"model": model, "language": "auto",
+            "response_format": "verbose_json",
+            "timestamp_granularities[]": ["word", "segment"]}
     r = httpx.post(f"{base}/v1/audio/transcriptions", headers=headers,
                    files=files, data=data, timeout=600.0)
+    if r.status_code in (400, 422):
+        # server bez podderzhki word granularity: povtoryaem bez neyo,
+        # inache ves' ASR upal by v dorogoy faster-whisper fallback
+        data.pop("timestamp_granularities[]", None)
+        r = httpx.post(f"{base}/v1/audio/transcriptions", headers=headers,
+                       files={"file": ("chunk.wav", io.BytesIO(body), "audio/wav")},
+                       data=data, timeout=600.0)
+        if r.status_code < 400:
+            log.warning("gigastt: word timestamps unsupported; "
+                        "falling back to segment-only")
     if r.status_code >= 400:
         raise RuntimeError(f"gigastt HTTP {r.status_code}: {r.text[:200]}")
     return r.json()

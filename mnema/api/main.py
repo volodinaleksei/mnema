@@ -188,7 +188,11 @@ def auth_login(request: Request, token: str = ""):
             "<input name=token type=password placeholder=token> "
             "<button>Voyti</button></form>", status_code=401)
     resp = RedirectResponse("/", status_code=302)
+    # Secure pri https (reverse-proxy s TLS): cookie ne utechet v plaintext;
+    # na chistom http (doverennaya set'/dev) flag gubit vkhod — vkluchaem
+    # tol'ko yesli sam vhod byl po TLS.
     resp.set_cookie("mnema_token", expected, httponly=True, samesite="lax",
+                    secure=(request.url.scheme == "https"),
                     max_age=30 * 24 * 3600)
     return resp
 

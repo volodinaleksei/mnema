@@ -484,6 +484,20 @@ def test_auth_login_sets_cookie(client, monkeypatch):
     assert r2.status_code == 401
 
 
+def test_auth_login_cookie_secure_only_on_https(client, monkeypatch):
+    # http (dev/doverennaya set') — bez Secure (inache vkhod ne rabotaet voobshche);
+    # https (TLS reverse-proxy) — cookie ne utekaet v plaintext
+    from fastapi.testclient import TestClient
+    from mnema.api.main import app
+    monkeypatch.setenv("API_TOKEN", "sekrit")
+    r_http = client.get("/auth/login?token=sekrit", follow_redirects=False)
+    assert "secure" not in r_http.headers.get("set-cookie", "").lower()
+    https_client = TestClient(app, base_url="https://testserver")
+    r_https = https_client.get("/auth/login?token=sekrit",
+                               follow_redirects=False)
+    assert "secure" in r_https.headers.get("set-cookie", "").lower()
+
+
 def test_web_redirects_to_login_when_token_set(client, monkeypatch):
     monkeypatch.setenv("API_TOKEN", "sekrit")
     r = client.get("/", follow_redirects=False)

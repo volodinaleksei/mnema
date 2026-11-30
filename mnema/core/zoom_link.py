@@ -18,6 +18,17 @@ _RE_INVITE = re.compile(r"zoom\.us/j/(\d+)")
 _RE_PMN = re.compile(r"zoom\.us/my/([\w.\-]+)")
 
 
+def _zoom_host_ok(u) -> bool:
+    """Khoch tol'ko zoom.us (ili ego poddomen) po http(s). Bez etoy proverki
+    regexy nahodili 'zoom.us/j/<cifry>' v lyubom meste stroki: ssylka na
+    chuzhoy host (v t.ch. file:// ili vnutrenniy adres) prohodila validatsiyu,
+    i web-bot otkryval eyo brauzerom s zalognennoy Zoom-sessiey."""
+    if u.scheme not in ("http", "https"):
+        return False
+    host = (u.hostname or "").lower()
+    return host == "zoom.us" or host.endswith(".zoom.us")
+
+
 def extract_meeting_id(link_or_id: str) -> tuple[str, str | None]:
     """Vozvrachaet (meeting_id, pwd) iz ssylki-priglasheniya ili syrogo id.
 
@@ -28,6 +39,8 @@ def extract_meeting_id(link_or_id: str) -> tuple[str, str | None]:
         return s, None
     full = s if "://" in s else "https://" + s
     u = urlparse(full)
+    if not _zoom_host_ok(u):
+        raise ValueError("Ссылка должна вести на zoom.us")
     m = _RE_INVITE.search(full) or _RE_DIRECT.search(full)
     if m:
         mid = m.group(1)
@@ -63,6 +76,8 @@ def normalize_join_link(link: str) -> str:
         return s
     full = s if "://" in s else "https://" + s
     u = urlparse(full)
+    if not _zoom_host_ok(u):
+        raise ValueError("Ссылка должна вести на zoom.us")
     q = [(k, v) for k, v in parse_qsl(u.query, keep_blank_values=True)
          if k not in ("pwd", "passcode")]
     return u._replace(query=urlencode(q)).geturl()

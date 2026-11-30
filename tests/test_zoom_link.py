@@ -83,3 +83,31 @@ def test_normalize_strips_pwd_with_scheme():
 def test_normalize_keeps_raw_meeting_id():
     from mnema.core.zoom_link import normalize_join_link
     assert normalize_join_link("123456789") == "123456789"
+
+
+def test_foreign_host_with_zoom_pattern_rejected():
+    # pattern zoom.us/j/<digits> v puti/chuzhom query ne delaet ssylku Zoom-ovoy
+    for s in ("https://evil.example/zoom.us/j/123456789",
+              "https://evil.example/?x=zoom.us/j/123456789",
+              "http://169.254.169.254/latest/meta-data/?x=zoom.us/j/123456789",
+              "https://zoom.us.evil.com/j/123456789"):
+        with pytest.raises(ValueError):
+            extract_meeting_id(s)
+        assert not link_valid(s)
+
+
+def test_non_http_scheme_rejected():
+    with pytest.raises(ValueError):
+        extract_meeting_id("file:///zoom.us/j/123456789")
+    assert not link_valid("file:///zoom.us/j/123456789")
+
+
+def test_normalize_rejects_foreign_host():
+    from mnema.core.zoom_link import normalize_join_link
+    with pytest.raises(ValueError):
+        normalize_join_link("https://evil.example/zoom.us/j/123456789")
+
+
+def test_zoom_apex_and_subdomains_accepted():
+    assert extract_meeting_id("https://zoom.us/j/123456789")[0] == "123456789"
+    assert extract_meeting_id("https://us06web.zoom.us/j/123456789")[0] == "123456789"

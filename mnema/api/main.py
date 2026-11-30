@@ -951,14 +951,16 @@ def api_patch_segments(pid: int, body: SegmentPatch):
             sid = item.get("id")
             if not isinstance(sid, int):
                 continue  # dict/list pk → ArgumentError → 500; prosto propuskaem
+            name = item.get("speaker_name")
+            if not (isinstance(name, str) and name):
+                continue  # dict/list/number imeni → InterfaceError pri bindinge
             seg = s.get(Segment, sid)
             if seg is None or seg.job_id != p.job_id:
                 continue
-            if "speaker_name" in item and item["speaker_name"]:
-                seg.speaker_name = item["speaker_name"]
-                seg.speaker_source = "voiceprint"
-                seg.needs_review = False
-                updated += 1
+            seg.speaker_name = name
+            seg.speaker_source = "voiceprint"
+            seg.needs_review = False
+            updated += 1
         s.commit()
     if updated:
         from ..core.protocol_md import refresh_protocol

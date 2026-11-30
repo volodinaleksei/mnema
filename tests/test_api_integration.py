@@ -1161,6 +1161,28 @@ def test_patch_segments_refreshes_protocol_md(client):
     assert "Голос SPEAKER_00" not in txt
 
 
+def test_patch_segments_skips_bad_speaker_names(client):
+    """dict/list/pustoe imya i necely id — molcha propuskayutsya, a ne 500
+    (InterfaceError/ArgumentError pri binde v String-kolonku)."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Segment
+    jid, pid, _md = _make_done_protocol(client, "831831831")
+    with get_session() as s:
+        seg = s.scalars(__import__("sqlalchemy").select(Segment).where(
+            Segment.job_id == jid)).first()
+        sid = seg.id
+    r = client.patch(f"/api/protocols/{pid}/segments", json={"segments": [
+        {"id": sid, "speaker_name": {"evil": 1}},
+        {"id": [1], "speaker_name": "X"},
+        {"id": sid, "speaker_name": ""},
+        {"id": sid, "speaker_name": 42},
+    ]})
+    assert r.status_code == 200 and r.json()["updated"] == 0
+    r2 = client.patch(f"/api/protocols/{pid}/segments", json={"segments": [
+        {"id": sid, "speaker_name": "Ivanov I."}]})
+    assert r2.status_code == 200 and r2.json()["updated"] == 1
+
+
 def test_protocol_detail_page_has_source_links_and_playat(client):
     _jid, pid, _md = _make_done_protocol(client, "840840841")
     r = client.get(f"/protocols/{pid}")

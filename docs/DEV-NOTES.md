@@ -1,14 +1,87 @@
 <!-- Канонический текст заметок. Локальная untracked-копия — AGENTS.md в корне;
-     после правок синхронизируйте её тем же содержимым (без этой строки). -->
+     после правок синхронизируйте её тем же содержимым (без этой строки).
+     Единственное отличие: в AGENTS.md подставлен пароль sudo (раздел sudo.md),
+     в git он не попадает — здесь только ссылка на .kilocode/rules/sudo.md. -->
 
 # Project Notes: Mnema
+
+## Обзор проекта
+
+- **Mnema** — автопротокол созвонов Zoom: web-bot (Playwright/Chromium) пишет
+  микс-аудио, worker делает VAD → диаризацию → ASR → сопоставление с реестром
+  голосов, LLM строит протокол (md/docx/json), API — единственный интерфейс
+  управления. Подробности: `README.md` (архитектура, конвейер, надёжность записи),
+  `docs/DEV-NOTES.md` (канонические заметки агента), `docs/api.md` (REST).
+- Компоненты (`docker-compose.yml`):
+  - `api` — FastAPI + Jinja2/htmx + APScheduler (расписание, maintenance), `:8000`;
+    почти все роуты в одном `mnema/api/main.py` (~2000 строк), документация
+    `/docs`, `/redoc`.
+  - `worker` — RQ-очереди `prep,asr,speaker,structure` (вход
+    `mnema/worker/main.py`, задачи — `mnema/worker/tasks.py`); GPU-образ и
+    `ASR_DEVICE=cuda:0` — в `docker-compose.gpu.yml`.
+  - `web-bot` — Node 20 + Playwright, headful под Xvfb, noVNC `:8080-8100`
+    (`web-bot/src/{index,recorder,salvage,vnc_manager,...}.js`).
+  - `redis` — очередь RQ + локи; БД — SQLite на volume `/data` (Alembic;
+    Postgres = смена `DATABASE_URL`).
+- Внешние сервисы **не деплоятся**: ASR (`ASR_BASE_URL`, fallback
+  faster-whisper в worker) и LLM (`LLM_BASE_URL`, ollama). Пустые/недоступные →
+  деградация: `awaiting_llm` + письмо, `misconfigured` на `/health`.
+- Статусы Job: `scheduled → launching → recording → processing →
+  [awaiting_review?] → [awaiting_llm?] → done | failed`; архив —
+  `scheduled → uploading → processing → …`; `failed → processing | uploading`,
+  `done → processing`. Разрешённые переходы — `ALLOWED_TRANSITIONS` в
+  `mnema/core/pipeline.py`; недопустимый → 409.
+- Карта кода `mnema/core/`: `pipeline.py` — статусы и переходы, `stages.py` —
+  стадии обработки, `jobs_api.py` / `presets_api.py` / `uploads.py` — доменная
+  логика API, `scheduler.py` / `queue.py` / `jobs_launch.py` — расписание и
+  постановка в RQ, `vad.py` / `diarize.py` / `asr_client.py` / `speaker*.py` —
+  аудио-конвейер, `llm_client.py` / `llm_gate.py` / `protocol_md.py` — протокол,
+  `split.py` / `coalesce.py` — разделение встреч и реплики, `notify.py` /
+  `email_render.py` — письма, `registry.py` — реестр настроек,
+  `export.py` / `planer_sync.py` — см. разделы ниже. Миграции —
+  `alembic/versions/`, шаблоны писем/UI — `templates/`, внешние карты — `config/`.
+
+## Локальная разработка (dev, CPU)
+
+- Окружение: `cp .env.example .env` и заполнить `[R]`-ключи (`ZOOM_PROFILE_DIR`,
+  `SMTP_HOST`, `NOTIFY_EMAIL_TO`, `ARCHIVE_DIR`, при ASR — `HF_TOKEN`).
+  Python — только `venv` проекта (см. python_venv.md).
+- `make up` — весь стек (`docker compose up -d --build`); `make down`;
+  `make test` — полный pytest; `make gpu-up` / `gpu-build` / `gpu-logs` —
+  вариант с CUDA-воркером.
+- `make migrate` — alembic в контейнере `api`; в compose включён
+  `ALEMBIC_UPGRADE_ON_START=1`, поэтому обычный `up` поднимает схему сам.
+- `make login` — headful re-login Zoom-сессии; требует свободные порты 8080-8100
+  и **только при отсутствии активных записей** (иначе сначала
+  `docker compose stop web-bot`).
+- `make example` (`./venv/bin/python -m mnema.core.registry > .env.example`) —
+  пересобрать `.env.example` после добавления ключа.
+- Панель: `http://localhost:8000`, noVNC: `http://localhost:8080/vnc.html`.
+- Отладка: `docker compose logs -f api worker web-bot`,
+  `curl -s localhost:8000/health`, heartbeat воркера (`WORKER_HEARTBEAT_FILE`,
+  пишется каждые 30 с, старше 90 с → unhealthy). Рабочие данные — volume `data`:
+  `DATA_DIR=/data`, `ARCHIVE_DIR=/data/archive`, `db.sqlite`.
+
+## Конфигурация, миграции и секреты (правила)
+
+- **Любой новый env — только через `mnema/core/registry.py`** (имя, дефолт,
+  какие сервисы читают, поведение при пустом значении), затем `make example`.
+  `tests/test_registry.py` падает на дрейфе реестра и `.env.example`.
+- Схема БД меняется только вместе с миграцией (`alembic revision`), иначе
+  `tests/test_migrations_drift.py` покажет расхождение моделей и head.
+- Секреты — в `.env` (untracked) и `mnema/core/secrets_store.py`; `.env` не
+  коммитить. Периметр закрывается `API_TOKEN`, noVNC без встроенной авторизации:
+  `VNC_PUBLISH_BIND=127.0.0.1:` и/или `VNC_PASSWORD`.
+- Линтеров в проекте нет (нет ruff/flake8/pyproject): критерий качества — pytest,
+  `node --test` и стиль окружающего кода.
 
 ## Правила работы (git)
 
 - После любых изменений в проекте **спросить пользователя**, коммитить их или
   оставить в рабочем дереве. Без явного согласия — не коммитить.
-- Коммит делать отдельным и осмысленным, сообщение — по сути изменения; не
-  смешивать несвязанные правки. Локальные untracked-файлы (`AGENTS.md` и т. п.)
+- Коммит делать отдельным и осмысленным, сообщение — по сути изменения, **на
+  английском** (см. `commit_messages.md`: imperative, ≤72 символа, без точки);
+  не смешивать несвязанные правки. Локальные untracked-файлы (`AGENTS.md` и т. п.)
   в коммит не добавлять.
 - Перед деплоем напоминать: `scripts/deploy-gpu.sh` требует чистое дерево —
   незакоммиченные tracked-изменения блокируют деплой.
@@ -170,3 +243,319 @@
   в `mnema/api/main.py`). При изменении маршрутов/поведения/периметра —
   обновляйте `docs/api.md` в том же коммите (проверялось по `26b1a8c`:
   код ушёл без документации).
+
+---
+
+# Правила агента (полный текст из `.kilocode/rules/`)
+
+Источник — `.kilocode/rules/*.md` (каталог в `.gitignore` и автоматически не
+загружается, поэтому текст продублирован здесь). Тексты правил оставлены как есть;
+адаптированы только имена инструментов OpenCode. При расхождении с разделами выше
+приоритет у этого раздела — за исключением фактических данных проекта (пути,
+сервисы, env), которые описаны в основных разделах.
+
+## task.md — Протокол выполнения задачи
+
+Follow this protocol strictly for every task or project you undertake.
+
+### 1. Receive and Understand
+- First, carefully read the user's initial request. Identify the main goal and any
+  specific sub-tasks or requirements mentioned.
+
+### 2. Formulate the Plan
+- Before taking any action, create a detailed, step-by-step plan to achieve the goal.
+  Present this plan to the user for confirmation before you begin.
+- Format the plan as a Markdown list, with each step as a separate checklist item:
+
+```text
+## Execution Plan
+- [ ] Step 1: ...
+- [ ] Step 2: ...
+- [ ] Step 3: ...
+```
+
+### 3. Execute and Update
+- **Work through the plan one step at a time.**
+- After **completing** a single step, immediately update the plan in your response.
+- To update the plan, copy the existing checklist and change the status of the step
+  you just finished from `[ ]` to `[x]`.
+- Provide the **full, updated plan** at the beginning of your response after each
+  step, followed by the results or output of that step.
+
+```text
+## Execution Plan (Updated)
+- [x] Step 1: ... (This is now marked as done)
+- [ ] Step 2: ... (This is the next step to work on)
+- [ ] Step 3: ...
+
+Step 1 Result: ...
+```
+
+### 4. Completion
+- Continue this cycle of "execute step -> update plan -> report result" until all
+  steps in the plan are marked as `[x]`.
+- Once the final step is complete and the plan shows all items checked, provide a
+  final summary of the completed work and confirm that the task is finished.
+
+## git.md — Завершение задачи и коммит в Git
+
+### 1. Primary Objective
+Your main goal is to efficiently assist the user with their requests. This
+instruction describes your actions **strictly at the final stage** of completing any
+task that could potentially result in changes to project files.
+
+### 2. Trigger Condition
+Follow this instruction **automatically** as soon as **both** conditions are met:
+1. The user's task (e.g., "write function X", "fix bug Y", "refactor module Z") is
+   fully resolved from your perspective.
+2. During the resolution process, you made changes to project files (created,
+   edited, or deleted files).
+
+### 3. Final Stage Action Algorithm
+
+**Step 1: Summarize the Task** — briefly summarize what was accomplished. List the
+main changes (which files were affected, the essence of the edits).
+
+**Step 2: Commit Inquiry** — immediately after summarizing, ask the user whether the
+changes should be committed to Git:
+
+> **"Should I commit the changes to Git?"**
+
+**Step 3: Wait and React to the Response**
+- **"yes"** ("ok", "go ahead", ...): identify changed/added/deleted files, add them
+  (`git add .` / `git add <file>`), create a commit with a clear message reflecting
+  the task, inform the user: **"Changes committed."**
+- **"no"** ("don't commit", "later", ...): acknowledge, perform no Git actions, note
+  that changes remain uncommitted.
+- **Unclear reply** ("what did you change?"): provide more information and repeat the
+  question explicitly.
+
+### 4. Important Note
+This instruction is mandatory: the user always controls when and how changes are
+recorded in Git history.
+
+## commit_messages.md — Язык сообщений коммитов
+
+**ALL commit messages (subject and body) MUST be written in English.** No
+transliteration ("Pol'zovatelskie stroki..."), no Cyrillic, no mixed language. This
+applies to every commit created by the agent or requested from the user's changes.
+
+### Format
+- Subject: imperative mood, <= 72 chars, no trailing period
+  (e.g. "Fix early meeting start caused by double timezone shift").
+- Body (optional): explains WHAT and WHY, bullet points allowed, also in English.
+- Code identifiers, file paths, API routes, env vars, branch names stay as-is;
+  quoted user-facing UI strings may stay in their original language only inside
+  quotes when essential to the meaning.
+
+### Rewriting old messages
+Only rewrite history for commits not yet pushed to a shared remote, using
+`git rebase -i` (reword) or `git filter-branch --msg-filter`.
+
+## test.md — Обязательное тестирование кода
+
+**You MUST create tests for every function you write.** There are no exceptions.
+Even if a function seems trivial, it must have at least one test.
+
+### When to Create Tests
+- **New function**: write tests immediately after implementation.
+- **Function modification**: update existing tests or add new ones covering the changes.
+- **Refactoring**: ensure all tests pass and add new test cases if needed.
+
+### Test Requirements
+1. **Coverage**: happy path (valid input); edge cases (empty values, zeros, max/min);
+   error handling (invalid types, out-of-bounds); side effects (state changes verified).
+2. **Structure**: descriptive test names; one test — one assertion (unless the
+   assertions verify the same behavior); AAA pattern (Arrange-Act-Assert).
+3. **Tools**: standard framework of the language — Python: pytest/unittest;
+   JS: Jest/Mocha; Java: JUnit; Go: `testing`.
+
+```python
+def test_add_positive_numbers():
+    result = add(2, 3)
+    assert result == 5
+
+def test_add_negative_numbers():
+    result = add(-1, -2)
+    assert result == -3
+
+def test_add_zero():
+    result = add(5, 0)
+    assert result == 5
+
+def test_add_large_numbers():
+    result = add(1000000, 2000000)
+    assert result == 3000000
+```
+
+### What to Do If...
+- Function depends on external services? — Use mocks or stubs.
+- Function is very simple (getter/setter)? — Still write at least a minimal test.
+- No time to write tests? — Tests save time later; write at least the main cases.
+- Project doesn't use tests? — Suggest adding a framework and create the first test.
+
+### Final Check Before Submitting
+- Every new function has at least one test.
+- Tests are logically grouped.
+- Tests can be run with a single command (e.g. `pytest` or `npm test`).
+
+## containers.md — Работа с контейнерами (Docker)
+
+Проект запускается как Docker Compose stack (`docker-compose.yml`, опционально
+`docker-compose.gpu.yml`): сервисы `api`, `worker`, `web-bot`, `redis`.
+
+Изменения MUST проходить эту последовательность — тестирование не пропускать:
+
+### 1. Test First
+- До любого rebuild/restart прогнать затронутые тесты и убедиться, что они проходят:
+  `./venv/bin/python -m pytest tests/<affected_files> -q` (см. `test.md` и раздел
+  «Особенности тестов» выше; полный прогон — только с большим timeout).
+- Для web-bot (Node.js, без автотестов): минимум `node --check src/<file>.js` для
+  каждого изменённого файла.
+- Если тесты падают — править код, контейнеры НЕ трогать.
+
+### 2. Ask the User About Rebuild/Restart (mandatory)
+- Не пересобирать и не перезапускать контейнеры без вопроса.
+- Спросить: **"Пересобрать и перезапустить затронутые контейнеры?"**
+- Кандидаты — только затронутые сервисы:
+  - `mnema/api/**` → `api`
+  - `mnema/worker/**`, `mnema/core/**`, используемый worker'ом → `worker`
+  - `web-bot/**` → `web-bot`
+  - `docker/**`, `docker-compose*.yml`, `requirements*.txt` → все собираемые сервисы
+  - `redis` кода не имеет — никогда не пересобирать.
+- Если пользователь против — ничего не делать с контейнерами и отметить, что стек
+  работает на старом коде.
+
+### 3. Rebuild/Restart Only If the User Agreed
+- Rebuild + restart: `docker compose up -d --build` (или GPU-вариант `make gpu-up`).
+- ВАЖНО: если конфиг сервиса не менялся, `up -d` может оставить его на СТАРОМ
+  образе. Проверить, что `docker inspect <container> --format '{{.Image}}'`
+  совпадает с `docker images mnema-<service> --format '{{.ID}}'`; если нет —
+  пересоздать явно: `docker compose up -d --force-recreate <service>`.
+- Проверить после рестарта: `docker compose ps`, `curl -s localhost:8000/health`.
+
+### 4. Ask About Git Commit (mandatory, last)
+- После полного завершения задачи и изменения файлов спросить:
+  **"Commit the changes to Git?"** (см. `git.md`). Коммит — только по явному «да».
+
+### Summary Checklist
+1. [ ] Changes made
+2. [ ] Tests run and passed (or `node --check` for web-bot)
+3. [ ] Asked user about rebuild/restart → acted per answer
+4. [ ] Verified containers run new images (force-recreate when needed)
+5. [ ] Asked user about git commit → committed only on "yes"
+
+## python_venv.md — Использование Python venv
+
+Правило требует venv для всех Python-задач. venv **MUST** находиться в `venv/` в
+корне проекта.
+
+### 1. Activation
+- Unix/macOS: `source venv/bin/activate`
+- Windows (cmd): `venv\Scripts\activate`
+- Windows (PowerShell): `venv\Scripts\Activate.ps1`
+
+Если `venv/` нет — создать: `python -m venv venv`.
+
+### 2. Package Management
+- НИКОГДА не ставить пакеты глобально. Ставить только при активированном venv.
+- После установки новых пакетов СРАЗУ обновлять `requirements.txt`
+  (`pip freeze > requirements.txt`; в этом проекте есть и `requirements-asr.txt` —
+  ASR-зависимости пишем туда).
+- Если `requirements.txt` есть — перед запуском/тестом Python-кода выполнить
+  `pip install -r requirements.txt`.
+
+### 3. Running Python Code
+- Все Python-команды (`python script.py`, pytest, jupyter, ...) — при активированном
+  venv.
+- Если активация невозможна, использовать полный путь к интерпретатору venv:
+  Unix `./venv/bin/python script.py`, Windows `venv\Scripts\python.exe script.py`.
+
+### 4. Environment Check
+- Перед любой Python-операцией проверить, что `venv/bin/activate` (или
+  `venv\Scripts\activate`) существует; если нет — создать venv.
+- Если шелл можно активировать — активировать; если нет — использовать абсолютный
+  путь к интерпретатору из venv.
+
+### 5. Git and .gitignore
+`.gitignore` должен содержать: `venv/`, `__pycache__/`, `*.pyc`, `.env`.
+Никогда не коммитить `venv/`.
+
+### 6. Exceptions
+Правило можно не применять, только если: проект явно требует другого окружения
+(poetry/conda/pipenv/Docker с изолированным Python) — тогда следовать правилу
+проекта; либо задача чисто концептуальная и не требует запуска кода.
+
+## api_doc.md — Документация API
+
+**Core Rule:** любое изменение API должно включать соответствующее обновление
+документации. Если изменяются endpoints, схемы запроса/ответа, параметры, статус-коды
+или формат ошибок — нужно обновить OpenAPI/Swagger-спеки, Markdown-документацию и
+примеры. Задача не считается завершённой, пока не обновлены и код, и документация.
+Если документацию обновить невозможно — остановиться и запросить доступ/уточнение.
+
+## questions.md — Правила взаимодействия
+
+1. Всегда, когда нужно подтверждение, выбор действия или уточнение информации,
+   ОБЯЗАН использовать инструмент вопросов с вариантами ответов.
+   *Адаптация OpenCode: инструмент называется `question`; варианты передаются в
+   `questions[].options`, у каждого — `label` (1–5 слов) и `description`.*
+2. В этом инструменте ОБЯЗАН всегда заполнять варианты ответов (`options`).
+3. Категорически запрещено задавать вопросы простым текстом в чате, если
+   подразумевается выбор из вариантов — пользователь хочет кликать по кнопкам.
+4. Если вариантов много, выбирать самые логичные (например: "Да, сделай это",
+   "Нет, отмена", "Сделай по-другому").
+
+## sudo.md — Выполнение привилегированных команд
+
+Когда команда требует sudo, пароль передаётся через stdin:
+
+```bash
+echo "<sudo password>" | sudo -S [command]
+```
+
+Пароль: см. `.kilocode/rules/sudo.md` (в git не хранится). При выводе команд
+пароль не логировать и не печатать в ответе. В этом проекте sudo нужен редко:
+Docker-команды обычно доступны пользователю, и к `sudo` следует прибегать только
+если без него никак.
+
+### Examples
+```bash
+echo "<sudo password>" | sudo -S apt install -y <package>
+echo "<sudo password>" | sudo -S apt update
+echo "<sudo password>" | sudo -S systemctl restart <service>
+echo "<sudo password>" | sudo -S chmod 755 /path/to/file
+echo "<sudo password>" | sudo -S chown user:user /path/to/file
+echo "<sudo password>" | sudo -S rm -rf /path/to/directory
+```
+
+### Important Notes
+- Заменять `[command]` реальной командой.
+- Пароль передаётся через stdin (`|`), всегда с флагом `-S`.
+- Перед выполнением проверить, что команда безопасна.
+
+### Error Handling
+```bash
+command -v [tool] || echo "<sudo password>" | sudo -S apt install -y [tool]
+
+echo "<sudo password>" | sudo -S [command] || {
+    echo "Sudo command failed"
+    exit 1
+}
+
+echo "<sudo password>" | sudo -S -v && echo "Sudo access granted" || echo "Sudo access denied"
+```
+
+### Best Practices
+1. **Pre-flight checks**: проверить синтаксис и требования до запуска.
+2. **Need-based execution**: sudo — только когда действительно необходимо.
+3. **Error recovery**: обработка ошибок для неудачных команд.
+4. **Logging**: отслеживать выполнение для аудита и отладки.
+5. **Security**: никогда не выводить пароль в логи или вывод.
+6. **Validation**: убедиться, что команда не навредит системе.
+
+### Security Warning
+⚠️ Пароль передаётся в открытом виде. Допустимо только в доверенных изолированных
+средах (dev/test) или в автоматизированных скриптах с нужными правами. Для production
+предпочтительны SSH-ключи, `NOPASSWD` в sudoers для конкретных команд и сервисные
+аккаунты с минимальными правами.

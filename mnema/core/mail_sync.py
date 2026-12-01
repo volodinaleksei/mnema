@@ -298,6 +298,29 @@ def _fetch_raw(conn: imaplib.IMAP4, uid: int) -> bytes | None:
     return None
 
 
+def _fetch_size(conn: imaplib.IMAP4, uid: int) -> int | None:
+    """Размер письма по RFC822.SIZE до скачивания тела; None — не отдалось.
+
+    Память: без этой проверки письмо с огромным вложением скачивалось
+    целиком и только потом отбрасывалось по MAX_MESSAGE_BYTES.
+    """
+    try:
+        typ, data = conn.uid("FETCH", str(uid), "(RFC822.SIZE)")
+        if typ != "OK" or not data:
+            return None
+        head = data[0]
+        if isinstance(head, tuple):
+            head = head[0]
+        if not isinstance(head, (bytes, bytearray)):
+            return None
+        m = re.search(r"RFC822\.SIZE (\d+)",
+                      bytes(head).decode("ascii", "replace"))
+        return int(m.group(1)) if m else None
+    except Exception as e:  # noqa: BLE001 — размер не критичен
+        log.debug("mail: UID %s RFC822.SIZE: %s", uid, e)
+        return None
+
+
 def _mark_seen(conn: imaplib.IMAP4, uid: int) -> None:
     typ, data = conn.uid("STORE", str(uid), "+FLAGS", "(\\Seen)")
     if typ != "OK":
@@ -326,6 +349,21 @@ def _find_zoom_link(text: str) -> str | None:
     return None
 
 
+def _decode_part(part) -> str:
+    """Тело MIME-части в текст; неизвестная кодировка — fallback utf-8.
+
+    Реальные письма бывает charset=unknown-8bit (старый Exchange):
+    payload.decode падал LookupError, и письмо терялось целиком.
+    """
+    payload = part.get_payload(decode=True) or b""
+    charset = part.get_content_charset() or "utf-8"
+    try:
+        return payload.decode(charset, errors="replace")
+    except LookupError:
+        log.warning("mail: unknown charset %r, reading as utf-8", charset)
+        return payload.decode("utf-8", errors="replace")
+
+
 def parse_email(raw: bytes) -> dict:
     """Письмо -> {from, subject, message_id, events, errors, fallback_link}.
 
@@ -344,17 +382,16 @@ def parse_email(raw: bytes) -> dict:
         payload = part.get_payload(decode=True) or b""
         if not payload:
             continue
-        charset = part.get_content_charset() or "utf-8"
         if ctype in ("text/calendar", "application/ics") \
                 or filename.endswith(".ics"):
-            text = payload.decode(charset, errors="replace")
+            text = _decode_part(part)
             key = hashlib.sha1(
                 text.encode("utf-8", "replace")).hexdigest()
             if key not in seen:
                 seen.add(key)
                 calendars.append(text)
         elif ctype in ("text/plain", "text/html"):
-            text = payload.decode(charset, errors="replace")
+            text = _decode_part(part)
             body.append(_strip_html(text) if ctype == "text/html" else text)
     fallback = _find_zoom_link("\n".join(body))
     events: list[dict] = []
@@ -637,6 +674,14 @@ def _poll_locked(cfg: MailConfig) -> dict:
                 # блокировать все следующие (head-of-line)
                 state["last_uid"] = uid
                 try:
+                    size = _fetch_size(conn, uid)
+                    if size is not None and size > MAX_MESSAGE_BYTES:
+                        result["errors"] += 1
+                        log.warning("mail: UID %s exceeds %s MB "
+                                    "(RFC822.SIZE %s) — skipped",
+                                    uid, MAX_MESSAGE_BYTES // (1024 * 1024),
+                                    size)
+                        continue
                     raw = _fetch_raw(conn, uid)
                     if raw is None:
                         result["errors"] += 1

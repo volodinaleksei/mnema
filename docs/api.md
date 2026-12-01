@@ -390,6 +390,9 @@ web-bot и отменой незавершённых загрузок (как ca
 Состояние опроса (`UIDVALIDITY`, последний UID, итог) хранится в
 `DATA_DIR/mail_state.json` и переживает рестарт api. Ограничение: повторяющиеся
 события (`RRULE`) импортируются по первому `DTSTART`, серия не разворачивается.
+Тяжёлые письма не скачиваются: размер проверяется по `RFC822.SIZE` до выборки
+тела, письма больше 25 МБ пропускаются и учитываются в счётчике `errors`;
+неизвестная MIME-кодировка читается как utf-8 (fallback).
 
 ### `GET /api/mail/status`
 
@@ -733,13 +736,14 @@ maintenance по истечении `REVIEW_TIMEOUT_HOURS`; `mixed` — все �
 ```json
 {
   "status": "ok",
-  "capabilities": {"llm": {...}, "asr": {...}},
+  "capabilities": {"llm": {...}, "asr": {...}, "mail": {...}},
   "zoom_session": {"ok": true, "detail": "...", "checked_ts": "..."} | null,
   "queue": true
 }
 ```
 
-Проверяет: доступные возможности (LLM/ASR), состояние Zoom-сессии
+Проверяет: доступные возможности (LLM/ASR; почта — `configured`/`not_configured`
+без сетевого probe), состояние Zoom-сессии
 (последняя `SessionHealth`), доступность очереди (Redis ping).
 
 При недоступном Redis — `503` с тем же телом, где `"status": "degraded"` и

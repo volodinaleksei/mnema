@@ -144,6 +144,8 @@ class FakeIMAP:
         self.stored: list[int] = []
         self.readonly: bool | None = None
         self.selected: str | None = None
+        self.size_overrides: dict[int, int] = {}
+        self.fetched: list[int] = []
 
     def login(self, user, password):
         self.login_args = (user, password)
@@ -166,9 +168,16 @@ class FakeIMAP:
             return "OK", [" ".join(str(u) for u in sorted(self.messages)).encode()]
         if command == "FETCH":
             uid = int(args[0])
+            items = str(args[1]) if len(args) > 1 else ""
+            if "RFC822.SIZE" in items:
+                size = self.size_overrides.get(
+                    uid, len(self.messages.get(uid) or b""))
+                return "OK", [
+                    f"{uid} (UID {uid} RFC822.SIZE {size})".encode()]
             raw = self.messages.get(uid)
             if raw is None:
                 return "OK", [None]
+            self.fetched.append(uid)
             return "OK", [(f"{uid} (BODY[] {{{len(raw)}}}".encode(), raw),
                            b")"]
         if command == "STORE":
@@ -295,6 +304,21 @@ def test_parse_email_bad_ics_is_reported_not_raised():
     assert mail["errors"]
 
 
+def test_parse_email_unknown_charset_falls_back_to_utf8():
+    """charset=unknown-8bit (старый Exchange) раньше ронял parse_email."""
+    from mnema.core.mail_sync import parse_email
+    raw = (b"From: portal@example.ru\r\n"
+           b"To: schedule@example.ru\r\n"
+           b"Subject: invite\r\n"
+           b"Message-ID: <m9@x>\r\n"
+           b"MIME-Version: 1.0\r\n"
+           b"Content-Type: text/calendar; charset=unknown-8bit\r\n"
+           b"\r\n" + make_ics().encode("utf-8"))
+    mail = parse_email(raw)
+    assert mail["errors"] == []
+    assert mail["events"][0]["meeting_id"] == "9662572906"
+
+
 def test_parse_ics_import_mode_still_requires_link_and_start():
     from mnema.core.scheduler import parse_ics
     evs = parse_ics(make_ics(url=None, location=""), require_link=True)
@@ -334,6 +358,42 @@ def test_fetch_uses_body_peek_and_does_not_mark_seen():
     from mnema.core.mail_sync import _fetch_raw
     fake = FakeIMAP({7: b"raw"})
     assert _fetch_raw(fake, 7) == b"raw"
+
+
+def test_fetch_size_parses_rfc822_size():
+    from mnema.core.mail_sync import _fetch_size
+    fake = FakeIMAP({7: b"x" * 123})
+    assert _fetch_size(fake, 7) == 123
+    fake.size_overrides[7] = 456
+    assert _fetch_size(fake, 7) == 456
+    fake.size_overrides.pop(7)
+    fake.messages.pop(7)
+    assert _fetch_size(fake, 7) == 0
+
+
+def test_poll_skips_oversized_letter_before_download(db, conn):
+    """Письмо больше лимита не должно скачиваться целиком (память api)."""
+    conn.messages[2] = make_email(make_ics())
+    conn.size_overrides[2] = 30 * 1024 * 1024
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["messages"] == 1
+    assert result["errors"] == 1
+    assert result["imported"] == 0
+    assert conn.fetched == []  # тело не качали
+    assert _jobs() == []
+
+
+def test_post_download_size_guard_still_protects(db, conn, monkeypatch):
+    """RFC822.SIZE не отдался — вторая проверка по факту скачивания."""
+    from mnema.core import mail_sync
+    monkeypatch.setattr(mail_sync, "_fetch_size", lambda c, u: None)
+    monkeypatch.setattr(mail_sync, "MAX_MESSAGE_BYTES", 64)
+    conn.messages[2] = make_email(make_ics())
+    result = mail_sync.poll_once(force=True)
+    assert result["errors"] == 1
+    assert result["imported"] == 0
+    assert _jobs() == []
 
 
 def test_test_connection_ssl_and_starttls(monkeypatch):

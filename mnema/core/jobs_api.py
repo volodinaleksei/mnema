@@ -1,4 +1,4 @@
-"""CRUD Job (FT-3, FT-21 biznes-logika)."""
+"""CRUD Job (FT-3, FT-21 бизнес-логика)."""
 from __future__ import annotations
 
 import datetime as dt
@@ -14,9 +14,9 @@ from .zoom_link import extract_meeting_id, normalize_join_link
 
 
 def _stored_join_link(meeting_link: str | None) -> str | None:
-    """join_link — tol'ko nastoyashchiy URL. Chistyy nomer vstrechi (9–11
-    cifr) ostavlyaem pustym: web-bot sam soberyot URL iz RECORDER_URL_TEMPLATE.
-    Inache page.goto('123456789') padal (podderzhivaemyy vvod lomal zapis')."""
+    """join_link — только настоящий URL. Чистый номер встречи (9–11
+    цифр) оставляем пустым: web-bot сам соберёт URL из RECORDER_URL_TEMPLATE.
+    Иначе page.goto('123456789') падал (поддерживаемый ввод ломал запись)."""
     if not meeting_link:
         return None
     value = meeting_link.strip()
@@ -37,18 +37,18 @@ def create_job(*, meeting_link: str | None = None, meeting_id: str | None = None
         raise ValueError("Нужен meeting_link или meeting_id")
     mid, extracted_pwd = extract_meeting_id(src)
     if ics_uid:
-        # P3-17: povtornyy import odnogo kalendarya (odot ot /import-ics,
-        # perezapusk po raspisaniyu) ne dolzhen shtat' dubli — UID sobytiya
-        # unikalen v predelakh kalendarya.
+        # P3-17: повторный import одного календаря (идущий от /import-ics,
+        # перезапуск по расписанию) не должен штамповать дубли — UID события
+        # уникален в пределах календаря.
         with get_session() as s:
             dup = s.scalars(select(Job).where(Job.ics_uid == ics_uid).limit(1)).first()
             if dup is not None:
-                raise ValueError(f"vstrecha s UID {ics_uid} uzhe importirovana (job #{dup.id})")
+                raise ValueError(f"встреча с UID {ics_uid} уже импортирована (job #{dup.id})")
     pwd = pwd or extracted_pwd
     join_link = _stored_join_link(meeting_link)
     if start_at is not None and start_at.tzinfo is None:
         from .tz import local_to_utc
-        start_at = local_to_utc(start_at)  # naivnyj vzor = lokal'noe vremya operatora
+        start_at = local_to_utc(start_at)  # наивный вход = локальное время оператора
     if end_at is not None and end_at.tzinfo is None:
         from .tz import local_to_utc
         end_at = local_to_utc(end_at)
@@ -78,17 +78,17 @@ def create_job(*, meeting_link: str | None = None, meeting_id: str | None = None
 
 
 def _remove_launch_jobs(job_id: int) -> None:
-    """Ubrat' otlozhennye push-i zapuska: inache otmenennaya vstrecha vse
-    ravno popadet v ochered' web-bot po date-jobu APScheduler."""
+    """Убрать отложенные push-и запуска: иначе отменённая встреча всё
+    равно попадёт в очередь web-bot по date-job'у APScheduler."""
     try:
         from .scheduler import get_scheduler
         sch = get_scheduler()
         for jid in (f"launch:{job_id}", f"launch:{job_id}:retry"):
             try:
                 sch.remove_job(jid)
-            except Exception:  # noqa: BLE001 — taska net / scheduler ne zapushchen
+            except Exception:  # noqa: BLE001 — задачи нет / scheduler не запущен
                 pass
-    except Exception:  # noqa: BLE001 — net scheduler: otlozhennyh taskov net
+    except Exception:  # noqa: BLE001 — нет scheduler: отложенных задач нет
         pass
 
 
@@ -118,10 +118,10 @@ def cancel_job(job_id: int) -> Job | None:
 
 
 def rename_job(job_id: int, topic: str) -> Job | None:
-    """Menyaem tol'ko nazvanie (topic); imya 'Vstrecha №' ostavlyaem kak est'.
+    """Меняем только название (topic); имя 'Встреча №' оставляем как есть.
 
-    Pustaya/otсутstvuyushchaya topic -> 422 na urovne API, zdes' vozvrat None
-    esli vstrechi net.
+    Пустая/отсутствующая topic -> 422 на уровне API, здесь возврат None
+    если встречи нет.
     """
     topic = (topic or "").strip()[:512]
     with get_session() as s:
@@ -137,18 +137,18 @@ def rename_job(job_id: int, topic: str) -> Job | None:
         return job
 
 
-_KEEP = object()  # marker: pole ne prisylalos' — ne trogat' (v otlicie ot None = ochistit')
+_KEEP = object()  # marker: поле не присылалось — не трогать (в отличие от None = очистить)
 
 
 def update_job(job_id: int, *, meeting_link: str = "", pwd: str = "",
                topic: str = "", start_at: dt.datetime | None = None,
                end_at: dt.datetime | None | object = _KEEP) -> Job:
-    """Parametry ESHCHYO NE NACHATOY vstrechi (status scheduled).
+    """Параметры ЕЩЁ НЕ НАЧАТОЙ встречи (status scheduled).
 
-    KeyError esli vstrechi net; ValueError pri validacii ili popytke
-    redaktirovat' zapushchennuyu vstrechu. Naivnye start_at/end_at —
-    lokal'noe vremya operatora (kak v create_job). Pustaya pwd/ssylka —
-    bez izmeneniya. Posle smeny vremeni planovyy zapusk perenaznachaetsya.
+    KeyError если встречи нет; ValueError при валидации или попытке
+    редактировать запущенную встречу. Наивные start_at/end_at —
+    локальное время оператора (как в create_job). Пустая pwd/ссылка —
+    без изменения. После смены времени плановый запуск переназначается.
     """
     topic = (topic or "").strip()[:512]
     if not topic:
@@ -171,9 +171,9 @@ def update_job(job_id: int, *, meeting_link: str = "", pwd: str = "",
         if job.status != "scheduled":
             raise ValueError(
                 "Менять параметры можно только до начала встречи")
-        # esli start_at ne prislali, sravnivat' s uzhe sokhrannym nachalom
-        # (BDD otdaet ego naivnym UTC): PATCH s odnim end_at ne dolzhen
-        # neytralizovat' proverku 'konce ranshe nachala'
+        # если start_at не прислали, сравнивать с уже сохранённым началом
+        # (БД отдаёт его наивным UTC): PATCH с одним end_at не должен
+        # нейтрализовать проверку 'конец раньше начала'
         eff_start = start_at if isinstance(start_at, dt.datetime) else job.start_at
         if isinstance(end_at, dt.datetime) and isinstance(eff_start, dt.datetime):
             if eff_start.tzinfo is None:
@@ -195,7 +195,7 @@ def update_job(job_id: int, *, meeting_link: str = "", pwd: str = "",
         if start_at is not None:
             job.start_at = start_at
         if end_at is not _KEEP:
-            job.end_at = end_at  # None = ocharovano formy, _KEEP = ne prisylalos'
+            job.end_at = end_at  # None = очищено поле, _KEEP = не присылалось
         s.add(SessionEvent(job_id=job_id, event="updated",
                            detail="параметры встречи изменены"))
         s.commit()
@@ -206,11 +206,11 @@ def update_job(job_id: int, *, meeting_link: str = "", pwd: str = "",
 
 
 def delete_job(job_id: int) -> bool:
-    """Polnoe udalenie vstrechi: BDD-zapisi + fayly na diske + secret.
+    """Полное удаление встречи: БД-записи + файлы на диске + secret.
 
-    Vozvra True YESLI vstecha sushchestvovala i udalena, False esli net.
-    Potomki razdeleniya (parent_job_id) udalyayutsya vmeste s roditelem,
-    inache FK-potomki ostrayutsya i dal'neysheye udalenie nevozmozhno."""
+    Возврат True ЕСЛИ встреча существовала и удалена, False если нет.
+    Потомки разделения (parent_job_id) удаляются вместе с родителем,
+    иначе FK-потомки осиротеют и дальнейшее удаление невозможно."""
     targets = [job_id]
     with get_session() as s:
         if s.get(Job, job_id) is None:

@@ -127,7 +127,7 @@ def test_backfill_sets_mean_embedding(db, monkeypatch):
     _add_review(11, "SPEAKER_00", pid)
     from mnema.core.speaker_backfill import backfill_profile_embeddings
     res = backfill_profile_embeddings()
-    assert "iz 2 klasterov" in res[pid]
+    assert "из 2 кластеров" in res[pid]
     from mnema.core.db import get_session
     from mnema.core.models import VoiceProfile
     with get_session() as s:
@@ -171,7 +171,7 @@ def test_backfill_no_sources_leaves_embedding_none(db, monkeypatch):
     pid = _add_profile("Unknown Nobody")
     from mnema.core.speaker_backfill import backfill_profile_embeddings
     res = backfill_profile_embeddings()
-    assert "net podtverzhdennykh" in res[pid]
+    assert "нет подтверждённых" in res[pid]
 
 
 # ---- _run_speaker: verdict=auto zakryvaet review-avtomatom --------------------

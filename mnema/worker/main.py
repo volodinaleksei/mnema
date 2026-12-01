@@ -1,13 +1,13 @@
-"""RQ workera: roli prep/asr/speaker/structure (6.4).
+"""RQ worker: роли prep/asr/speaker/structure (6.4).
 
-WORKER_QUEUES=prep,asr,speaker,structure (po umolchaniyu vse).
+WORKER_QUEUES=prep,asr,speaker,structure (по умолчанию все).
 
-P3-15: prep/VAD (run_orchestrate) vyneseny v otdel'nuyu ochered' prep:
-ran'she voshod konveyera (raspadovka+VAD, desyatki minut) stoyal v odnoy
-ocheredi s tyazhelym ASR i blokiroval ego (head-of-line), a dolgiy ASR
-derzhal slot i ostanavlival start novyh vstrech. 'prep' podklyuchaetsya
-vsegda, daie esli WORKER_QUEUES zadan vruchnuyu bez nego (inache jobi,
-zapisannye v prep v staroy konfiguracii, nikto ne chyital by).
+P3-15: prep/VAD (run_orchestrate) вынесены в отдельную очередь prep:
+раньше восход конвейера (распаковка+VAD, десятки минут) стоял в одной
+очереди с тяжёлым ASR и блокировал его (head-of-line), а долгий ASR
+держал slot и останавливал старт новых встреч. 'prep' подключается
+всегда, даже если WORKER_QUEUES задан вручную без него (иначе job,
+записанные в prep в старой конфигурации, никто не читал бы).
 """
 from __future__ import annotations
 
@@ -31,9 +31,9 @@ QUEUES = {
 
 
 def _start_heartbeat() -> None:
-    """Molotok zhivosti worker na obshchem /data dlya docker-healthcheck:
-    main-protsess (a ne horse) trogaet fayl kazhdy 30 s. Esli konteyner
-    zyblitsa/pribit, molotok molchit i healthcheck perekluchaet v unhealthy."""
+    """Молоток живости worker на общем /data для docker-healthcheck:
+    main-процесс (а не horse) трогает файл каждые 30 s. Если контейнер
+    зыблится/прибит, молоток молчит и healthcheck переключает в unhealthy."""
     import threading
     import time
 
@@ -54,7 +54,7 @@ def _start_heartbeat() -> None:
 def _queue_names() -> list[str]:
     names = [q.strip() for q in os.environ.get(
         "WORKER_QUEUES", "prep,asr,speaker,structure").split(",") if q.strip()]
-    if "prep" not in names:  # P3-15: predohranenie ot starogo .env
+    if "prep" not in names:  # P3-15: предохранение от старого .env
         names.append("prep")
     return names
 
@@ -80,10 +80,10 @@ def run_worker() -> None:
 
 
 def _start_kid_supervisor(kids: list, names: list[str]) -> None:
-    """M13: esli odin iz horse'ov umer (OOM-killer, RQ-bug), to eshe tihe
-    propadaet — ocheredi narastaют, no roditel' ob etom ne znaet. Sledim i
-    perezapuskaem umershikh; shutdov (terminatsiya v finally) ostanavlivает
-    nadzyatelya, ibo on daemon."""
+    """M13: если один из horse'ов умер (OOM-killer, RQ-bug), то ещё тихо
+    пропадает — очереди нарастают, но родитель об этом не знает. Следим и
+    перезапускаем умерших; shutdown (терминация в finally) останавливает
+    надзирателя, ибо он daemon."""
     import threading
     import time as _time
 
@@ -93,13 +93,13 @@ def _start_kid_supervisor(kids: list, names: list[str]) -> None:
             for i, k in enumerate(kids):
                 if k.is_alive():
                     continue
-                log.error("worker horse #%d umer (exit=%s) — perezapuskaem",
+                log.error("worker horse #%d умер (exit=%s) — перезапускаем",
                           i, k.exitcode)
                 try:
                     new = type(k)(target=_worker_loop, args=(names,), daemon=True)
                     new.start()
                     kids[i] = new
-                except Exception as e:  # noqa: BLE001 — ne lonit' nadzyatelya
+                except Exception as e:  # noqa: BLE001 — не ронить надзирателя
                     log.error("restart horse #%d failed: %s", i, e)
 
     threading.Thread(target=supervise, name="rq-kid-supervisor",
@@ -114,8 +114,8 @@ def _worker_loop(names: list[str]) -> None:
 
 
 def _start_scheduler(r, names: list[str]) -> None:
-    """RedisScheduler v dashneem potoke: bez nego jobs s depends_on (join po
-    oboim vetkam) ostatutsya Deferred navsegda."""
+    """RedisScheduler в daemon-потоке: без него jobs с depends_on (join по
+    обоим веткам) останутся Deferred навсегда."""
     import threading
     try:
         from rq.scheduler import RQScheduler
@@ -128,7 +128,7 @@ def _start_scheduler(r, names: list[str]) -> None:
 
 
 def run_worker_sync() -> None:
-    """Single-shot: otdelyt' po odnoy zadahe iz kazhdoi ocheredi (dlya testov)."""
+    """Single-shot: отделить по одной задаче из каждой очереди (для тестов)."""
     from rq import Queue, SimpleWorker
     names = _queue_names()
     r = Redis.from_url(redis_url())

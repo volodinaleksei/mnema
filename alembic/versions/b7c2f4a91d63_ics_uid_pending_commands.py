@@ -1,4 +1,4 @@
-"""P3-17: jobs.ics_uid (dedup importov); P3-18: pending_commands (stop/salvage fallback)
+"""P3-17: jobs.ics_uid (дедуп импортов); P3-18: pending_commands (stop/salvage fallback)
 
 Revision ID: b7c2f4a91d63
 Revises: aa3c91f6d2b5

@@ -1,34 +1,34 @@
-// Chiistyy detektor tişiny dlya avovyhoda iz sozwona i rannego alerta
-// operatoru (bez DOM/zavisimostey, testy: node --test). Period proveryayetsya
-// ciklom waitForEnd; 5 minut — eto dlitelnost' nepreryvnoy tişiny,
-// a nichtastota oprosa.
+// Чистый детектор тишины для автовыхода из созвона и раннего алерта
+// оператору (без DOM/зависимостей, тесты: node --test). Период проверяется
+// циклом waitForEnd; 5 минут — это длительность непрерывной тишины,
+// а не частота опроса.
 //
-// levelDb — posledniy RMS uroven' sozwona v dBFS (null = izmerenie nedostupno:
-// net payplayna/analyzera). Nedostupnoye izmereniye NE golosuyet ni za zvuk,
-// ni za tişinu: taymer tishiny ZAMORAZHIVAYETSA (regressiya job 14: analyser
-// ne zhil ves'chas sozwona, null-s syedal "tişinu" 66 min i na endAt bot
-// vışel posredi razgovora). Za "nie v zone" otvechayet classifyPage/chanki.
+// levelDb — последний RMS уровень созвона в dBFS (null = измерение недоступно:
+// нет пайплайна/анализатора). Недоступное измерение НЕ голосует ни за звук,
+// ни за тишину: таймер тишины ЗАМОРАЖИВАЕТСЯ (регрессия job 14: анализатор
+// не жил весь час созвона, null-ы съели "тишину" 66 мин и на endAt бот
+// вышел посреди разговора). За "не в зоне" отвечает classifyPage/чанки.
 
 // Накопитель пика уровня между опросами Node (цикл waitForEnd читает раз в
 // 10 s, а монометрический снимок RMS за 43 ms почти гарантированно мимо фразы,
 // поэтому in-page монитор копит максимум) и сбрасывает его при чтении.
-// st = { peak, seen }. Недоступное измерение (null/NaN — net analyzera,
-// AudioContext zasp) помечает окно как ne izmeryaemoe: chital poluchit null,
-// kak i ran'she, a nahoplennyy pik ne vydaetsya kak svezhiy.
-// Nahodit'sya v in-page monitore (INIT_SCRIPT), no semantika zhivyaet
-// zdes': null/NaN-tik nie sbrasyvaet nagoplennyy pik (okno zhdayet), a okno
-// bez edynogo dostupnogo izmereniya dayet readPeak -> null (taymer tishiny
-// nie dvigaetsya, kak i ran'she).
+// st = { peak, seen }. Недоступное измерение (null/NaN — нет анализатора,
+// AudioContext заснул) помечает окно как неизмеряемое: читатель получит null,
+// как и раньше, а накопленный пик не выдаётся как свежий.
+// Находится в in-page мониторе (INIT_SCRIPT), но семантика живёт
+// здесь: null/NaN-тик не сбрасывает накопленный пик (окно ждёт), а окно
+// без единого доступного измерения даёт readPeak -> null (таймер тишины
+// не двигается, как и раньше).
 export function pushSample(st, levelDb) {
   if (levelDb === null || levelDb === undefined || !Number.isFinite(levelDb)) {
-    return st; // tik nerazreshayushchiy: okno i sostoaniye kak yest'
+    return st; // тик нерешающий: окно и состояние как есть
   }
   const peak = (st.peak === null || levelDb > st.peak) ? levelDb : st.peak;
   return { peak, seen: true };
 }
 
-// Chtenie: pik za okno i null, yesli ni odnogo dostupnogo izmereniya nie bylo;
-// okno posle chteniya pusto (sleduyushchiy chital uvidit tol'ko novye tiky).
+// Чтение: пик за окно и null, если ни одного доступного измерения не было;
+// окно после чтения пусто (следующий читатель увидит только новые тики).
 export function readPeak(st) {
   return {
     levelDb: st.seen ? st.peak : null,
@@ -41,11 +41,11 @@ export function isSoundLevel(levelDb, thresholdDb) {
   return levelDb > thresholdDb;
 }
 
-// Bezopasnyy ruchnoy vyhod (posle testa job 14/15): esli planovoye okonchaniye
-// (endAtMs) uzhe proshlo, no detektor SLEPOY (ni odnogo dostupnogo izmereniya
-// za poslednie nullStreak okon), vyhod po sobstvennomu rescheniyu zapreshchen —
-// sprosivayem operatora (pismo s knopkami). true — esli sprosiť eshche nie
-// sproshyvali. Vyhod posle testa tol'ko po komande operatora (stop-link).
+// Безопасный ручной выход (после теста job 14/15): если плановое окончание
+// (endAtMs) уже прошло, но детектор СЛЕПОЙ (ни одного доступного измерения
+// за последние nullStreak окон), выход по собственному решению запрещён —
+// спрашиваем оператора (письмо с кнопками). true — если спросить ещё не
+// спрашивали. Выход после теста только по команде оператора (stop-link).
 export function shouldAskConfirmEnd({ nowMs, endAtMs, nullStreak, blindMin,
                                       confirmAskedTs }) {
   if (endAtMs === null || endAtMs === undefined) return false;
@@ -54,10 +54,10 @@ export function shouldAskConfirmEnd({ nowMs, endAtMs, nullStreak, blindMin,
   return confirmAskedTs === null || confirmAskedTs === undefined;
 }
 
-// Ranniy signal operatoru: izmeryonnaya tishina >= alertMs s momenta vhoda
-// (ili poslednego zvuka) — pismo, chtoby uspet' vmeshat'sya, poka vstrecha
-// eshche idet. Ne opoveshchaem, poka uroven' ne izmeryaetsya (null — slepoy
-// detektor), i povtorno ne shlem (alreadyAlerted). alertMs <= 0 — vyklyucheno.
+// Ранний сигнал оператору: измеренная тишина >= alertMs с момента входа
+// (или последнего звука) — письмо, чтобы успеть вмешаться, пока встреча
+// ещё идёт. Не оповещаем, пока уровень не измеряется (null — слепой
+// детектор), и повторно не шлём (alreadyAlerted). alertMs <= 0 — выключено.
 export function shouldAlertSilence({ nowMs, joinedAtMs, lastSoundTsMs, levelDb,
                                       alertMs, alreadyAlerted = false }) {
   if (alreadyAlerted) return false;
@@ -70,19 +70,19 @@ export function shouldAlertSilence({ nowMs, joinedAtMs, lastSoundTsMs, levelDb,
   return nowMs - Math.min(nowMs, since) >= alertMs;
 }
 
-// Vozvraschaet { sound, lastSoundTs, silenceMin, graceDone, leave }.
-// leave = proshyel greyys ot momenta vklyucheniya zapisi I zvuk otсутstvuyet
-// nepreryvno >= silenceMs. Tişина mozhet nabegat' vo vremya greyysa — togda
-// vyhod vozmožen syrazu po ego okonchanii.
-// endAtMs (optional) — predpolagaemoe okonchanie vstrechi: esli zadano,
-// proverka tishiny aktiviruyetsya ne po greyysu, a s momenta endAtMs.
+// Возвращает { sound, lastSoundTs, silenceMin, graceDone, leave }.
+// leave = прошёл грейс от момента включения записи И звук отсутствует
+// непрерывно >= silenceMs. Тишина может набегать во время грейса — тогда
+// выход возможен сразу по его окончании.
+// endAtMs (optional) — предполагаемое окончание встречи: если задано,
+// проверка тишины активируется не по грейсу, а с момента endAtMs.
 export function decideSilence({ nowMs, joinedAtMs, lastSoundTsMs,
                                 levelDb, thresholdDb, graceMs, silenceMs,
                                 endAtMs }) {
   const measured = levelDb !== null && levelDb !== undefined && Number.isFinite(levelDb);
   const sound = isSoundLevel(levelDb, thresholdDb);
-  // tik bez izmereniya zamoraživaet taymer (lastSoundTs = now): tishina
-  // nabegaet tol'ko po podryad izmeryonnym tihim tikam (regressiya job 14)
+  // тик без измерения замораживает таймер (lastSoundTs = now): тишина
+  // набегает только по подряд измеренным тихим тикам (регрессия job 14)
   const lastSoundTs = (sound || !measured) ? nowMs : lastSoundTsMs;
   const silenceMsActual = nowMs - lastSoundTs;
   const graceDone = (endAtMs !== null && endAtMs !== undefined)

@@ -1,5 +1,5 @@
-// Redakt URL dlya diagnostiki: ubiraem query/hash, chtoby pwd iz ssylki vhoda
-// ne popadal v Job.error / zhurnal / pis'ma.
+// Редакт URL для диагностики: убираем query/hash, чтобы pwd из ссылки входа
+// не попадал в Job.error / журнал / письма.
 export function redactUrl(value) {
   const raw = String(value ?? "");
   try {
@@ -10,10 +10,10 @@ export function redactUrl(value) {
   }
 }
 
-// Redaktsiya pwd/passcode v proizvol'nom tekste: soobshcheniya ob oshibkah
-// Playwright (page.goto i dr.) soderzhat polnyy URL vhodnoy ssylki v call log.
-// Znachenie parametra menyayem na <redacted>, sam URL i ostal'noy tekst
-// ostayutsya dlya diagnostiki.
+// Редакция pwd/passcode в произвольном тексте: сообщения об ошибках
+// Playwright (page.goto и др.) содержат полный URL входной ссылки в call log.
+// Значение параметра меняем на <redacted>, сам URL и остальной текст
+// остаются для диагностики.
 const PWD_RE = /([?&](?:pwd|passcode)=)[^&#\s"'`<>()\]]+/gi;
 export function redactText(value) {
   return String(value ?? "").replace(PWD_RE, "$1<redacted>");

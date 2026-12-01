@@ -88,7 +88,7 @@ def _exported_paths(job: Job) -> set[str]:
 
 
 def _occupied_audio_stems(day_dir: Path, own_paths: set[str]) -> set[str]:
-    """Bазы имён аудиофайлов в папке дня, НЕ принадлежащие этому job'у.
+    """Базы имён аудиофайлов в папке дня, НЕ принадлежащие этому job'у.
 
     Протокольные файлы (' - протокол.*') не учитываются: они всегда идут за
     своим аудио-stem, иначе собственный протокол считался бы занявшим stem."""
@@ -139,7 +139,7 @@ def _fail(job_id: int, exc: Exception) -> None:
             s.add(SessionEvent(job_id=job_id, event="export_error",
                                detail=str(exc)[:500]))
             s.commit()
-    except Exception:  # noqa: BLE001 — ошибка выгрузки не должна ломатьMaintenance
+    except Exception:  # noqa: BLE001 — ошибка выгрузки не должна ломать maintenance
         pass
 
 
@@ -256,7 +256,7 @@ def export_recording(job_id: int) -> bool:
         stem = _ensure_day_and_stem(job, day_dir)
         dst = day_dir / f"{stem}{src.suffix.lower()}"
         if dst.exists() and str(dst) not in _exported_paths(job):
-            # gonka na sozdanie «(2)»: chuzhoy fayl zanyal nash stem — perevybor
+            # гонка на создание «(2)»: чужой файл занял наш stem — перевыбор
             stem = unique_stem(job, day_dir, sanitize_topic(job.topic, job.id))
             _update_export_json(job_id, stem=stem)
             dst = day_dir / f"{stem}{src.suffix.lower()}"
@@ -347,11 +347,11 @@ def _needs_protocols(job: Job, proto: Protocol | None) -> bool:
 
 
 def _retry_window_cutoff() -> dt.datetime:
-    """Okno retraev po created_ts: nesmyeslivat' tysyachi arhivnyh `done` job
-    kazhdye 5 minut (DB-scan + CIFS stat v kazhdom `_needs_audio`). Zadaschiki
-    so sboyom SMB vyshyat MAX_ATTEMPTS bystro; starshe okna schitaem
-    zabvshennymi (povernut' vypyruchku mozhno ruchnym export). OVERRIDE:
-    EXPORT_RETRY_DAYS (0 = bez okna)."""
+    """Окно ретраев по created_ts: не смешивать тысячи архивных `done` job
+    каждые 5 минут (DB-scan + CIFS stat в каждом `_needs_audio`). Задачники
+    со сбоем SMB вышибают MAX_ATTEMPTS быстро; старше окна считаем
+    заброшенными (повернуть выгрузку можно ручным export). OVERRIDE:
+    EXPORT_RETRY_DAYS (0 = без окна)."""
     try:
         days = float(os.environ.get("EXPORT_RETRY_DAYS", "60") or 60)
     except ValueError:
@@ -402,9 +402,9 @@ def _notify_export_failed(job: Job) -> None:
     dedup = f"export_failed:{job.id}"
     try:
         from .notify import NotifyService
-        # Odno pis'mo na job navsegda, a ne na kazhdyy maintenance-tik:
-        # enqueue() dedupit tol'ko pending/digest, a sent-napisanie posle
-        # pervoy otpravki uzhe ne blokiruet novoe (bylo: spam kazhdye 5 min).
+        # Одно письмо на job навсегда, а не на каждый maintenance-тик:
+        # enqueue() дедупит только pending/digest, а sent-написание после
+        # первой отправки уже не блокирует новое (было: спам каждые 5 мин).
         from .db import get_session
         from .models import Notification
         with get_session() as s:

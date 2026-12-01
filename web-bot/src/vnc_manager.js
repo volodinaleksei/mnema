@@ -1,26 +1,26 @@
-// Menedzher VNC-sessiy (novyy kontsept):
+// Менеджер VNC-сессий (новый концепт):
 //
-//   * setup-sessiya (slot 0 = postoyannyy ekrana :99 / noVNC :6080 / host 8080):
-//     zhivoy Chrome na bazovom profile cfg.zoomProfileDir s otkrytym Zoom.
-//     Operator vkhodit v akkaunt cherez noVNC — pechenki i otpechatki ostayutsya
-//     v bazovom profile. Kryh brauzera — avto-perezapusk (do 5 v chas).
+//   * setup-сессия (slot 0 = постоянный экран :99 / noVNC :6080 / host 8080):
+//     живой Chrome на базовом профиле cfg.zoomProfileDir с открытым Zoom.
+//     Оператор входит в аккаунт через noVNC — печеньки и отпечатки остаются
+//     в базовом профиле. Крах браузера — авто-перезапуск (до 5 в час).
 //
-//   * sessii vstrech (sloty 1..cfg.vncMaxSlots): pri starte zadachi manager
-//     podnimayet svoy displey :99+slot (Xvfb + x11vnc :5900+slot + websockify
-//     :6080+slot) i delayet svezhuyu kopiyu bazovogo profilya v
-//     <dataDir>/zoom-profiles/job-<id>. Browser zapuskaet recorder
-//     (launchPersistentContext, DISPLAY=sess.display) — pri reCAPTCHA operator
-//     otkryvaet http://<host>:<portBase+slot>/vnc.html i prokhodit yeye v etom
-//     okne. Po zavershenii zadachi slot osvobozaetsya, kopiya profilya sghishaetsya.
+//   * сессии встреч (слоты 1..cfg.vncMaxSlots): при старте задачи менеджер
+//     поднимает свой дисплей :99+slot (Xvfb + x11vnc :5900+slot + websockify
+//     :6080+slot) и делает свежую копию базового профиля в
+//     <dataDir>/zoom-profiles/job-<id>. Browser запускает recorder
+//     (launchPersistentContext, DISPLAY=sess.display) — при reCAPTCHA оператор
+//     открывает http://<host>:<portBase+slot>/vnc.html и проходит её в этом
+//     окне. По завершении задачи slot освобождается, копия профиля сгорает.
 //
-//   * Sostoyanie vseh sessiy — redis-hash `mnema:vnc_sessions`
-//     (polya "setup" | "job-<id>", JSON); api chitaet ego i stroit ssylki UI.
-//   * Komandy — redis-list `mnema:vnc`:
+//   * Состояние всех сессий — redis-hash `mnema:vnc_sessions`
+//     (поля "setup" | "job-<id>", JSON); api читает его и строит ссылки UI.
+//   * Команды — redis-list `mnema:vnc`:
 //     {action: setup_open | setup_restart | open | close, job_id?}.
 //
-//   * Vse izmeneniy sostoyaniya (podnyatie/Release slotov) idut cherez
-//     peredachnoy zamok withLock: v yom zhe take mozhet byt' tol'ko odna
-//     operaciya allocation — eto isklyuchaet TOCTOU dvuh `open` komand.
+//   * Все изменения состояния (поднятие/Release слотов) идут через
+//     передаточный замок withLock: в нём же так может быть только одна
+//     операция allocation — это исключает TOCTOU двух `open` команд.
 import { chromium } from "playwright";
 import { spawn, execFileSync } from "node:child_process";
 import net from "node:net";
@@ -53,13 +53,13 @@ export function profilesRoot() {
   const dataDir = _cfg?.dataDir || process.env.DATA_DIR || "/data";
   return path.join(dataDir, "zoom-profiles");
 }
-// Vneshniy port noVNC dlya slota (docker public = vncPublicPortBase + slot).
+// Внешний порт noVNC для слота (docker public = vncPublicPortBase + slot).
 export function publicVncPort(cfg, slot) {
   return (cfg?.vncPublicPortBase ?? _cfg?.vncPublicPortBase ?? 8080) + (slot ?? 0);
 }
 const keyFor = (jobId) => `job-${jobId}`;
 
-// ------------------------------------------------------------------ peredachnoy zamok
+// ------------------------------------------------------------------ передаточный замок
 let lockChain = Promise.resolve();
 function withLock(fn) {
   const run = lockChain.then(fn, fn);
@@ -67,7 +67,7 @@ function withLock(fn) {
   return run;
 }
 
-// -------------------------------------------------------------------- utily
+// -------------------------------------------------------------------- утилиты
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 function nowIso() { return new Date().toISOString(); }
 
@@ -109,13 +109,13 @@ function spawnDaemon(args0, rest, opts = {}) {
 
 function killTree(pid) {
   if (!pid) return;
-  try { process.kill(-pid, "SIGTERM"); return; } catch { /* ne grupa — probuyem pid */ }
-  try { process.kill(pid, "SIGTERM"); } catch { /* uzhe net */ }
+  try { process.kill(-pid, "SIGTERM"); return; } catch { /* не группа — пробуем pid */ }
+  try { process.kill(pid, "SIGTERM"); } catch { /* уже нет */ }
 }
 
 function pkill(pattern) {
   try { execFileSync("pkill", ["-f", pattern], { stdio: "ignore" }); }
-  catch { /* processov net — norm */ }
+  catch { /* процессов нет — норм */ }
 }
 
 function pgrepCount(pattern) {
@@ -126,21 +126,21 @@ function pgrepCount(pattern) {
   } catch { return 0; }
 }
 
-// pkill/pgrep -f matchITsya podstrokoy po vsey komandnoy stroke: bez yakorya
-// "user-data-dir=/data/zoom-profile" ubival by brauzery vseh vstrech
-// (/data/zoom-profiles/job-N), a "job-1" — vstrechi "job-12". Yakor' ( |$) —
-// za znachением flaga vsegda sleduyushchiy argument (probeł) ili konec stroki.
+// pkill/pgrep -f матчится подстрокой по всей командной строке: без якоря
+// "user-data-dir=/data/zoom-profile" убивал бы браузеры всех встреч
+// (/data/zoom-profiles/job-N), а "job-1" — встречи "job-12". Якорь ( |$) —
+// за значением флага всегда следующий аргумент (пробел) или конец строки.
 const profileProcPattern = (profileDir) => `user-data-dir=${profileDir}( |$)`;
 
 export function cleanSingletonLocks(profileDir) {
   for (const f of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) {
-    try { fs.rmSync(path.join(profileDir, f), { force: true }); } catch { /* net — norm */ }
+    try { fs.rmSync(path.join(profileDir, f), { force: true }); } catch { /* нет — норм */ }
   }
 }
 
-// Vsegda s nulya: pechenki/otpechatki bazovogo profilya, no bez keyshey
-// (Login Data), keishes i ostatochnyh blokirovok — individual'naya «lichnost'»
-// vstrechi ne poretsetsya s setup-brauzerom.
+// Всегда с нуля: печеньки/отпечатки базового профиля, но без ключей
+// (Login Data), кэшей и остаточных блокировок — индивидуальная «личность»
+// встречи не пересечётся с setup-браузером.
 export function freshProfileCopy(srcDir, dstDir) {
   fs.rmSync(dstDir, { recursive: true, force: true });
   fs.mkdirSync(dstDir, { recursive: true });
@@ -156,7 +156,7 @@ export function freshProfileCopy(srcDir, dstDir) {
   cleanSingletonLocks(dstDir);
 }
 
-// --------------------------------------------------------- redis-hash sostoyaniya
+// --------------------------------------------------------- redis-hash состояния
 async function readHash() {
   if (!_redis || !_redis.isReady) return {};
   try { return await _redis.hGetAll(VNC_HASH); }
@@ -169,8 +169,8 @@ async function publish(sess, status, error = null) {
   sess.status = status;
   if (!_redis || !_redis.isReady) return;
   try {
-    // public_port — istochnik istiny za js: api doveryaet emu (rezhim
-    // VNC_PUBLIC_PORT_BASE v drugom konteynere uzhe ne raz'edetsya molcha)
+    // public_port — источник истины для JS: api доверяет ему (режим
+    // VNC_PUBLIC_PORT_BASE в другом контейнере уже не разъедется молча)
     await _redis.hSet(VNC_HASH, sess.key, JSON.stringify({
       kind: sess.kind, job_id: sess.jobId ?? null, slot: sess.slot,
       display: sess.display, ws_port: sess.wsPort, profile: sess.profileDir,
@@ -184,13 +184,13 @@ async function dropHashKey(key) {
   try { if (_redis && _redis.isReady) await _redis.hDel(VNC_HASH, key); } catch { /* */ }
 }
 
-// ------------------------------------------------------------- displeynyy stek
+// ------------------------------------------------------------- дисплейный стек
 function x11vncArgs(sess) {
   const args = ["-display", `:${sess.displayNum}`, "-forever", "-shared",
-    // rfb tol'ko na loopback: vneshniy dostup isklyuchitel'no cherez websockify
+    // rfb только на loopback: внешний доступ исключительно через websockify
     "-localhost", "-rfbport", String(sess.rfbPort)];
-  // §HT: parol' VNC (VNC_PASSWORD) — v shifrovannom rfbauth-file, ne v cmdline;
-  // bez nego -nopw, no rfb vse rahno zakryt -localhost vyše
+  // §HT: пароль VNC (VNC_PASSWORD) — в шифрованном rfbauth-file, не в cmdline;
+  // без него -nopw, но rfb всё равно закрыт -localhost выше
   if (_cfg.vncPassword && vncPasswordFile) args.push("-rfbauth", vncPasswordFile);
   else args.push("-nopw");
   return args;
@@ -224,14 +224,14 @@ async function ensureDisplayStack(sess) {
 
 function teardownStack(sess) {
   killTree(sess.xvfbPid); killTree(sess.x11vncPid); killTree(sess.wsPid);
-  // starye protsessy ot predidushchego zhiznennogo cikla (pidov net) — po cmdline
+  // старые процессы от предыдущего жизненного цикла (pid-ов нет) — по cmdline
   pkill(`Xvfb :${sess.displayNum}( |$)`);
   pkill(`x11vnc -display :${sess.displayNum}( |$)`);
-  // zanyatyy varianty: `websockify 6081 ...` i `websockify 0.0.0.0:6081 ...`
+  // занятые варианты: `websockify 6081 ...` и `websockify 0.0.0.0:6081 ...`
   pkill(`websockify (${sess.wsPort}|[^ ]*:${sess.wsPort})( |$)`);
 }
 
-// -------------------------------------------------------------- struktura sessii
+// -------------------------------------------------------------- структура сессии
 function makeSess(key, kind, jobId, slot) {
   return {
     key, kind, jobId: jobId ?? null, slot, status: "allocating",
@@ -258,7 +258,7 @@ function launchSetupBrowser(sess) {
     "--autoplay-policy=no-user-gesture-required",
     ZOOM_HOME,
   ], { env: { ...process.env, DISPLAY: sess.display } });
-  if (!pid) throw new Error("ne udalos' zapustit' Chrome setup-sessii");
+  if (!pid) throw new Error("не удалось запустить Chrome setup-сессии");
   sess.browserPid = pid;
 }
 
@@ -268,7 +268,7 @@ async function ensureSetupInner() {
   if (cur && browserAlive(cur.profileDir)) return cur;
   await stopSessionInner(SETUP_KEY);
   const sess = makeSess(SETUP_KEY, SETUP_KEY, null, 0);
-  sessions.set(SETUP_KEY, sess); // rezerwaciya do pervogo Await
+  sessions.set(SETUP_KEY, sess); // резервация до первого Await
   try {
     await ensureDisplayStack(sess);
     await publish(sess, "starting");
@@ -287,8 +287,8 @@ async function ensureSetupInner() {
 
 export function ensureSetup() { return withLock(ensureSetupInner); }
 
-// Ulybaem tol'ko brauzer setup-ekrana (displey stoyt na meste), zatym
-// podnyimaem zhivoy vnov'. Smyachem "browser umer" so smennoy ssylki UI.
+// Убиваем только браузер setup-экрана (дисплей стоит на месте), затем
+// поднимаем живой вновь. Смахиваем "browser умер" со сменной ссылки UI.
 export async function restartSetup() {
   return withLock(async () => {
     const cur = sessions.get(SETUP_KEY);
@@ -297,7 +297,7 @@ export async function restartSetup() {
   });
 }
 
-// ---------------------------------------------------------------- job-sessii
+// ---------------------------------------------------------------- job-сессии
 async function pickFreeSlot() {
   const used = new Set();
   const hash = await readHash();
@@ -305,7 +305,7 @@ async function pickFreeSlot() {
     if (!k.startsWith("job-")) continue;
     const v = parseEntry(raw);
     if (v && Number.isInteger(v.slot)) {
-      // zhivy li profil' — esli net, sled staroy zhizni, slot svoboden
+      // жив ли профиль — если нет, след старой жизни, slot свободен
       if (v.profile && browserAlive(v.profile)) used.add(v.slot);
     }
   }
@@ -318,7 +318,7 @@ async function ensureJobVncInner(jobId) {
   const key = keyFor(jobId);
   const live = sessions.get(key);
   if (live && live.status !== "failed") return live;
-  if (live) { // perezapusk ne udavsheysya sessii: ulybaem sled i slot
+  if (live) { // перезапуск неудавшейся сессии: убиваем след и slot
     sessions.delete(key);
     await dropHashKey(key);
   }
@@ -328,7 +328,7 @@ async function ensureJobVncInner(jobId) {
     return null;
   }
   const sess = makeSess(key, "job", jobId, slot);
-  sessions.set(key, sess); // rezerwaciya synchronno pered long-Await
+  sessions.set(key, sess); // резервация синхронно перед long-Await
   try {
     await ensureDisplayStack(sess);
     fs.mkdirSync(profilesRoot(), { recursive: true });
@@ -346,12 +346,12 @@ async function ensureJobVncInner(jobId) {
   }
 }
 
-// Vozvrat: sess {display, profileDir, wsPort, slot} | null (net slotov /
-// otkaz steka). Browser NE zapuskaet — ego zapuskaet recorder.
+// Возврат: sess {display, profileDir, wsPort, slot} | null (нет слотов /
+// отказ стека). Browser НЕ запускает — его запускает recorder.
 export function ensureJobVnc(jobId) { return withLock(() => ensureJobVncInner(jobId)); }
 
-// Polnoye osvobozhdenie: strakhovoy pkill brauzera (yakoryannyy), stek displeya,
-// kopiya profilya.
+// Полное освобождение: страховой pkill браузера (якорный), стек дисплея,
+// копия профиля.
 async function releaseJobVncInner(jobId) {
   const key = keyFor(jobId);
   await stopSessionInner(key);
@@ -359,7 +359,7 @@ async function releaseJobVncInner(jobId) {
   try {
     fs.rmSync(path.join(profilesRoot(), `job-${jobId}`),
       { recursive: true, force: true });
-  } catch { /* net */ }
+  } catch { /* нет */ }
 }
 
 export function releaseJobVnc(jobId) {
@@ -375,7 +375,7 @@ async function stopSessionInner(key) {
   if (sess.kind === "job") teardownStack(sess);
 }
 
-// -------------------------------------------------------------- komandy ocheredi
+// -------------------------------------------------------------- команды очереди
 export async function handleVncCommand(msg) {
   const { action, job_id: jobId } = msg || {};
   if (action === "setup_open") { await ensureSetup(); return; }
@@ -386,7 +386,7 @@ export async function handleVncCommand(msg) {
   log.warn("unknown action:", action);
 }
 
-// --------------------------------------------------------------- zhivyost'
+// --------------------------------------------------------------- живость
 export function startHeartbeat() {
   if (heartbeatTimer) return;
   heartbeatTimer = setInterval(() => {
@@ -398,18 +398,18 @@ export function startHeartbeat() {
 }
 let heartbeatBusy = false;
 
-// Zhivyost' session + GC: slot osvobozaetsya, kogda browser vstrechi umer
-// (recorder zavershil / upal) prodlya minuty; ekrany, sozdannye cherez API, no
-// tak i ne ispol'zovannye (nikto ne zapuskal browser), zhivut 15 min; zhestkiy
-// cap — 6 chasov. Eshchyo — revizii re-publisha: esli zapisi v redis-hash
-// propali (sboy redis, FLUSHALL), no sessii zhivy — vnov' publikuem, inache
-// panel' vechno pokaazyvaet «nie sozdana».
+// Живость сессии + GC: slot освобождается, когда браузер встречи умер
+// (recorder завершил / упал) спустя минуты; экраны, созданные через API, но
+// так и не использованные (никто не запускал browser), живут 15 min; жёсткий
+// cap — 6 часов. Ещё — ревизии re-publish: если записи в redis-hash
+// пропали (сбой redis, FLUSHALL), но сессии живы — вновь публикуем, иначе
+// панель вечно показывает «не создана».
 const JOB_DEAD_GRACE_MS = 60000;
 const JOB_READY_TTL_MS = 15 * 60000;
 const JOB_MAX_LIFE_MS = 6 * 3600000;
 
-// Esli zapisi v redis propali (sboy/FLUSHALL), no sessii zhivy — publikuem
-// zanovo, inache panel' vechno pokaazyvaet «nie sozdana».
+// Если записи в redis пропали (сбой/FLUSHALL), но сессии живы — публикуем
+// заново, иначе панель вечно показывает «не создана».
 async function republishMissing() {
   if (!_redis || !_redis.isReady) return;
   const hash = await readHash();
@@ -423,8 +423,8 @@ async function heartbeatTickInner() {
   await republishMissing();
   const setup = sessions.get(SETUP_KEY);
   if (!setup) {
-    // esli pri starte setup sie ne podyalsya (net redis / Xvfb) — probуyet' snova
-    try { await ensureSetupInner(); } catch { /* perezaprobuem v sleduyushchem take */ }
+    // если при старте setup не поднялся (нет redis / Xvfb) — пробуем снова
+    try { await ensureSetupInner(); } catch { /* перезапросим в следующем тике */ }
   } else if (!browserAlive(setup.profileDir)) {
     if (Date.now() - setup.lastRestartTs > 3600000) setup.restarts = 0;
     if (setup.restarts < 5) {
@@ -438,7 +438,7 @@ async function heartbeatTickInner() {
         await publish(setup, "failed", e.message);
       }
     } else {
-      await publish(setup, "failed", "setup-brauzer umiraet povtorno >5 raz v chas");
+      await publish(setup, "failed", "setup-браузер умирает повторно >5 раз в час");
     }
   }
   for (const [key, sess] of [...sessions]) {
@@ -464,9 +464,9 @@ async function heartbeatTickInner() {
 
 export function heartbeatTick() { return withLock(heartbeatTickInner); }
 
-// Start konteynera: sledy ot predidushchogo zhiznennogo cikla ne znachimy —
-// job-streki ulybayemsya. Eshchyo — preduprezhdenie o ne sovmestimoj
-// publikatsiey portov (compose publishit 8080-8100:6080-6100 po umolchaniyu).
+// Старт контейнера: следы от предыдущего жизненного цикла не значимы —
+// job-записи убиваем. Ещё — предупреждение о несовместимой
+// публикации портов (compose публикует 8080-8100:6080-6100 по умолчанию).
 export async function startupCleanup() {
   if (_cfg.vncPublicPortBase !== 8080 || _cfg.vncMaxSlots > 20) {
     log.warn("VNC_PUBLIC_PORT_BASE/VNC_MAX_SLOTS differ from default — " +
@@ -475,7 +475,7 @@ export async function startupCleanup() {
       "unpublished ports");
   }
   if (_cfg.vncPassword) {
-    // x11vnc proshit parol' v shifrovannom vide iz faila; ne pishem v ps/cmdline
+    // x11vnc прошивает пароль в шифрованном виде из файла; не пишем в ps/cmdline
     try {
       vncPasswordFile = "/tmp/mnema-vnc.passwd";
       execFileSync("x11vnc", ["-storepasswd", _cfg.vncPassword, vncPasswordFile],

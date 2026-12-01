@@ -17,8 +17,8 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # Starye stroki (esli byli) poluchayut tekushchee vremya: model' objavlyaet
-    # created_ts/updated_ts non-null, a migraciya sozdavala ih nullable.
+    # Старые строки (если были) получают текущее время: модель объявляет
+    # created_ts/updated_ts non-null, а миграция создавала их nullable.
     op.execute("UPDATE uploads SET created_ts = CURRENT_TIMESTAMP "
                "WHERE created_ts IS NULL")
     op.execute("UPDATE uploads SET updated_ts = CURRENT_TIMESTAMP "

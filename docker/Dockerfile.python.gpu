@@ -1,7 +1,7 @@
-# Vtoraya (GPU) versiya python-obrazа: worker s CUDA-uskoreniem.
-# Baza — nvidia/cuda runtime: torch 2.4.1+cu124 beretsya iz index-cu124 (neset
-# tol'ko runtime-biblioteki, ne kompiler). api-mozhet rabotat' i na etom obraze,
-# no lyogchiy Dockerfile.python dlya nego ostayotsya.
+# Вторая (GPU) версия python-образа: worker с CUDA-ускорением.
+# База — nvidia/cuda runtime: torch 2.4.1+cu124 берётся из index-cu124 (несёт
+# только runtime-библиотеки, не компилятор). api может работать и на этом образе,
+# но лёгкий Dockerfile.python для него остаётся.
 FROM nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -21,11 +21,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY requirements.txt requirements-asr.txt ./
 
-# Snaсala baza+asr (podtyagivayutsya zavisimosti), zatem poverh — CUDA-sborki
-# torch/torchaudio: pip schitaet 2.4.1+cu124 ne udovletvoryayushchim ==2.4.1,
-# poetomu perestanavlivaem imenno ikh, a ne CPU-varianty, --no-deps.
-# Iskluchayem CPU-piniki torch/torchaudio iz requirements-asr (inache pull
-# ~2 GB CPU-wheels): snachala zavisimosti, zatem CUDA-sborki torch iz cu124.
+# Сначала база+asr (подтягиваются зависимости), затем поверх — CUDA-сборки
+# torch/torchaudio: pip считает 2.4.1+cu124 не удовлетворяющим ==2.4.1,
+# поэтому переустанавливаем именно их, а не CPU-варианты, --no-deps.
+# Исключаем CPU-пины torch/torchaudio из requirements-asr (иначе pull
+# ~2 GB CPU-wheels): сначала зависимости, затем CUDA-сборки torch из cu124.
 RUN grep -vE '^torch(audio)?==' requirements-asr.txt > /tmp/asr-notorch.txt \
     && pip install --no-cache-dir -r requirements.txt -r /tmp/asr-notorch.txt \
     && pip install --no-cache-dir torch==2.4.1+cu124 torchaudio==2.4.1+cu124 \
@@ -36,7 +36,7 @@ COPY alembic.ini ./alembic.ini
 COPY alembic/ ./alembic/
 COPY config/ ./config/
 
-# Dostupnost' CUDA proveryaetsya v runtime (worker log: torch.cuda.is_available()).
+# Доступность CUDA проверяется в runtime (worker log: torch.cuda.is_available()).
 
 EXPOSE 8000
 CMD ["python", "-m", "mnema.api.main"]

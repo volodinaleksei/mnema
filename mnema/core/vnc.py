@@ -1,16 +1,16 @@
-"""VNC-sessii (kontsept "ekran nastroyki + ekrany vstrech").
+"""VNC-сессии (концепт "экран настройки + экраны встреч").
 
-Menedzher sessiy zhivet v web-bot (web-bot/src/vnc_manager.js): on podnimayet
-Xvfb/x11vnc/websockify i publikuet sostoyanie v redis-hash `mnema:vnc_sessions`
-(polya "setup" | "job-<id>"). Eta modul — tonnkiy client api:
+Менеджер сессий живёт в web-bot (web-bot/src/vnc_manager.js): он поднимает
+Xvfb/x11vnc/websockify и публикует состояние в redis-hash `mnema:vnc_sessions`
+(поля "setup" | "job-<id>"). Этот модуль — тонкий client api:
 
-  * chitaet sostoyanie dlya UI (panel': setup-ekran; stranica vstrechi:
-    individual'nyy ekran s ssylkoy na noVNC dlya prolivaniya capchi §12);
-  * otpraulyaet komandy v redis-list `mnema:vnc`
+  * читает состояние для UI (панель: setup-экран; страница встречи:
+    индивидуальный экран со ссылкой на noVNC для проливания капчи §12);
+  * отправляет команды в redis-list `mnema:vnc`
     ({action: setup_open|setup_restart|open|close, job_id?}).
 
-Bez redis vse operacii — no-op (kak v ostal'nyh ocheredyah): chtenie {},
-otpravka False.
+Без redis все операции — no-op (как в остальных очередях): чтение {},
+отправка False.
 """
 from __future__ import annotations
 
@@ -21,8 +21,8 @@ VNC_HASH = "mnema:vnc_sessions"
 VNC_QUEUE = "mnema:vnc"
 
 
-# Vneshniy (proskol'zennyj docker-compose) port noVNC = base + slot,
-# vnutrenniy = 6080+slot (8080<->6080).
+# Внешний (проскользнутый docker-compose) port noVNC = base + slot,
+# внутренний = 6080+slot (8080<->6080).
 def public_port_base() -> int:
     try:
         return int(os.environ.get("VNC_PUBLIC_PORT_BASE", "8080").strip() or 8080)
@@ -37,7 +37,7 @@ def _client(timeout: float = 1.0):
 
 
 def read_sessions() -> dict[str, dict]:
-    """Vse sostoaniya VNC-sessiy: key -> descriptor (+public_port). Pusto/esli net — {}."""
+    """Все состояния VNC-сессий: key -> descriptor (+public_port). Пусто/если нет — {}."""
     try:
         raw = _client().hgetall(VNC_HASH)
     except Exception:
@@ -50,9 +50,9 @@ def read_sessions() -> dict[str, dict]:
             d = json.loads(val)
         except (ValueError, TypeError):
             continue
-        # istochnik istiny public_port — js (menedzher): ne perezapisyvaem ego
-        # molcha svoim base (raz"ezd env mezhdu konteynerami otherwise silenten).
-        # Fallback tol'ko esli polya sovssem net (staroje sodержimoe heisha).
+        # источник истины public_port — js (менеджер): не перезаписываем его
+        # молча своим base (разъезд env между контейнерами otherwise silenten).
+        # Fallback только если поля совсем нет (старое содержимое хеша).
         if "public_port" not in d or d.get("public_port") is None:
             d["public_port"] = public_port_base() + int(d.get("slot") or 0)
         out[key] = d
@@ -102,7 +102,7 @@ def setup_email_link(base_url: str | None = None) -> str | None:
 
 
 def send_command(action: str, job_id: int | None = None) -> bool:
-    """Postavit' komandu menedzheru VNC v redis-list. False esli redis niedostupen."""
+    """Поставить команду менеджеру VNC в redis-list. False если redis недоступен."""
     try:
         payload: dict = {"action": action}
         if job_id is not None:

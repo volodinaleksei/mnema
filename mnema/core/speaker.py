@@ -1,8 +1,8 @@
-"""Golosovaya identifikatsiya (4.6): emgeddingi, matsching s porogami, otvety operatora.
+"""Голосовая идентификация (4.6): эмбеддинги, матчинг с порогами, ответы оператора.
 
-Tyazhelaya chast' (pyannote embedding) — lazy import: esli model' nie
-ustanovlena/ispol'zuyetsya CPU-only stub, sistema ne upadaet (kholodnyj start,
-FT-29). Embedding — vektor; sravnenie — kosinusnoe shodstvo (FT-27).
+Тяжёлая часть (pyannote embedding) — lazy import: если модель не
+установлена/используется CPU-only stub, система не упадает (холодный старт,
+FT-29). Embedding — вектор; сравнение — косинусное сходство (FT-27).
 """
 from __future__ import annotations
 
@@ -18,12 +18,12 @@ from .models import ReviewRequest, Segment, VoiceProfile
 
 log = logging.getLogger("mnema.speaker")
 
-# ---- emgeddingi --------------------------------------------------------------
+# ---- эмбеддинги --------------------------------------------------------------
 _backend_cache: dict = {}
 
 
 def _embedding_backend():
-    """pyannote-embedding / SpeechBrain; None esli niedostupen (CPU stub)."""
+    """pyannote-embedding / SpeechBrain; None если недоступен (CPU stub)."""
     if "backend" in _backend_cache:
         return _backend_cache["backend"]
     backend = None
@@ -42,11 +42,11 @@ def _embedding_backend():
 
 
 def compute_embedding_for_file(path: Path) -> list[float] | None:
-    """Zhivoy embedding (pyannote); None pri otkazhanii model'i.
+    """Живой embedding (pyannote); None при отказе модели.
 
-    Hash-stub iz zhivykh putey ubran: 32-D vektor-surtseg, zapisiannyi v
-     profil' pri saze pyannote, vechno daoitsya s 512-D etalonami (cosine ~0
-    i profil' ne uzaetsya). None chesno otpravlyaet klaster v unresolved."""
+    Hash-stub из живых путей убран: 32-D вектор-суррогат, записанный в
+     профиль при pyannote, вечно сравнивается с 512-D эталонами (cosine ~0
+    и профиль не узнаётся). None честно отправляет кластер в unresolved."""
     if _embedding_backend() != "pyannote":
         return None
     try:
@@ -60,8 +60,8 @@ _inference_cache: dict = {}
 
 
 def _get_inference(device_str: str):
-    """Kesh Inference po ustroystvu: zagruzka modeli ~20 s, povtornaya na kazhdy
-    srez klastera — glavnyy proigrysh po skornosti speaker-shaga."""
+    """Кеш Inference по устройству: загрузка модели ~20 s, повторная на каждый
+    срез кластера — главный проигрыш по скорости speaker-шага."""
     key = device_str
     if key in _inference_cache:
         return _inference_cache[key]
@@ -74,9 +74,9 @@ def _get_inference(device_str: str):
     return inference
 
 
-# Fil'tr podgotovki dlya embeddingov: highpass sbrasyvaet guditel' seti/konditsionera,
-# loudnorm privodit raznyy trakt (browser-mik/zal/Zoom) k odnomu urovnyu — bez nego
-# cosine sistematicheski zanimaetsya mezhdu 'studioynym' etalonom i zapisyu vstrechi.
+# Фильтр подготовки для эмбеддингов: highpass сбрасывает гудитель сети/кондиционера,
+# loudnorm приводит разный тракт (browser-мик/зал/Zoom) к одному уровню — без него
+# cosine систематически занижается между 'студийным' эталоном и записью встречи.
 EMBED_AFILTER = "highpass=f=70,loudnorm=I=-16:TP=-1.5:LRA=11"
 
 
@@ -98,17 +98,17 @@ def _pyannote_embedding(path: Path) -> list[float]:
 
 
 def quality_gate(path: Path) -> tuple[bool, str]:
-    """FT-29a: dlitel'nost' + SNR/uroven' — inache periezapis'.
+    """FT-29a: длительность + SNR/уровень — иначе перезапись.
 
-    'Mertvy' mikrofon (RMS ~0) i noy s SNR < ~3 dB otbrasyvayutsya:
-    embedding s takogo zapisa zagryazhaet profil'. Пороги env-тюнингуемые."""
+    'Мёртвый' микрофон (RMS ~0) и шум с SNR < ~3 dB отбрасываются:
+    embedding с такой записи загрязняет профиль. Пороги env-тюнингуемые."""
     from .audio import ffprobe_duration, snr_db, speech_level, wav_duration_s
     p = Path(path)
     dur = wav_duration_s(p) if p.suffix == ".wav" else ffprobe_duration(p)
     if dur < 1.5:
-        return False, f"slisikom korotko ({dur:.1f} s < 1.5 s)"
+        return False, f"слишком коротко ({dur:.1f} с < 1.5 с)"
     if dur > 120:
-        return False, "slishkom dlino (> 120 s)"
+        return False, "слишком длинно (> 120 с)"
     try:
         min_snr = float(os.environ.get("ENROLL_MIN_SNR_DB", "3") or 3)
         min_level = float(os.environ.get("ENROLL_MIN_RMS", "50") or 50)
@@ -116,14 +116,14 @@ def quality_gate(path: Path) -> tuple[bool, str]:
         min_snr, min_level = 3.0, 50.0
     level = speech_level(p)
     if level < min_level:
-        return False, f"zvuk slishkom tih (RMS {level:.0f} < {min_level:.0f})"
+        return False, f"звук слишком тихий (RMS {level:.0f} < {min_level:.0f})"
     snr = snr_db(p)
     if snr < min_snr:
-        return False, f"shumnyy zapis' (SNR ~{snr:.0f} dB < {min_snr:.0f} dB)"
+        return False, f"шумная запись (SNR ~{snr:.0f} дБ < {min_snr:.0f} дБ)"
     return True, "ok"
 
 
-# ---- kosinusnoe shodstvo i matsching (FT-27) --------------------------------
+# ---- косинусное сходство и матчинг (FT-27) --------------------------------
 def cosine(a: list[float], b: list[float]) -> float:
     if not a or not b or len(a) != len(b):
         return 0.0
@@ -141,14 +141,14 @@ def thresholds() -> tuple[float, float]:
 
 
 def profile_similarity(embedding: list[float], v: VoiceProfile) -> float:
-    """Max cosine po vsem etalonom profilya (srednee + ref_embeddings).
+    """Max cosine по всем эталонам профиля (среднее + ref_embeddings).
 
-    Otnositel'no usrednennogo vektora max-po-setu sohanyaet razlichimost'
-    pohozhih golosov (usrednenie razmyvaet varyacii) i toleriruet 'rezhim'
-    zapisi (doklad/razgovor) mezhdu etalonom i vstrechey.
-    Razmernosti nesovpadayushchie s zaprosom otbrosyvaetsya: cosine s zip
-    daet 'uosechkoy' sluchaynoe znachenie, a legacie 32-D hash-stuby iz BDB
-    (staroy api) s 512-D etalonami sravnivat'sya vovse ne dolzhny."""
+    Относительно усреднённого вектора max-по-сету сохраняет различимость
+    похожих голосов (усреднение размывает вариации) и терпирует 'режим'
+    записи (доклад/разговор) между эталоном и встречей.
+    Размерности несовпадающие с запросом отбрасываются: cosine с zip
+    даёт 'наугад' случайное значение, а легаси 32-D hash-stub'ы из БД
+    (старого api) с 512-D эталонами сравниваться вовсе не должны."""
     dim = len(embedding)
     best = 0.0
     if v.embedding and len(v.embedding) == dim:
@@ -163,7 +163,7 @@ def profile_similarity(embedding: list[float], v: VoiceProfile) -> float:
 
 
 def match_cluster(embedding: list[float]) -> tuple[str, VoiceProfile | None, float]:
-    """Vozvr. ('auto'|'hint'|'unresolved', profil'|None, similarity)."""
+    """Возвр. ('auto'|'hint'|'unresolved', профиль|None, similarity)."""
     t_conf, t_hint = thresholds()
     best_profile = None
     best_sim = 0.0
@@ -182,11 +182,11 @@ def match_cluster(embedding: list[float]) -> tuple[str, VoiceProfile | None, flo
 
 
 def _cluster_embedding_for(s, job_id: int, cluster_label: str) -> list[float] | None:
-    """Embedding klastera iz zapisi vstrechi, chtoby novyy profil' matsilsya.
+    """Embedding кластера из записи встречи, чтобы новый профиль матчился.
 
-    Tol'ko zhivoy backend: hash-stub 32-D, poluchennyy v api-konteynere bez
-    pyannote, zagryazit profil' mushorom nesovmestimoy dimensii (kosinus vsegda
-    ~0 vs 512-D etalonov) — lu4he ostavit' profil' bez embedding.
+    Только живой backend: hash-stub 32-D, полученный в api-контейнере без
+    pyannote, загрязнит профиль мусором несовместимой размерности (косинус всегда
+    ~0 vs 512-D эталонов) — лучше оставить профиль без embedding.
     """
     if _embedding_backend() != "pyannote":
         return None
@@ -208,7 +208,7 @@ def _cluster_embedding_for(s, job_id: int, cluster_label: str) -> list[float] | 
 
 def apply_review_answer(rid: int, employee_id: int | None, employee_name: str | None,
                         create_new: bool, answered_by: str) -> str | None:
-    """FT-28/FT-32: otvet primenyaetsya ko vsemu klasteryu + dokuchaet profil'."""
+    """FT-28/FT-32: ответ применяется ко всему кластеру + доклеивает профиль."""
     with get_session() as s:
         r = s.get(ReviewRequest, rid)
         if r is None:
@@ -229,8 +229,8 @@ def apply_review_answer(rid: int, employee_id: int | None, employee_name: str | 
                 emb = _cluster_embedding_for(s, job_id, cluster)
                 if emb:
                     v.embedding = emb
-                    # embedding etalona iz utocnennogo klastera — srazu v set'
-                    # refov, chtoby max-cosine matsching uchityval ego s razu
+                    # embedding эталона из уточнённого кластера — сразу в сеть
+                    # ref'ов, чтобы max-cosine матчинг учитывал его сразу
                     v.ref_embeddings = [emb]
                     stats = dict(v.match_stats or {})
                     stats["ref_sources"] = [f"job:{job_id}:{cluster}"]
@@ -244,15 +244,15 @@ def apply_review_answer(rid: int, employee_id: int | None, employee_name: str | 
         r.status = "confirmed"
         r.answered_by = answered_by
         r.answered_ts = dt.datetime.now(dt.timezone.utc)
-        # peremenuyat' segmenty klasterya; multi_voice (dva golosa v fragmente)
-        # imeni ne prisvaivaetsya — v fragmente vtoroy chelovek, ego frazy ne
-        # dolzhny pisatsya pod podtverzhdennym imenom (kak i v _run_speaker);
-        # voice_mix (operator podtverdil mikss) — to zhe, no snyato s review
+        # перемечать сегменты кластера; multi_voice (два голоса в фрагменте)
+        # имени не присваивается — в фрагменте второй человек, его фразы не
+        # должны писаться под подтверждённым именем (как и в _run_speaker);
+        # voice_mix (оператор подтвердил микс) — то же, но снято с review
         for seg in s.scalars(select(Segment).where(
                 Segment.job_id == job_id, Segment.speaker_id == cluster)).all():
             if seg.speaker_source == "voice_mix":
                 seg.needs_review = False
-                seg.speaker_name = None  # pod miksom dva cheloveka — imya ne derzhim
+                seg.speaker_name = None  # под миксом два человека — имя не держим
                 continue
             if seg.speaker_source == "multi_voice":
                 seg.needs_review = True
@@ -277,6 +277,6 @@ def apply_review_answer(rid: int, employee_id: int | None, employee_name: str | 
             pid = proto.id if proto else None
         if pid:
             refresh_protocol(pid)
-    except Exception:  # noqa: BLE001 — vygruzki nie kritichny dlya otveta review
+    except Exception:  # noqa: BLE001 — выгрузки не критичны для ответа review
         pass
     return name

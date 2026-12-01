@@ -1,10 +1,10 @@
-// Debug2: payti put' vhoda i vyvesti sostoyanie posle kazhdogo shaga.
+// Debug2: пройти путь входа и вывести состояние после каждого шага.
 //
-// VIMAHNIE: eto odnorazovyy otладochnik NE iz khodovogo koda (nikto ego ne
-// importiruet). Zapusk protiw zhivogo /data/zoom-profile, kotoryy derzhit
-// setup-brauzer, sdul SingletonLock i mozhet izportit' profil' (poterya
-// Zoom-logina). Pered zapuskom ostanovite setup-brauzer/web-bot, ukazhite
-// ZOOM_PROFILE_DIR v otdel'nuyu kopiyu, i NE dayte emu boevoy profil'.
+// ВНИМАНИЕ: это одноразовый отладчик НЕ из ходового кода (никто его не
+// импортирует). Запуск против живого /data/zoom-profile, который держит
+// setup-браузер, сдул SingletonLock и может испортить профиль (потеря
+// Zoom-логина). Перед запуском остановите setup-браузер/web-bot, укажите
+// ZOOM_PROFILE_DIR в отдельную копию, и НЕ дайте ему боевой профиль.
 import { chromium } from "playwright";
 
 const url = process.argv[2];
@@ -34,7 +34,7 @@ const dump = async (label) => {
   }
 };
 
-// Knopki/polya vo vseh freymah
+// Кнопки/поля во всех фреймах
 const clickFr = async (re, waitMs = 5000) => {
   const until = Date.now() + waitMs;
   while (Date.now() < until) {
@@ -42,7 +42,7 @@ const clickFr = async (re, waitMs = 5000) => {
       const b = fr.getByRole("button", { name: re }).first();
       if (await b.isVisible({ timeout: 400 }).catch(() => false)) {
         await b.click({ timeout: 4000 }).catch(() => {});
-        console.log("CLICK [" + re + "] v", fr.url().slice(0, 60));
+        console.log("CLICK [" + re + "] в", fr.url().slice(0, 60));
         return true;
       }
     }
@@ -51,23 +51,23 @@ const clickFr = async (re, waitMs = 5000) => {
   return false;
 };
 
-await dump("posle goto");
+await dump("после goto");
 await clickFr(/accept cookies/i, 3000);
-await dump("posle cookie");
-if (await clickFr(/join from browser/i)) await page.waitForTimeout(7000) , await dump("posle join-from-browser");
+await dump("после cookie");
+if (await clickFr(/join from browser/i)) await page.waitForTimeout(7000) , await dump("после join-from-browser");
 for (const fr of page.frames()) {
   const ni = fr.locator("input[type='text']").first();
   if (await ni.isVisible({ timeout: 600 }).catch(() => false)) {
     await ni.fill("Mnema").catch(() => {});
-    console.log("FILL imya v", fr.url().slice(0, 60)); break;
+    console.log("FILL имя в", fr.url().slice(0, 60)); break;
   }
 }
 await clickFr(/^join$/i, 6000);
 for (let i = 1; i <= 8; i++) {
   await page.waitForTimeout(5000);
-  await dump("posle Join +" + i * 5 + "s");
+  await dump("после Join +" + i * 5 + "s");
   const leave = await page.evaluate(() =>
     [...document.querySelectorAll("button")].some(b => /leave|выйти/i.test(b.innerText || "")));
-  if (leave) { console.log("*** LEAVE NAIDEN ***"); break; }
+  if (leave) { console.log("*** LEAVE НАЙДЕН ***"); break; }
 }
 await ctx.close();

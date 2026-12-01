@@ -1,4 +1,4 @@
-"""jobs.end_at: predpolagaemoe okonchanie vstrechi (aktivaciya proverki tishiny)
+"""jobs.end_at: предполагаемое окончание встречи (активация проверки тишины)
 
 Revision ID: c9d4e2a71b58
 Revises: b3e51f0a77c2

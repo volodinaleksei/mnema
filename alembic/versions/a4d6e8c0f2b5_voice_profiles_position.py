@@ -1,4 +1,4 @@
-"""voice_profiles: position (dolzhnost' dlya LLM-konteksta)
+"""voice_profiles: position (должность для LLM-контекста)
 
 Revision ID: a4d6e8c0f2b5
 Revises: f3a9c1b84d07

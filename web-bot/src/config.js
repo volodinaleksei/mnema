@@ -1,4 +1,4 @@
-// Konfiguratsiya web-bot iz env (FT-37/38).
+// Конфигурация web-bot из env (FT-37/38).
 export function loadConfig() {
   return {
     redisUrl: process.env.REDIS_URL || "redis://redis:6379/0",
@@ -10,16 +10,16 @@ export function loadConfig() {
     prejoinSeconds: int(process.env.BOT_PREJOIN_SECONDS, 300),
     joinDeadlineMin: int(process.env.JOIN_DEADLINE_MIN, 10),
     silenceEndTimeoutMin: int(process.env.SILENCE_END_TIMEOUT_MIN, 5),
-    // ranniy alert operatoru: izmeryonnaya tishina >= eto vremya posle vhoda
-    // (ili poslednego zvuka) -> pismo, chtoby uspet' vmeshat'sya; 0 — vyklyucheno
+    // ранний alert оператору: измеренная тишина >= это время после входа
+    // (или последнего звука) -> письмо, чтобы успеть вмешаться; 0 — выключено
     silenceAlertMin: int(process.env.SILENCE_ALERT_MIN, 10),
-    // avoviyod: posle vklyucheniya zapisi zhdyom greyys-min, daleyshiy
-    // uroven' zvuka nizhe poroga (dBFS) >= silenceEndTimeoutMin podryad -> Leave
+    // автовыход: после включения записи ждём грейс-мин, дальнейший
+    // уровень звука ниже порога (dBFS) >= silenceEndTimeoutMin подряд -> Leave
     silenceGraceMin: int(process.env.SILENCE_GRACE_MIN, 30),
-    // porog v dBFS (vsegda otritsatel'nyy). Ranshe `<= 0` propuskalo 0,
-    // a `> 0` v izmeryaemom diapazone byvaet redko (0 dBFS = clip),
-    // SILENCE_LEVEL_DB=0 delayu kazhdiy tik "tishinoy" -> avovyhod v lyuboy
-    // vstreche posle greyysa.
+    // порог в dBFS (всегда отрицательный). Раньше `<= 0` пропускало 0,
+    // а `> 0` в измеряемом диапазоне бывает редко (0 dBFS = clip),
+    // SILENCE_LEVEL_DB=0 делает каждый тик "тишиной" -> автовыход в любой
+    // встрече после грейса.
     silenceLevelDb: silenceDb(process.env.SILENCE_LEVEL_DB, -50),
     maxDurationMin: posInt(process.env.BOT_MAX_DURATION_MIN, 360, 1),
     pageReloadRetries: int(process.env.PAGE_RELOAD_RETRIES, 2),
@@ -28,28 +28,28 @@ export function loadConfig() {
     headful: process.env.HEADFUL === "1",
     captchaWaitMin: int(process.env.CAPTCHA_WAIT_MIN, 15),
     chunkFlushMs: posInt(process.env.CHUNK_FLUSH_MS, 5000, 500),
-    // molotok zhivost'i web-bot na obshchem /data dla watchdog-a v api
+    // молоток живости web-bot на общем /data для watchdog-а в api
     heartbeatFile: process.env.WEBBOT_HEARTBEAT_FILE
       || `${process.env.DATA_DIR || "/data"}/web-bot.heartbeat`,
     vncMaxSlots: int(process.env.VNC_MAX_SLOTS, 20),
     vncPublicPortBase: int(process.env.VNC_PUBLIC_PORT_BASE, 8080),
     vncScreen: process.env.VNC_SCREEN || "1440x900x24",
-    // neprezyvyymo: esli zadano — noVNC zaishet cherez VNC-parol' (rfbauth);
-    // rfb vsegda tol'ko na loopback (-localhost), vneshniy put' — websockify
+    // необязательно: если задано — noVNC зайдёт через VNC-пароль (rfbauth);
+    // rfb всегда только на loopback (-localhost), внешний путь — websockify
     vncPassword: process.env.VNC_PASSWORD || "",
-    // neprezyvyymo: ogranichenie publikatsii websockify (napr. 0.0.0.0);
-    // pustoy — bind na vse interfeysy (tekushcheedovanie docker port-mapping)
+    // необязательно: ограничение публикации websockify (напр. 0.0.0.0);
+    // пустой — bind на все интерфейсы (текущее поведение docker port-mapping)
     vncBindAddr: process.env.VNC_BIND_ADDR || "",
-    // disk-gard: menshe etogo svobodnogo meste na tome /data -> alert, zapis'
-    // prodolzhaetsya poka mozhet (dannye vazhne; chanki kopitsya v pamyati)
+    // disk-guard: меньше этого свободного места на томе /data -> alert, запись
+    // продолжается пока может (данные важнее; чанки копятся в памяти)
     minFreeDiskBytes: int(process.env.MIN_FREE_DISK_MB, 100) * 1_000_000,
-    // P1-4: X-API-Key v vseh HTTP-zaprosah k api — v apiHeaders(), tam zhe
-    // i chtenie API_TOKEN (pole cfg.apiKey nikto ne chital — udaleno)
+    // P1-4: X-API-Key во всех HTTP-запросах к api — в apiHeaders(), там же
+    // и чтение API_TOKEN (поле cfg.apiKey никто не читал — удалено)
   };
 }
 
-// Zagolovki vseh HTTP-zaprosov k api (content-type + optional'nyy X-API-Key).
-// pustoy contentType (GET) — content-type ne stavimsya.
+// Заголовки всех HTTP-запросов к api (content-type + опциональный X-API-Key).
+// пустой contentType (GET) — content-type не ставим.
 export function apiHeaders(contentType = "application/json") {
   const h = {};
   if (contentType) h["content-type"] = contentType;
@@ -63,24 +63,24 @@ function int(v, d) {
   return Number.isFinite(n) ? n : d;
 }
 
-// Celyy s nizhney granicey dlya klyuchey, gde 0/minus opasny kak znachenie,
-// a ne kak 'vyklyucheno': CHUNK_FLUSH_MS=0 davat setInterval(0) (molotka po
-// disku i CDP), BOT_MAX_DURATION_MIN=0 uryval zapis' v pervuyu sekundu.
-// Validnoe chisko — clampim k granice; NaN — default.
+// Целое с нижней границей для ключей, где 0/минус опасны как значение,
+// а не как 'выключено': CHUNK_FLUSH_MS=0 даёт setInterval(0) (молоток по
+// диску и CDP), BOT_MAX_DURATION_MIN=0 обрывал запись в первую секунду.
+// Валидное число — clamp к границе; NaN — default.
 function posInt(v, d, min) {
   const n = parseInt(v, 10);
   if (!Number.isFinite(n)) return d;
   return Math.max(min, n);
 }
 
-// dBFS porog: tol'ko otritsatel'nyy v razumnom diapazone; 0/+/NaN -> default.
+// dBFS порог: только отрицательный в разумном диапазоне; 0/+/NaN -> default.
 function silenceDb(v, d) {
   const n = parseFloat(v);
   if (!Number.isFinite(n) || n >= 0 || n < -120) return d;
   return n;
 }
 
-// Vkl/vykl flag: pustoy/neraspoznnannoe -> default; 0/false/off/no -> vykl.
+// Вкл/выкл флаг: пустой/нераспознанное -> default; 0/false/off/no -> выкл.
 export function boolFlag(v, d = true) {
   const s = String(v ?? "").trim().toLowerCase();
   if (!s) return d;
@@ -93,21 +93,21 @@ export function isAnnounceEnabled(env = process.env) {
   return boolFlag(env.ANNOUNCE_ENABLED, true);
 }
 
-// Normalizatsiya ssylki-priglasheniya (FT-1).
+// Нормализация ссылки-приглашения (FT-1).
 export function buildJoinUrl(cfg, meetingId, pwd) {
   let url = cfg.urlTemplate.replace("{meeting_id}", meetingId);
   if (pwd) return url.replace("{pwd}", pwd);
-  // bez parolya: snyat' VSU parametr, a ne znachenie — inache
-  // ".../join?pwd={pwd}" prevrashchaetsya v ".../join{pwd}" (not_started)
+  // без пароля: снять ВСЮ пару параметр=значение, а не только значение — иначе
+  // ".../join?pwd={pwd}" превращается в ".../join{pwd}" (not_started)
   url = url.replace("{pwd}", "");
   url = url.replace(/[?&]pwd=(?=&|$)/, "");
   url = url.replace(/[?&]$/, "");
   return url;
 }
 
-// §HT: noVNC bez parolya i bez bind-ogranicheniya — polnyy dostup k brauzeru
-// s zalognennoy Zoom-sessiey dlya lyubogo, kto dotyanetsya do publikuennogo
-// porta. Vozvrashchayet tekst warninga dlya starta (setVncDeps) ili null.
+// §HT: noVNC без пароля и без bind-ограничения — полный доступ к браузеру
+// с залогиненной Zoom-сессией для любого, кто дотянется до опубликованного
+// порта. Возвращает текст warning-а для старта (setVncDeps) или null.
 export function vncExposureWarning(cfg) {
   if (!cfg || cfg.vncPassword || cfg.vncBindAddr) return null;
   return "noVNC is published without a password and without bind restriction " +
@@ -117,15 +117,15 @@ export function vncExposureWarning(cfg) {
     "VNC_PUBLISH_BIND=127.0.0.1: with an SSH tunnel.";
 }
 
-// Taymaut HTTP zaprosa k api: u undici bez nega default ~300 s, i zavishiy
-// API tormozit konretnuyu zadachu na minuty. Nilhniy porg — 5 s.
+// Таймаут HTTP-запроса к api: у undici без него default ~300 с, и зависший
+// API тормозит конкретную задачу на минуты. Нижний порог — 5 с.
 export function apiTimeoutMs(env = process.env) {
   const n = parseInt(env.API_TIMEOUT_MS, 10);
   return Number.isFinite(n) && n >= 5000 ? n : 15000;
 }
 
-// Zaderzhka pered popytkoy nomer attempt (ot schetcha 0) pri retrah
-// korotkikh API-zaprosov; null — popytok bolshe net.
+// Задержка перед попыткой номер attempt (от счётчика 0) при ретраях
+// коротких API-запросов; null — попыток больше нет.
 export function metaRetryDelayMs(attempt, total = 3) {
   return attempt + 1 >= total ? null : 1000 * (attempt + 1);
 }

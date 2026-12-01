@@ -1,6 +1,6 @@
-// Mnema web-bot: zapuskaet Zapisi vstrech Zoom cherez vebl-klient (FT-1..10, 41).
-// Chitaet zadachi iz redis (mnema:launch), piyet statusy/sobytiya obratno v API.
-// VNC-sessiya (kontsept "nastroyka + ekrany vstrech") — v vnc_manager.js.
+// Mnema web-bot: запускает записи встреч Zoom через веб-клиент (FT-1..10, 41).
+// Читает задачи из redis (mnema:launch), шлёт статусы/события обратно в API.
+// VNC-сессия (концепт "настройка + экраны встреч") — в vnc_manager.js.
 import { createClient } from "redis";
 import fs from "node:fs";
 import path from "node:path";
@@ -20,10 +20,10 @@ const cfg = loadConfig();
 const recorders = new Map();
 const salvaging = new Set();
 
-// Odin neobrabotanny rejection ubival protsess i vse zhivye zapisi srazu
-// (v sovremennom Node eta fatal'no). Lisheniyu: rech' v zapisi prodolzhaetsya,
-// signaliruem v tsent. uncaughtException — to zhe, no s razresheniem vyjti,
-// esli ih mnogo (sostoyaniye protsessa nepredskazuemo).
+// Один необработанный rejection убивал процесс и все живые записи сразу
+// (в современном Node это фатально). Решение: речь в записи продолжается,
+// сигнализируем в лог. uncaughtException — то же, но с разрешением выйти,
+// если их много (состояние процесса непредсказуемо).
 let fatalCount = 0;
 process.on("unhandledRejection", (e) => {
   log.error("unhandledRejection:", e && e.stack || e);
@@ -31,25 +31,25 @@ process.on("unhandledRejection", (e) => {
 process.on("uncaughtException", (e) => {
   log.error("uncaughtException:", e && e.stack || e);
   if (++fatalCount >= 5) {
-    log.error("slishkom mnogo fatal'nyh isklyucheniy — vyhod");
+    log.error("слишком много фатальных исключений — выход");
     process.exit(1);
   }
 });
 
-// Khorosho rasstavit'sya pri `docker stop`: prosim rekordery ostanovitsya,
-// daem finalize ogranichennoe okno (docker grace), inache finalize dozhidaetsya
-// tol'ko watchdogom/salvage posle perepuska.
+// Корректно разойтись при `docker stop`: просим рекордеры остановиться,
+// даём finalize ограниченное окно (docker grace), иначе finalize дожидается
+// только watchdog-ом/salvage после перезапуска.
 let draining = false;
 function installShutdown() {
   const onSig = async (sig) => {
     if (draining) return;
     draining = true;
-    log.info(`${sig}: ostanavlivayu ${recorders.size} zapisey, dayu 25 s na finalize`);
+    log.info(`${sig}: останавливаю ${recorders.size} записей, даю 25 с на finalize`);
     for (const [id, h] of recorders) {
       try {
         if (h.requestStop) h.requestStop("drain");
-        // rekordesh eshche ne gotov (zapuskaetsya brauzer) — signal ne dolzhen
-        // propast': recorder proveryayet pendingStop pered nachalom zapisi
+        // рекордер ещё не готов (запускается браузер) — сигнал не должен
+        // пропасть: recorder проверяет pendingStop перед началом записи
         else h.pendingStop = "drain";
       } catch { /* */ }
     }
@@ -63,10 +63,10 @@ function installShutdown() {
   process.on("SIGINT", () => onSig("SIGINT"));
 }
 
-// Fayl-molotok na obshchem volume /data: watchdog api (maintenance_job)
-// razlichaet «web-botumer» (molotok tikh) ot «web-bot zhiv, no job bez
-// sobytiy» — vtoroy sluchay salvageNie nuzhen, zhivoy protsess sam
-// razberyotsya (restart rekordera/vyhod po maximum), i ne sbityy s paniky.
+// Файл-молоток на общем volume /data: watchdog api (maintenance_job)
+// различает «web-bot умер» (молоток тих) от «web-bot жив, но job без
+// событий» — во втором случае salvage не нужен, живой процесс сам
+// разберётся (рестарт рекордера/выход по максимуму), и не сбить с паники.
 function startHeartbeatFile() {
   const tick = () => {
     try { fs.writeFileSync(cfg.heartbeatFile, String(Date.now())); } catch { /* */ }
@@ -75,8 +75,8 @@ function startHeartbeatFile() {
   setInterval(tick, 15000);
 }
 
-// Vosstanovlenie zadach Po syrym segmentam (syroty ubitogo protsessa ili
-// prerval'noj finalize). `active`-rekordery nie tromaem.
+// Восстановление задач по сырым сегментам (сироты убитого процесса или
+// прерванного finalize). `active`-рекордеры не трогаем.
 async function handleSalvage(task) {
   const jobId = task.job_id;
   if (recorders.has(jobId) || salvaging.has(jobId)) return;
@@ -93,10 +93,10 @@ async function handleSalvage(task) {
       await postStatus(jobId, "failed", "recording_lost",
         "ни сырых сегментов, ни финальной записи на диске нет");
     }
-    // salvage_error: soobschaem — eto i reset taymera watchdog-a (sobytie v
-    // zhurnale), i signal operatoru; povtornaya popitka vozmozhna pozhe
+    // salvage_error: сообщаем — это и сброс таймера watchdog-а (событие в
+    // журнале), и сигнал оператору; повторная попытка возможна позже
     if (!res.ok && res.fail_reason === "salvage_error") {
-      await postEvent(jobId, "salvage_failed", res.error || "finalize ne davalsya");
+      await postEvent(jobId, "salvage_failed", res.error || "finalize не давался");
     }
   } catch (e) {
     log.error(`salvage ${jobId}:`, e);
@@ -105,8 +105,8 @@ async function handleSalvage(task) {
   }
 }
 
-// Zada chi za puskom: syryye segmenty bez final'nogo raw.webm = siroty
-// predidushchogo zhiznennogo cikla containera. Sobiraem i dosylaem finished.
+// Задача при старте: сырые сегменты без финального raw.webm = сироты
+// предыдущего жизненного цикла контейнера. Собираем и досылаем finished.
 async function startupSalvageScan() {
   const jobsDir = path.join(cfg.dataDir, "jobs");
   let names = [];
@@ -118,19 +118,19 @@ async function startupSalvageScan() {
     try { files = fs.readdirSync(d); } catch { continue; }
     if (!files.some((f) => /^raw\.\d+_w\d+\.webm$/.test(f))) continue;
     if (files.includes("raw.webm")) continue;
-    log.info(`salvage siroty pri starte: job ${name}`);
+    log.info(`salvage сироты при старте: job ${name}`);
     await handleSalvage({ job_id: parseInt(name, 10), reason: "startup" });
   }
 }
 
-// Zaroda zadach (parallel'nykh Chromium) — bez nego vsplesk raspisaniya
-// zapuskayet neskol'ko browserov srazu, pamyat' upadaet, i propadayet vse.
+// Заряд задач (параллельных Chromium) — без него всплеск расписания
+// запускает несколько браузеров сразу, память падает, и пропадает всё.
 const MAX_CONCURRENT = intCfg(process.env.BOT_MAX_CONCURRENT, 4);
 const inFlight = new Set();
 
-// job_id iz ocheredi ispol'zuyetsya v putyah (rmSync recursive v vnc_manager) —
-// puston' kakaia-bud' stroka = put'-traversal. Startup-skan provit `/^\d+$/`,
-// no puti ocheredi net. Otkazyvaemsia pri pervoy zhe proverka.
+// job_id из очереди используется в путях (rmSync recursive в vnc_manager) —
+// пусть какая-нибудь строка = path traversal. Startup-скан проверяет `/^\d+$/`,
+// но пути очереди нет. Отказываемся при первой же проверке.
 function validJobId(v) {
   return Number.isInteger(v) && v >= 0 && v < 1e9;
 }
@@ -138,12 +138,12 @@ function validJobId(v) {
 function parseJob(raw, redis, queueLabel) {
   let obj;
   try { obj = JSON.parse(raw); } catch {
-    log.error(`nerazboraemyy payload v ${queueLabel} — v DLQ`);
+    log.error(`неразбираемый payload в ${queueLabel} — в DLQ`);
     redis.lPush("mnema:dlq", JSON.stringify({ q: queueLabel, raw: String(raw).slice(0, 2000), ts: new Date().toISOString() })).catch(() => {});
     return null;
   }
   if (!validJobId(obj.job_id)) {
-    log.error(`otkazan job_id ${JSON.stringify(obj.job_id)} v ${queueLabel} — v DLQ`);
+    log.error(`отказан job_id ${JSON.stringify(obj.job_id)} в ${queueLabel} — в DLQ`);
     redis.lPush("mnema:dlq", JSON.stringify({ q: queueLabel, reason: "bad_job_id", raw: String(raw).slice(0, 2000), ts: new Date().toISOString() })).catch(() => {});
     return null;
   }
@@ -177,16 +177,16 @@ async function main() {
 
   while (true) {
     try {
-      // 1. novye zadachi starta
+      // 1. новые задачи старта
       const item = await redis.brPop("mnema:launch", 2);
       if (item) {
         const task = parseJob(item.element, redis, "mnema:launch");
         if (task && !processing.has(task.job_id)) {
           if (inFlight.size >= MAX_CONCURRENT) {
-            // ne teryaem zadau: vozvrat v ochered' (LPUSH = v golovu), otdadim
-            // popozhe kogda osvoboditsya slot; otryv ne budet, no i OOM net
+            // не теряем задачу: возврат в очередь (LPUSH = в голову), отдадим
+            // попозже когда освободится slot; отрыв не будет, но и OOM нет
             await redis.lPush("mnema:launch", item.element);
-            log.warn("zapas zapisey (cap", MAX_CONCURRENT, ") — vozvrat v ochered'");
+            log.warn("запас записей (cap", MAX_CONCURRENT, ") — возврат в очередь");
             await sleep(3000);
           } else {
             processing.add(task.job_id);
@@ -205,7 +205,7 @@ async function main() {
           log.info("stop requested for", s.job_id, s.reason || "");
           const h = recorders.get(s.job_id);
           if (h?.requestStop) h.requestStop(s.reason);
-          else if (h) h.pendingStop = s.reason; // yeto ne gotov (recorder zapuskayetsya)
+          else if (h) h.pendingStop = s.reason; // ещё не готов (recorder запускается)
         }
       }
       const salv = await redis.rPop("mnema:salvage");
@@ -220,12 +220,12 @@ async function main() {
       if (vncCmd) {
         let obj = null;
         try { obj = JSON.parse(vncCmd); } catch {
-          log.error("vnc command: nerazboraemyy JSON");
+          log.error("vnc command: неразбираемый JSON");
         }
         if (obj) {
-          // vnc-komandy klyuchayutsya ne tol'ko po job_id (est' setup-komandy)
+          // vnc-команды ключаются не только по job_id (есть setup-команды)
           if (obj.job_id !== undefined && obj.job_id !== null && !validJobId(obj.job_id)) {
-            log.error("vnc command: otkazan job_id", obj.job_id);
+            log.error("vnc command: отказан job_id", obj.job_id);
           } else {
             handleVncCommand(obj).catch((e) => log.error("vnc command:", e.message));
           }
@@ -233,8 +233,8 @@ async function main() {
       }
       const hc = await redis.rPop("mnema:session_healthcheck");
       if (hc && !hcBusy) {
-        // health-check zapuskaet zhivoy Chromium (do ~45 s) — vstrechannyy
-        // zdes' on blokiroval vsyu ochered' (launch/stop stalling). Otdelyaem.
+        // health-check запускает живой Chromium (до ~45 с) — будучи здесь,
+        // он блокировал всю очередь (launch/stop stalling). Отделяем.
         hcBusy = true;
         healthCheckSession(cfg).then(async (ok) => {
           await redis.lPush("mnema:session_health",
@@ -261,9 +261,9 @@ async function runTask(task, redis) {
   try {
     const launched = await postStatus(job_id, "launching", null, null, 1);
     if (!launched.ok) {
-      // Status mog byt' otmenen mezhdu push-em i startom (API: 409) ili API
-      // nedostupen. Bez "launching" zapisyvat' nel'zya: otmenennaya vstrecha
-      // inache voydet v Zoom i poteryaet zapis' (finished budet already).
+      // Статус мог быть отменён между push-ем и стартом (API: 409) или API
+      // недоступен. Без "launching" записывать нельзя: отменённая встреча
+      // иначе войдёт в Zoom и потеряет запись (finished будет already).
       log.warn(`job ${job_id}: launching rejected (${launched.status}) — skip`);
       return;
     }
@@ -289,8 +289,8 @@ async function runTask(task, redis) {
   } catch (e) {
     log.error(`job ${job_id} task error:`, e);
     const reason = classifyFatal(e);
-    // vozmozhno zapis' uzhe idla i chanki na diske — pytaemsya spasti to,
-    // chto yest', prezhde chem soobschat' o probele
+    // возможно запись уже шла и чанки на диске — пытаемся спасти то,
+    // что есть, прежде чем сообщать о пробеле
     try {
       const res = await salvageFromDisk(job_id, cfg, (ev2, d2) =>
         postEvent(job_id, ev2, d2).catch(() => {}));
@@ -300,7 +300,7 @@ async function runTask(task, redis) {
         await postFinished(job_id, res);
         return;
       }
-    } catch { /* net syryyh — soobschaem failed kak byvalo */ }
+    } catch { /* нет сырых — сообщаем failed как бывало */ }
     await postStatus(job_id, "failed", reason, String(e.message || e)).catch(() => {});
   } finally {
     recorders.delete(job_id);
@@ -315,10 +315,10 @@ function classifyFatal(e) {
 }
 
 // --- API klients -------------------------------------------------------------
-// Retry s backoff: odin nezapisannyy finished = pотеряnnaya vstrecha naurovne
-// orkestacii (job visit v recording do vechnosti), hotya dannye na diske.
-// 4xx (409 nevalidnyy perekhod, 404 net zadachi) — nie retry: situaciya ne
-// ispravit'sya povtorom.
+// Retry с backoff: один незаписанный finished = потерянная встреча на уровне
+// оркестрации (job висит в recording до вечности), хотя данные на диске.
+// 4xx (409 невалидный переход, 404 нет задачи) — не retry: ситуация не
+// исправится повтором.
 const API = process.env.API_URL || "http://api:8000";
 const API_RETRIES = 5;
 const API_TIMEOUT = apiTimeoutMs();
@@ -366,12 +366,12 @@ async function postFinished(jobId, run) {
     sizes: run.sizes || {},
   });
   if (!r.ok) {
-    log.error(`finished post ${jobId} -> ${r.status} ${r.text || ""} — zapis na diske, watchdog spasjot`);
-    // signaliziruem o nevozmozhnosti soobschit o zavershenii — eto imenno tot
-    // sluchay, kogda molotok+watchdog edinstvennyy put' k dannyh
+    log.error(`finished post ${jobId} -> ${r.status} ${r.text || ""} — запись на диске, watchdog спасёт`);
+    // сигнализируем о невозможности сообщить о завершении — это именно тот
+    // случай, когда молоток+watchdog единственный путь к данным
     apiPost(`${API}/api/alert`, {
-      subject: `Finished nie doшёл: job ${jobId}`,
-      body: `web-bot ne smog soobschit' o zavershenii zapisi joba ${jobId} (${r.status} ${r.text || ""}). Fayly na diske; watchdog sparvyotsya, no proveryte.`,
+      subject: `Finished не дошёл: job ${jobId}`,
+      body: `web-bot не смог сообщить о завершении записи задачи ${jobId} (${r.status} ${r.text || ""}). Файлы на диске; watchdog справится, но проверьте.`,
       dedup_key: `finished_fail_${jobId}`,
     }).catch(() => {});
   }

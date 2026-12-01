@@ -133,9 +133,9 @@ def snap_boundary(segs: list, t: float, window_s: float = 120.0) -> float:
 
 
 def _rebase_child_asr_json(s, child_id: int, b: float, hi: float) -> None:
-    """Parts v asr_json potomka: roditel'skie absolqutnyye `s`/`e` -> lokal'nyye
-    shkaly childa (minus b, obrezka k [0, hi-b]). Pustye posle obrizki parts
-    sbrasyvaemsya v None (togda segment idet kak celaya repika bez razbivki)."""
+    """Parts в asr_json потомка: родительские абсолютные `s`/`e` -> локальные
+    шкалы child'а (минус b, обрезка к [0, hi-b]). Пустые после обрезки parts
+    сбрасываем в None (тогда сегмент идет как целая реплика без разбивки)."""
     segs = s.scalars(select(Segment).where(
         Segment.job_id == child_id, Segment.asr_json.isnot(None))).all()
     lo_lim, hi_lim = 0.0, max(0.0, hi - b)
@@ -178,7 +178,7 @@ def _rebase_child_asr_json(s, child_id: int, b: float, hi: float) -> None:
 
 
 def _clip_turns(turns: list | None, lo: float, hi: float) -> list | None:
-    """Диа-turns диапазона [lo, hi) с реbase в локальное время части."""
+    """Turns диаризации диапазона [lo, hi) с rebase в локальное время части."""
     if not turns:
         return None
     out = []
@@ -398,15 +398,15 @@ def split_job(job_id: int) -> list[int]:
                           .values(job_id=cid,
                                   t_start=Segment.t_start - b,
                                   t_end=Segment.t_end - b))
-                # H2: asr_json.parts хранyat absolqutnyye taimstAMPy roditelya;
-                # ih nado perestavit' na shkaly potomka (-b) i ogranichit' [0, hi-b].
-                # Inache coalesce/phrase-resort dayut repiki za predelami diar turns
-                # i nevertyye t_start pri klike v pleere.
+                # H2: asr_json.parts хранят абсолютные таймстампы родителя;
+                # их надо переставить на шкалы потомка (-b) и ограничить [0, hi-b].
+                # Иначе coalesce/phrase-resort дают реплики за пределами diar turns
+                # и неверные t_start при клике в плеере.
                 _rebase_child_asr_json(s, cid, b, hi)
                 s.commit()
             child_ids.append(cid)
             # 7b: пресет этапов-предков — иначе stages потомка вечно показывают
-            # prep/asr/speaker «running» (vetki у потомка не запускаются)
+            # prep/asr/speaker «running» (ветки у потомка не запускаются)
             for ev in ("vad_done", "asr_done", "diar_done", "voiceprint_done",
                        "review_resolved"):
                 _event(cid, ev, f"унаследовано от job {job_id}")

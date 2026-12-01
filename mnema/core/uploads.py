@@ -1,8 +1,8 @@
-"""Zagruzki arhivnyh zapisey soveshchaniy (video/audio) na vstreche source=upload.
+"""Загрузки архивных записей совещаний (video/audio) на встрече source=upload.
 
-Vozymlayemaya zagruzka (resumable): sozdaetsya Job+Upload, zatem chunki
-dokleyivayutsya v vremennyy file; finalize proveryaet audio-dorozhku i
-zapuskaet shtatnyy konveyer (run_asr_pipeline).
+Возобновляемая загрузка (resumable): создаётся Job+Upload, затем чанки
+доклеиваются во временный файл; finalize проверяет аудиодорожку и
+запускает штатный конвейер (run_asr_pipeline).
 """
 from __future__ import annotations
 
@@ -26,10 +26,10 @@ def _upload_lock_path(upload_id: int) -> Path:
 
 
 def _drop_upload_lock(upload_id: int) -> None:
-    """Убрать lock-fayl po terminal'nomu statusu uploada. Nezavisimyy unlink
-    bezopasen: derzhatel staryh flockov dosidyvaet na svyom inode, a lyuboy
-    novyy append_chunk posle commita vidit terminal'nyy status i otvergaetsya
-    do obrashcheniya k loku."""
+    """Убрать lock-файл по терминальному статусу upload'а. Независимый unlink
+    безопасен: держатель старых flock'ов досыпает на своём inode, а любой
+    новый append_chunk после коммита видит терминальный статус и отвергается
+    до обращения к локу."""
     try:
         _upload_lock_path(upload_id).unlink(missing_ok=True)
     except OSError:
@@ -38,10 +38,10 @@ def _drop_upload_lock(upload_id: int) -> None:
 
 @contextlib.contextmanager
 def _upload_lock(upload_id: int):
-    """Kross-processnaya/interpotocnaya serializaciya dopisivaniya odnogo
-    uploada: dva parallel'nyh POST s odnim offsetom ran'she prohodili provierku
-    `eff != cur` oboe i portili fayl interleavannymi baytami. Derzhim LOCK_EX
-    na sosednem lock-fayl ote chteniya bytes_received do commita."""
+    """Кросс-процессная/интерпоточная сериализация дописывания одного
+    upload'а: два параллельных POST с одним offset'ом раньше проходили проверку
+    `eff != cur` оба и портили файл интерливанными байтами. Держим LOCK_EX
+    на соседнем lock-файле от чтения bytes_received до коммита."""
     lock_path = _upload_lock_path(upload_id)
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
@@ -82,12 +82,12 @@ def _free_bytes(path: Path) -> int | None:
 
 
 def _check_free_space(need: int | None) -> None:
-    """Pri izvestnom razmere — trebovat' free >= need * UPLOAD_CONCURRENT_RESERVE.
+    """При известном размере — требовать free >= need * UPLOAD_CONCURRENT_RESERVE.
 
-    P2-11: ran'she zapas schitalis' pod ODNU zagruzku; dva parallel'nyh
-    arhiva po 8 GB prohodili provierku oba i dobivali disk do nulya.
-    Bez razmera — tol'ko chto disk ochiten (ne blokiruschem sozdanie
-    vremennogo fayla zagruzki)."""
+    P2-11: раньше запас считался под ОДНУ загрузку; два параллельных
+    архива по 8 GB проходили проверку оба и добивали диск до нуля.
+    Без размера — только что диск очищен (не блокируем создание
+    временного файла загрузки)."""
     if need is None:
         return
     reserve = max(1, int(os.environ.get("UPLOAD_CONCURRENT_RESERVE", "2") or 2))
@@ -114,9 +114,9 @@ def create_upload(*, filename: str, bytes_total: int | None = None,
                   job_id: int | None = None, topic: str = "",
                   meeting_date: dt.datetime | None = None,
                   note: str | None = None, created_by: str = "web") -> tuple[Job, Upload]:
-    """Sozdat' vstrechu-arhiv (ili doshat' zagruzku k suschestvuyushchey).
+    """Создать встречу-архив (или дошить загрузку к существующей).
 
-    Vozvraschaet (job, upload). Oshibki — ValueError (400) / OverflowError (413)."""
+    Возвращает (job, upload). Ошибки — ValueError (400) / OverflowError (413)."""
     if job_id is None and not (topic or "").strip():
         raise ValueError("Укажите тему встречи")
     ext = _media_ext(filename)
@@ -170,11 +170,11 @@ def create_upload(*, filename: str, bytes_total: int | None = None,
 
 
 def append_chunk(upload_id: int, data: bytes, offset: int | None = None) -> Upload:
-    """Dopisat' chunk v pozicii offset (po umolchaniyu — tekushchiy bytes_received).
+    """Дописать chunk в позиции offset (по умолчанию — текущий bytes_received).
 
-    Pri obryve client vsegda sashivaet /offset, poetomu offset vsegda dolzhen
-    sovpadat' s poluchennym; lyuboe raskhozhdenie = oshibka, chtoby ne isportit'
-    fayl propuskom ili dublirovaniem baytov."""
+    При обрыве client всегда сашивает /offset, поэтому offset всегда должен
+    совпадать с полученным; любое расхождение = ошибка, чтобы не испортить
+    файл пропуском или дублированием байтов."""
     if not data:
         raise ValueError("Пустые данные фрагмента")
     with _upload_lock(upload_id), get_session() as s:
@@ -209,16 +209,16 @@ def offset_of(upload_id: int) -> tuple[int, str]:
         up = s.get(Upload, upload_id)
         if up is None:
             raise KeyError(upload_id)
-        # fault-tolerant: fakticheskiy razmer fila na diske
+        # fault-tolerant: фактический размер файла на диске
         real = Path(up.path).stat().st_size if Path(up.path).exists() else 0
         return min(up.bytes_received, real), up.status
 
 
 def finalize(upload_id: int) -> Job:
-    """Proverka audio-dorozhki -> perenos v jobs/<id>/raw<ext> -> processing + ASR.
+    """Проверка аудиодорожки -> перенос в jobs/<id>/raw<ext> -> processing + ASR.
 
-    Dlitel'nyy ffprobe vypolnyaetsya VNE sessii BDD, chtoby ne blokirovat'
-    SQLite (seriyaziruet pisateley) na vremya validatsii fayla v neskol'ko GB."""
+    Длительный ffprobe выполняется ВНЕ сессии БД, чтобы не блокировать
+    SQLite (сериализует писателей) на время валидации файла в несколько GB."""
     from .pipeline import transition
     with get_session() as s:
         up = s.get(Upload, upload_id)
@@ -240,10 +240,10 @@ def finalize(upload_id: int) -> Job:
         raise ValueError("Файл загрузки отсутствует")
     if expected is not None and path.stat().st_size < expected:
         raise ValueError("Файл загружен не полностью")
-    probe = probe_media(path)  # dolgo; bez sessii BDD
+    probe = probe_media(path)  # долго; без сессии БД
     with get_session() as s:
         up = s.get(Upload, upload_id)
-        # povtornaya proverka: paralnaya otkhmena/finalizatsiya mogla izmenit' sostoyanie
+        # повторная проверка: параллельная отмена/финализация могла изменить состояние
         if up.status not in ("pending", "uploading"):
             raise ValueError(f"Загрузка в статусе {up.status} уже завершена")
         if not probe["ok"]:
@@ -254,7 +254,7 @@ def finalize(upload_id: int) -> Job:
             raise ValueError(probe["error"] or "не удалось провести валидацию")
         duration = probe["duration_s"] or 0.0
         ext = path.suffix.lower()
-        # perenos v kanonicheskiy katalog joba
+        # перенос в канонический каталог job'а
         dest_dir = Path(os.environ.get("DATA_DIR", "/data")) / "jobs" / str(job_id)
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest = dest_dir / f"raw{ext}"
@@ -288,7 +288,7 @@ def finalize(upload_id: int) -> Job:
 
 
 def cancel_upload(upload_id: int) -> Job:
-    """Otkhmenie aktivnoy zagruzki: udalyaet vremennyy fayl, shag transition->cancelled."""
+    """Отмена активной загрузки: удаляет временный файл, шаг transition->cancelled."""
     with get_session() as s:
         up = s.get(Upload, upload_id)
         if up is None:
@@ -310,13 +310,13 @@ def cancel_upload(upload_id: int) -> Job:
 
 
 def gc_stale_uploads(max_age_hours: int = 24) -> int:
-    """UDalenie osirotevshih chasnichyh zagruzok starshe N chasov (maintenance).
+    """Удаление осиротевших частичных загрузок старше N часов (maintenance).
 
-    P2-11: ran'she obraabalyvalsya tol'ko pending/uploading — osirdelevshie
-    tmp-fayly failed-uploadov (napr. probe ne proshel, klient brosil posle
-    otkaza) lezhali na diske do 8 GB kazhdyy. failed-zapisi: fail-puti v
-    finalize/cancel uzhe udalyayut fayl, no esli protsess umer mezhdu
-    pomietkoy i unlink — GC podberet. complete (dannie v jobs/<id>) ne trayut."""
+    P2-11: раньше обрабатывался только pending/uploading — осиротевшие
+    tmp-файлы failed-upload'ов (напр. probe не прошёл, клиент бросил после
+    отказа) лежали на диске до 8 GB каждый. failed-записи: fail-пути в
+    finalize/cancel уже удаляют файл, но если процесс умер между
+    пометкой и unlink — GC подберёт. complete (данные в jobs/<id>) не трогает."""
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=max_age_hours)
     removed = 0
     stale_job_ids: set[int] = set()
@@ -341,8 +341,8 @@ def gc_stale_uploads(max_age_hours: int = 24) -> int:
                 pass
             stale_job_ids.add(up.job_id)
             if up.status == "failed":
-                # fail-puti mogut ne dohit' do unlink — dobiraem fayl, bez
-                # povtornoy pomietki statusa i bez dbley v zhurale
+                # fail-пути могут не дойти до unlink — добираем файл, без
+                # повторной пометки статуса и без дублей в журнале
                 if removed_bytes:
                     s.add(SessionEvent(job_id=up.job_id, event="upload_gc",
                                        detail=f"failed tmp: {up.filename} "
@@ -356,10 +356,10 @@ def gc_stale_uploads(max_age_hours: int = 24) -> int:
             _drop_upload_lock(up.id)
             removed += 1
         s.commit()
-    # Osirotevshaya zagruzka ostavlyala Job v uploading navsegda: deploy-guard
-    # schitaet uploading aktivnym i blokiruet vystraivanie stecka. Zakryvaem
-    # tol'ko te joby, kotorye deystvitel'no eshche v uploading (drugoj upload
-    # mog uspet' perevesti job v processing).
+    # Осиротевшая загрузка оставляла Job в uploading навсегда: deploy-guard
+    # считает uploading активным и блокирует выстраивание стека. Закрываем
+    # только те job'ы, которые действительно ещё в uploading (другой upload
+    # мог успеть перевести job в processing).
     for jid in stale_job_ids:
         with get_session() as s:
             job = s.get(Job, jid)
@@ -368,6 +368,6 @@ def gc_stale_uploads(max_age_hours: int = 24) -> int:
             try:
                 from .pipeline import transition
                 transition(jid, "cancelled", event="upload_gc_cancelled")
-            except Exception:  # noqa: BLE001 — status uzhe smenilsya
+            except Exception:  # noqa: BLE001 — статус уже сменился
                 pass
     return removed

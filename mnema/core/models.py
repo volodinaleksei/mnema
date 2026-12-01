@@ -1,4 +1,4 @@
-"""Modeli BDD po TZ 6.2."""
+"""Модели БД по ТЗ 6.2."""
 from __future__ import annotations
 
 import datetime as dt
@@ -65,10 +65,10 @@ class Job(Base):
 
 
 class Upload(Base):
-    """Zagruzka arhivnoy zapisi (video/audio) na vstreche source=upload.
+    """Загрузка архивной записи (video/audio) на встрече source=upload.
 
-    Vozymlayemaya (resumable): chunki dokleyivayutsya v vremennyiy file;
-    finalize validiruet audio-dorozhku i zapuskaet konveyer."""
+    Возобновляемая (resumable): чанки доклеиваются во временный файл;
+    finalize валидирует аудиодорожку и запускает конвейер."""
     __tablename__ = "uploads"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -88,11 +88,11 @@ class Upload(Base):
 
 
 class PresetLink(Base):
-    """Predopredelennaya ssylka Zoom s parolem i opisaniem (vybor iz menyu v WEB)."""
+    """Предопределённая ссылка Zoom с паролем и описанием (выбор из меню в WEB)."""
     __tablename__ = "preset_links"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    title: Mapped[str] = mapped_column(String(255))  # opisanie/dlya menyu
+    title: Mapped[str] = mapped_column(String(255))  # описание/для меню
     meeting_link: Mapped[str] = mapped_column(String(1024))
     pwd_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_ts: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
@@ -226,7 +226,7 @@ class SessionHealth(Base):
 
 
 class Notification(Base):
-    """Ochered'/zhurnal uedomebleniy (FT-35): zhivёt restartz (v BDD i redis)."""
+    """Очередь/журнал уведомлений (FT-35): живёт рестарт (в БД и redis)."""
     __tablename__ = "notifications"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -234,7 +234,7 @@ class Notification(Base):
     dedup_key: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     subject: Mapped[str] = mapped_column(String(512))
     body: Mapped[str] = mapped_column(Text)
-    data_json: Mapped[str | None] = mapped_column(Text, nullable=True)  # strukt. dannye pisma (JSON)
+    data_json: Mapped[str | None] = mapped_column(Text, nullable=True)  # данные письма (JSON)
     screenshot_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     to_addr: Mapped[str] = mapped_column(String(255))
     cc_addr: Mapped[str | None] = mapped_column(String(512), nullable=True)
@@ -246,10 +246,10 @@ class Notification(Base):
 
 
 class PendingCommand(Base):
-    """P3-18: fallback-kanal komand (stop/salvage) cherez BDD pri nedostupnom
-    redis. Zapisyvaetsya vmesto tishogo loss; maintenance_job (i start api)
-    povtaryayet push, kogda redis ozhil. Idempotentnost' na storone web-bot
-    (recorders/inFlight) ne pozvolyayet dublyam navredit'."""
+    """P3-18: fallback-канал команд (stop/salvage) через БД при недоступном
+    redis. Записывается вместо тихой потери; maintenance_job (и start api)
+    повторяет push, когда redis ожил. Идемпотентность на стороне web-bot
+    (recorders/inFlight) не позволяет дублям навредить."""
     __tablename__ = "pending_commands"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

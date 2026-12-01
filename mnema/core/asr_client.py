@@ -1,7 +1,7 @@
-"""ASR-klient (FT-12/FT-40). Vneshniy gigastt cherez OpenAI-sovmestimy endpoint.
+"""ASR-клиент (FT-12/FT-40). Внешний gigastt через OpenAI-совместимый endpoint.
 
 GET /v1/audio/transcriptions (multipart WAV) -> verbose_json segment.
-Faster-whisper fallback esli ASR=not_configured/misconfigured (FT-39).
+Faster-whisper fallback если ASR=not_configured/misconfigured (FT-39).
 """
 from __future__ import annotations
 
@@ -24,8 +24,8 @@ def engine_name() -> str:
 
 
 def _max_upload_bytes() -> int:
-    """LIMIT: gigastt otkluchaet telos zaprosa svershe ~48 MB (HTTP 400
-    invalid_multipart). PO-UMOLCHANIYU 40 MB, OVERRIDE: ASR_MAX_UPLOAD_MB."""
+    """LIMIT: gigastt отклоняет тело запроса свыше ~48 MB (HTTP 400
+    invalid_multipart). По умолчанию 40 MB, OVERRIDE: ASR_MAX_UPLOAD_MB."""
     mb = os.environ.get("ASR_MAX_UPLOAD_MB", "40").strip() or "40"
     try:
         return max(1, int(float(mb))) * 1024 * 1024
@@ -34,7 +34,7 @@ def _max_upload_bytes() -> int:
 
 
 def transcribe_segments(wav: Path, vad_segments: list[dict]) -> list[dict]:
-    """Vozvraschaet [{text, lang, confidence}] paralleno vad_segments."""
+    """Возвращает [{text, lang, confidence}] параллельно vad_segments."""
     caps = capability_status()["asr"]
     use_remote = caps["state"] == "configured"
     if use_remote:
@@ -51,12 +51,12 @@ def _gigastt_transcribe(wav: Path, vad_segments: list[dict]) -> list[dict]:
 
 
 def _norm_word(w: str) -> str:
-    """Bukvenno-cifrovoy skeleton slova dlya sravneniya (bez punktua i regitra)."""
+    """Буквенно-цифровой скелет слова для сравнения (без пунктуации и регистра)."""
     return "".join(ch for ch in w.lower() if ch.isalnum() or ch == "'")
 
 
 def _trail_punct(t: str) -> str:
-    """Khvostovaya punktuaciya tokena (poslednie ne-bukvenno-cifrovye simvoly)."""
+    """Хвостовая пунктуация токена (последние не-буквенно-цифровые символы)."""
     out: list[str] = []
     for ch in reversed(t):
         if ch.isalnum() or ch == "'":
@@ -69,13 +69,13 @@ _ALIGN_WINDOW = 12
 
 
 def _attach_top_level_words(payload: dict) -> dict:
-    """Razlozhit' top-level `words` po segmentam.
+    """Разложить top-level `words` по сегментам.
 
-    OpenAI-sovmestimyy verbose_json s `timestamp_granularities[]=word` odayot
-    slova otdel'no ot segmentov (top-level `words`), a pipeline zhdet ih vnutri
-    `segments[].words`. Slovo popadaet rovno v odin segment po seredine svoego
-    intervala (s utochneniem po peresecheniyu na granitse), poetomu net dubl ey
-    i poteryannyh slov."""
+    OpenAI-совместимый verbose_json с `timestamp_granularities[]=word` отдаёт
+    слова отдельно от сегментов (top-level `words`), а pipeline ждёт их внутри
+    `segments[].words`. Слово попадает ровно в один сегмент по середине своего
+    интервала (с уточнением по пересечению на границе), поэтому нет дублей
+    и потерянных слов."""
     words = payload.get("words")
     segs = payload.get("segments")
     if not words or not segs:
@@ -85,7 +85,7 @@ def _attach_top_level_words(payload: dict) -> dict:
     valid: list[tuple[float, float, int]] = []
     for idx, s in enumerate(segs):
         if s.get("words"):
-            continue  # uzhe vlozheny (faster-whisper / staryy format)
+            continue  # уже вложены (faster-whisper / старый формат)
         try:
             a, b = float(s.get("start", 0)), float(s.get("end", 0))
         except (TypeError, ValueError):
@@ -128,18 +128,18 @@ def _attach_top_level_words(payload: dict) -> dict:
 
 
 def _retrofit_punctuation(payload: dict) -> dict:
-    """gigastt v verbose_json derzhit segments[].text syrym (bez punktuacii i
-    registra) - perzeom, ITN i punktuaciya privyatsya tol'ko k top-level 'text'
+    """gigastt в verbose_json держит segments[].text сырым (без пунктуации и
+    регистра) - переносом, ITN и пунктуация привьются только к top-level 'text'
     (docs/api.md gigastt).
 
-    Lineynoe dvukh-tochechnoe vyravnivanie syryh slov s tokenami top-level
-    text po skeletam (registr/punktuaciya ne vazhny): sovpadshiy token
-    perenositsya v segment (registr i znaki), nesovpadshie (ITN zamenil slovo
-    cifroy) ostayutsya syrymi, ikh punktuaciya pri rezhime dospevaet k
-    predydushemu slovu. Okno posiska ograniceno - difflib SequenceMatcher na
-    povtoruyushimsya legal'nom tekste 2-3 chasov (odnim POST pri
-    ASR_MAX_UPLOAD_MB>=1 GB) kvadratichnyy i vesit worker. Esli sovmalenie
-    khuzhe ~30% - segmenty ne trogayu."""
+    Линейное двухточечное выравнивание сырых слов с токенами top-level
+    text по скелетам (регистр/пунктуация не важны): совпавший токен
+    переносится в сегмент (регистр и знаки), несовпавшие (ITN заменил слово
+    цифрой) остаются сырыми, их пунктуация при режиме достаётся
+    предыдущему слову. Окно поиска ограничено - difflib SequenceMatcher на
+    повторяющемся легальном тексте 2-3 часов (одним POST при
+    ASR_MAX_UPLOAD_MB>=1 GB) квадратичный и весит worker. Если совпадение
+    хуже ~30% - сегменты не трогаю."""
     payload = _attach_top_level_words(payload)
     top = (payload.get("text") or "").strip()
     segs = payload.get("segments") or []
@@ -160,8 +160,8 @@ def _retrofit_punctuation(payload: dict) -> dict:
             words = [(w["word"] or "").strip() for w in ws]
             seg_words.append(("aligned", ws))
         elif valid_ws:
-            # chislo slov ne sovpalo s tokenami teksta (punktuaciya/ITN):
-            # tekst vyravnivaem po tokenam, a tajmstampy slov sokhranyaem
+            # число слов не совпало с токенами текста (пунктуация/ITN):
+            # текст выравниваем по токенам, а таймстампы слов сохраняем
             words = txt_words
             seg_words.append(("raw", ws))
         else:
@@ -235,8 +235,8 @@ def _gigastt_post(base: str, headers: dict, model: str, body: bytes) -> dict:
     r = httpx.post(f"{base}/v1/audio/transcriptions", headers=headers,
                    files=files, data=data, timeout=600.0)
     if r.status_code in (400, 422):
-        # server bez podderzhki word granularity: povtoryaem bez neyo,
-        # inache ves' ASR upal by v dorogoy faster-whisper fallback
+        # сервер без поддержки word granularity: повторяем без неё,
+        # иначе весь ASR упал бы в дорогой faster-whisper fallback
         data.pop("timestamp_granularities[]", None)
         r = httpx.post(f"{base}/v1/audio/transcriptions", headers=headers,
                        files={"file": ("chunk.wav", io.BytesIO(body), "audio/wav")},
@@ -251,9 +251,9 @@ def _gigastt_post(base: str, headers: dict, model: str, body: bytes) -> dict:
 
 def _gigastt_post_retry(base: str, headers: dict, model: str, body: bytes,
                         retries: int | None = None) -> dict:
-    """POST chunka s backoff: padenie odnogo chunka ne dolzhno sbrosat' ves'
-    progress — ran'she isklyucheniye na chunke 9/10 vyzyvalo polnyy
-    faster-whisper-progon vsey vstrechi v tom zhe jobe."""
+    """POST чанка с backoff: падение одного чанка не должно сбрасывать весь
+    прогресс — раньше исключение на чанке 9/10 вызывало полный
+    faster-whisper-прогон всей встречи в том же job."""
     n = ASR_CHUNK_RETRIES if retries is None else retries
     last: Exception | None = None
     for attempt in range(max(1, n)):
@@ -267,13 +267,13 @@ def _gigastt_post_retry(base: str, headers: dict, model: str, body: bytes,
 
 
 def _shift_segment_time(s: dict, offset: float) -> dict:
-    """Perenesti segment chanka na absolyutnoye vremya vstrechi.
+    """Перенести сегмент чанка на абсолютное время встречи.
 
-    Vlozhennye words tozhe sdvigayutsya: oni nuzhny dlya poslovnoy rezki po
-    diar turns, a bez sdviga vtoroy i posleduyushchie chanki dayut vremena
-    otnositel'no nachala chanka i rezka popadaet ne v te repliki. Esli khotya
-    by odno slovo bez validnyh start/end — words otbrasyvaetsya celykom
-    (poslovnaya rezka ostayetsya pofrazovoy, no tekst ne teryaetsya)."""
+    Вложенные words тоже сдвигаются: они нужны для пословной резки по
+    diar turns, а без сдвига второй и последующие чанки дают времена
+    относительно начала чанка и резка попадает не в те реплики. Если хотя
+    бы одно слово без валидных start/end — words отбрасывается целиком
+    (пословная резка остаётся пофразовой, но текст не теряется)."""
     out = dict(s)
     out["start"] = s.get("start", 0) + offset
     out["end"] = s.get("end", 0) + offset
@@ -301,8 +301,8 @@ def _shift_segment_time(s: dict, offset: float) -> dict:
 
 
 def _local_chunk_fallback(body: bytes, offset: float, rate: int) -> list[dict] | None:
-    """Rasšifrovat' odin chunk lokâl'no (faster-whisper) — segm s absolyutnym
-    vremem. None esli model' niedostupna (togda podnimem isklyucheniye)."""
+    """Расшифровать один chunk локально (faster-whisper) — сегменты с абсолютным
+    временем. None если модель недоступна (тогда поднимем исключение)."""
     raw = _whisper_raw_bytes(body)
     if raw is None:
         return None
@@ -310,10 +310,10 @@ def _local_chunk_fallback(body: bytes, offset: float, rate: int) -> list[dict] |
 
 
 def _gigastt_chunks(wav: Path) -> dict:
-    """Post WAV chunkami: gigastt otkluchaet bolshie multipart-tela (400).
+    """POST WAV чанками: gigastt отклоняет большие multipart-тела (400).
 
-    Chanki wyravnenny po kadram PCM; segmenty sovmeschayutsya s smeshcheniem
-    po vremeni. Esli WAV ne PCM (chitaet'sya nechedrez `wave`) — odin zabros.
+    Чанки выровнены по кадрам PCM; сегменты совмещаются со смещением
+    по времени. Если WAV не PCM (читается не через `wave`) — один запрос.
     """
     base = os.environ.get("ASR_BASE_URL", "").rstrip("/")
     key = os.environ.get("ASR_API_KEY", "").strip()
@@ -324,7 +324,7 @@ def _gigastt_chunks(wav: Path) -> dict:
         nch, sw, rate = w.getnchannels(), w.getsampwidth(), w.getframerate()
         nframes = w.getnframes()
         if nframes <= 0:
-            raise RuntimeError("pustoy WAV")
+            raise RuntimeError("пустой WAV")
         max_bytes = _max_upload_bytes()
         chunk_frames = max(1, max_bytes // (nch * sw))
         if chunk_frames >= nframes:
@@ -334,7 +334,7 @@ def _gigastt_chunks(wav: Path) -> dict:
 
         raw: list[dict] = []
         lang = None
-        step_frames = max(1, chunk_frames - rate)  # overlapping 1 s granicy
+        step_frames = max(1, chunk_frames - rate)  # перекрытие 1 с на границах
         pos = 0
         while pos < nframes:
             take = min(chunk_frames, nframes - pos)
@@ -349,8 +349,8 @@ def _gigastt_chunks(wav: Path) -> dict:
                     raw.append(_shift_segment_time(s, offset))
                 lang = lang or payload.get("language")
             except Exception as e:  # noqa: BLE001
-                # otkaz etogo chunka — transkirbuem lokâl'no, SOHRANYAYA
-                # sdelannuyu rabotu ostal'nyh chunkov (ne polnyy whisper-progon)
+                # отказ этого чанка — транскрибируем локально, СОХРАНЯЯ
+                # сделанную работу остальных чанков (не полный whisper-прогон)
                 local = _local_chunk_fallback(body, offset, rate)
                 if local is None:
                     raise
@@ -364,8 +364,8 @@ def _gigastt_chunks(wav: Path) -> dict:
 
 
 def _dedupe_segments(raw: list[dict]) -> list[dict]:
-    """Ubrat dubli v zone perekrytiya chankov: pri sil'nom peresechenii
-    ostaet'sya bolee dlinnyy segment."""
+    """Убрать дубли в зоне перекрытия чанков: при сильном пересечении
+    остаётся более длинный сегмент."""
     out: list[dict] = []
     for s in sorted(raw, key=lambda x: (x.get("start", 0), x.get("end", 0))):
         if out:
@@ -392,15 +392,15 @@ def _wav_bytes(frames: bytes, nch: int, sw: int, rate: int) -> bytes:
 
 
 def _map_verbose_to_segments(payload: dict, vad_segments: list[dict]) -> list[dict]:
-    """Sootnesti ASR-segmenty VAD'yu: kazhdiy ASR-segment naznachaetsya odnomu
-    VAD-segmentu (maks. peresechenie), teksty one zhe VAD skleydayutsya po
-    vremeni. Ranshe bralsya tol'ko 'luchshiy' perosek — slova gubilis', a
-    odin ASR-segment popadalo v neskol'ko VAD (dubli v stenogamme).
+    """Соотнести ASR-сегменты с VAD: каждый ASR-сегмент назначается одному
+    VAD-сегменту (макс. пересечение), тексты в одном VAD склеиваются по
+    времени. Раньше брался только 'лучший' пересек — слова губились, а
+    один ASR-сегмент попадал в несколько VAD (дубли в стенограмме).
 
-    Dlya kazhdogo VAD-ryada sohralyayetsya `parts` — vkhodyashchie ASR-segmenty
-    s ih sobstvennymi timesh tampami: granicy govorivykh (diar turns) layut
-    mezhdu nimi, poetomi bez nikh fraza vtorogo golosa pri kleike propadaet
-    kak odna repika odnogo cheloveka."""
+    Для каждого VAD-ряда сохраняется `parts` — входящие ASR-сегменты
+    с их собственными таймстампами: границы говорящих (diar turns) лежат
+    между ними, поэтому без них фраза второго голоса при склейке пропадает
+    как одна реплика одного человека."""
     raw = sorted(payload.get("segments") or [],
                  key=lambda r: (r.get("start", 0), r.get("end", 0)))
     lang = payload.get("language")
@@ -439,7 +439,7 @@ def _map_verbose_to_segments(payload: dict, vad_segments: list[dict]) -> list[di
 
 
 def _owner_vad(raw_seg: dict, vad_segments: list[dict]) -> int | None:
-    """Index VAD-segmenta s naibol'shim peresecheniem (0 overlap -> None)."""
+    """Индекс VAD-сегмента с наибольшим пересечением (0 overlap -> None)."""
     rs, re = raw_seg.get("start", 0), raw_seg.get("end", 0)
     best, best_ov = None, 0.0
     for i, seg in enumerate(vad_segments):
@@ -461,7 +461,7 @@ _whisper = None
 
 
 def _whisper_model():
-    """Model' singleton (inache gruzim GGPT na kazhdiy padayushchiy chunk)."""
+    """Модель singleton (иначе грузим GGPT на каждый падающий chunk)."""
     global _whisper
     if _whisper is not None:
         return _whisper
@@ -480,9 +480,9 @@ def _whisper_model():
 
 
 def _whisper_seg_dict(s) -> dict:
-    """Syroy segment v format gigastt + words (poslovnye timeshampy dlya
-    rezki fraz na granitsakh smeny govoryashchego). Words berutsya tol'ko
-    esli vse validny: chastichnyy spisok razorval by tekst frazy."""
+    """Сырой сегмент в формат gigastt + words (пословные таймстампы для
+    резки фраз на границах смены говорящего). Words берутся только
+    если все валидны: частичный список разорвал бы текст фразы."""
     d = {"start": s.start, "end": s.end, "text": s.text,
          "avg_logprob": getattr(s, "avg_logprob", None)}
     words = []
@@ -499,8 +499,8 @@ def _whisper_seg_dict(s) -> dict:
 
 
 def _whisper_raw_bytes(wav_bytes: bytes) -> list[dict] | None:
-    """Transkribirovat' WAV-byty lokâl'no v syroy format gigastt; None pri
-    niedostupnosti modeli."""
+    """Транскрибировать WAV-байты локально в сырой формат gigastt; None при
+    недоступности модели."""
     model = _whisper_model()
     if model is None:
         return None
@@ -514,7 +514,7 @@ def _whisper_raw_bytes(wav_bytes: bytes) -> list[dict] | None:
 
 
 def _whisper_compute_type(device: str) -> str:
-    """float16 na GPU, int8 na CPU; OVERRIDE: WHISPER_COMPUTE_TYPE."""
+    """float16 на GPU, int8 на CPU; OVERRIDE: WHISPER_COMPUTE_TYPE."""
     override = os.environ.get("WHISPER_COMPUTE_TYPE", "").strip()
     if override:
         return override

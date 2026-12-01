@@ -1,6 +1,6 @@
-"""Sborka protokola (FT-18/FT-19): Markdown + DOCX.
+"""Сборка протокола (FT-18/FT-19): Markdown + DOCX.
 
-DOCX po shablonu templates/protocol.docx yesli est'; inache baziimy dokument.
+DOCX по шаблону templates/protocol.docx если есть; иначе базовый документ.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def _humanize_duration(sec: float) -> str:
 
 
 def _changes_lines(data: dict) -> list[str]:
-    """Stroki bloka 'Izmeneniya otnositel'no predydushchey vstrechi'."""
+    """Строки блока 'Изменения относительно предыдущей встречи'."""
     ch = data.get("changes") or {}
     if not isinstance(ch, dict):
         return []
@@ -195,7 +195,7 @@ def write_docx(job, data: dict, segments: list, path: Path,
 
 
 def assemble_protocol(job, data: dict, segments: list, out_dir: Path) -> tuple[str, str]:
-    """Pishi md i docx v arhiv; vozvraschaet puti."""
+    """Пиши md и docx в архив; возвращает пути."""
     out_dir.mkdir(parents=True, exist_ok=True)
     md = out_dir / "protocol.md"
     md.write_text(render_markdown(job, data, segments), encoding="utf-8")
@@ -203,15 +203,15 @@ def assemble_protocol(job, data: dict, segments: list, out_dir: Path) -> tuple[s
     try:
         write_docx(job, data, segments, docx)
         docx_path = str(docx)
-    except Exception:  # noqa: BLE001 — docx nie kritichen (md glavnyy)
+    except Exception:  # noqa: BLE001 — docx не критичен (md главный)
         docx_path = None
     return str(md), docx_path
 
 
 def refresh_protocol(pid: int) -> bool:
-    """Perepishi md/docx protokola po teperishnim dannym BDB (imena govoryashchih,
-    source_ts). Fix: faily generirovalis' odnokratno v `_build_protocol` i ostavalis'
-    s 'Golos SPEAKER_XX' posle utochneniya imen operatorom."""
+    """Перепиши md/docx протокола по текущим данным БД (имена говорящих,
+    source_ts). Fix: файлы генерировались однократно в `_build_protocol` и оставались
+    с 'Голос SPEAKER_XX' после уточнения имён оператором."""
     from sqlalchemy import select
 
     from .db import get_session
@@ -234,8 +234,8 @@ def refresh_protocol(pid: int) -> bool:
     if docx_path_str:
         try:
             write_docx(job, data, segs, Path(docx_path_str))
-        except Exception:  # noqa: BLE001 — docx nie kritichen (md glavnyy)
+        except Exception:  # noqa: BLE001 — docx не критичен (md главный)
             pass
     from . import export
-    export.export_protocol_files(p.job_id)  # zerkalo: vnutri try/except
+    export.export_protocol_files(p.job_id)  # зеркало: внутри try/except
     return True

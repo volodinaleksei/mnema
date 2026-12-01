@@ -46,15 +46,15 @@ def test_roster_in_user_prompt(replies):
                          roster="Ivanov I.I. — Nachal'nik otdela")
     user = replies[0][1]["content"]
     assert "Ivanov I.I. — Nachal'nik otdela" in user
-    assert "SPRAVOCHNIK UCHASTNIKOV" in user
+    assert "СПРАВОЧНИК УЧАСТНИКОВ" in user
 
 
 def test_no_roster_prompt_unchanged(replies):
     from mnema.core.llm_client import structure_transcript
     structure_transcript("0:00 Ivanov I.I.: privet", topic="Plan")
     user = replies[0][1]["content"]
-    assert "SPRAVOCHNIK" not in user
-    assert user.startswith("TEMA: Plan")
+    assert "СПРАВОЧНИК" not in user
+    assert user.startswith("ТЕМА: Plan")
 
 
 def test_roster_in_map_reduce_windows(replies, monkeypatch):

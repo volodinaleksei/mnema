@@ -1,11 +1,11 @@
-"""Kod dlya parolya vstrechi: pwd khranitsya kak pwd_ref, v logi ne pishetsya (6.2/HT-3).
+"""Код для пароля встречи: pwd хранится как pwd_ref, в логи не пишется (6.2/HT-3).
 
-v1 — prostoy reference-store v BDD-zavisimom fayle (ne git). Pri podklyuchenii
-vault prosto menyayetsya etot modul'.
+v1 — простой reference-store в БД-зависимом файле (не git). При подключении
+vault просто меняется этот модуль.
 
-Zapis' atomarnaya (temp + os.replace) i pod flock: parallel'nye store/delete
-(planirovschik + web API) nesut vse paroli vmeste — bez lokov last-writer-wins
-teryal entries, a nesmyvshiysya write mog prevratit' fayl v pustoy JSON.
+Запись атомарная (temp + os.replace) и под flock: параллельные store/delete
+(планировщик + web API) несут все пароли вместе — без локов last-writer-wins
+терял entries, а несмывшийся write мог превратить файл в пустой JSON.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def _store_path() -> Path:
 
 @contextmanager
 def _locked(path: Path):
-    """Kross-processnyy advisory-lock nad sosednim .lock faylom."""
+    """Кросс-процессный advisory-lock над соседним .lock файлом."""
     import fcntl
     lock_path = path.with_suffix(path.suffix + ".lock")
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -43,12 +43,12 @@ def _read(path: Path) -> dict:
     try:
         return json.loads(path.read_text())
     except (OSError, ValueError):
-        return {}  # pobytiy/pustoy fayl — nachaem s pustogo, ne padem
+        return {}  # побитый/пустой файл — начинаем с пустого, не падем
 
 
 def _write_locked(path: Path, data: dict) -> None:
     tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
-    # 0600 pri sozdanii (a ne chmod posle): okno chitaemosti parolen svoditsya k 0
+    # 0600 при создании (а не chmod после): окно читаемости паролей сводится к 0
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         with os.fdopen(fd, "w") as f:

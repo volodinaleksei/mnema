@@ -73,14 +73,14 @@ def test_quality_gate_rejects_dead_mic(db):
     from mnema.core.speaker import quality_gate
     p = _dead_silent_wav(Path(os.environ["DATA_DIR"]) / "dead.wav")
     ok, reason = quality_gate(p)
-    assert not ok and "tih" in reason
+    assert not ok and "тихий" in reason
 
 
 def test_quality_gate_rejects_low_snr(db):
     from mnema.core.speaker import quality_gate
     p = _hum_flat_wav(Path(os.environ["DATA_DIR"]) / "hum.wav")
     ok, reason = quality_gate(p)
-    assert not ok and "shum" in reason
+    assert not ok and "шум" in reason
 
 
 def test_quality_gate_accepts_loud_speech(db):
@@ -94,7 +94,7 @@ def test_quality_gate_rejects_short(db):
     from mnema.core.speaker import quality_gate
     p = _loud_speech_wav(Path(os.environ["DATA_DIR"]) / "short.wav", 0.5)
     ok, reason = quality_gate(p)
-    assert not ok and "korotko" in reason
+    assert not ok and "коротко" in reason
 
 
 # ---- K2: bez pyannote / pri otkazhe — None, ne hash-zaglushka ------------------
@@ -370,7 +370,7 @@ def test_recompute_collects_samples_and_clusters(db, monkeypatch):
         s.commit()
     from mnema.core.speaker_backfill import recompute_profile_embedding
     detail = recompute_profile_embedding(vid)
-    assert "1 zapisey + 1 klasteov" in detail
+    assert "1 записей + 1 кластеров" in detail
     with get_session() as s:
         v = s.get(VoiceProfile, vid)
         assert len(v.ref_embeddings) == 2

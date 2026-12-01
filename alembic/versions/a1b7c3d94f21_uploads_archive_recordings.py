@@ -1,4 +1,4 @@
-"""uploads: arhivnye zapisi (video/audio) + Job.source
+"""uploads: архивные записи (video/audio) + Job.source
 
 Revision ID: a1b7c3d94f21
 Revises: fe94ae55777e
@@ -26,7 +26,7 @@ def upgrade() -> None:
         batch_op.alter_column('zoom_meeting_id', existing_type=sa.String(length=64),
                               nullable=True)
 
-    # bayty faylov mogut prevyshat' 2 GB (arhivnye zapisi) -> BigInteger
+    # байты файлов могут превышать 2 GB (архивные записи) -> BigInteger
     with op.batch_alter_table('audio_files', schema=None) as batch_op:
         batch_op.alter_column('bytes', existing_type=sa.Integer(),
                               type_=sa.BigInteger(), existing_nullable=True)

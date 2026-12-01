@@ -1,7 +1,7 @@
 # GPU-override: docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
-# Trebuyutsya: NVIDIA driver + nvidia-container-toolkit na khoste.
-# Worker (diarizatsiya/ASR) perекluchaetsya na CUDA-obraz i ASR_DEVICE=cuda:0;
-# api/web-bot ostayutsya na lyogkom CPU-obraze.
+# Требуются: NVIDIA driver + nvidia-container-toolkit на хосте.
+# Worker (диаризация/ASR) переключается на CUDA-образ и ASR_DEVICE=cuda:0;
+# api/web-bot остаются на лёгком CPU-образе.
 
 services:
   worker:
@@ -10,10 +10,10 @@ services:
       dockerfile: docker/Dockerfile.python.gpu
     environment:
       - ASR_DEVICE=cuda:0
-      # whisper na GPU: float16 bystree float32 v ~2 raza, kachestvo tozhe
+      # whisper на GPU: float16 быстрее float32 в ~2 раза, качество тоже
       - WHISPER_COMPUTE_TYPE=float16
-      # diari v fp16 kleit raznykh govoriaschikh v odin klaster (poterya tochnosti
-      # embeddingov); kachestvo diarizatsii vazhnee skorosti
+      # диари в fp16 клеит разных говорящих в один кластер (потеря точности
+      # embedding'ов); качество диаризации важнее скорости
       - DIAR_FP16=0
     deploy:
       resources:

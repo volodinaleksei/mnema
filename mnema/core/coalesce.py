@@ -1,15 +1,15 @@
-"""Predvaritel'nyy probeg stenogrammy pered otobrazheniem/vygruzkoy (FT-usability).
+"""Предварительный пробег стенограммы перед отображением/выгрузкой (FT-usability).
 
-Ustranyaet artefakty raspoznavaniya v vide dlya pol'zovatelya:
-  1. Реплики без текста (VAD vydal segment, ASR ne rasponal -> text="").
-  2. Povtoryayushchiiesya odinakovye golosos: VAD rechet rech' po 15 s i po
-     pauzam, poetomu u odnogo govoryashchogo idut neskol'ko podryad stoek
-     "Golos 2 / Golos 2 / ...". Skleivaem sosednie segmenty odnogo govoryashchego
-     v odnu reperiku.
+Устраняет артефакты распознавания в виде для пользователя:
+  1. Реплики без текста (VAD выдал сегмент, ASR не распознал -> text="").
+  2. Повторяющиеся одинаковые голоса: VAD режет речь по 15 с и по
+     паузам, поэтому у одного говорящего идут несколько подряд строк
+     "Голос 2 / Голос 2 / ...". Склеиваем соседние сегменты одного говорящего
+     в одну реплику.
 
-BDD NE trogaetsya: syryye segmenty nuzhny dlya revizii operatorom, otklyucheniya
-segmentov i peremotki audio; chistka primenyaetsya tol'ko pri renderinge
-(stenogramma, protokoll md/docx, stranitsa protokola, vhod dlya LLM).
+БД НЕ трогается: сырые сегменты нужны для ревизии оператором, отключения
+сегментов и перемотки audio; чистка применяется только при рендеринге
+(стенограмма, протокол md/docx, страница протокола, вход для LLM).
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ DEFAULT_MIN_PART_COVERAGE = 0.35
 
 @dataclass
 class DisplaySegment:
-    """Sploshnaya reperika dlya rendera: t_start pervogo fragmenta, t_end poslednego."""
+    """Сплошная реплика для рендера: t_start первого фрагмента, t_end последнего."""
     speaker_id: str | None
     speaker_name: str | None
     t_start: float
@@ -40,20 +40,20 @@ class DisplaySegment:
 
 
 def speaker_display(seg) -> str:
-    """Otobrazhaemoe imya govoryashchego: imya iz profilya ili fallsbek "Golos N"."""
+    """Отображаемое имя говорящего: имя из профиля или фолбэк "Голос N"."""
     return seg.speaker_name or f"Голос {seg.speaker_id or '?'}"
 
 
 def _speaker_key(seg) -> tuple:
-    """Klyuch govoryashchogo dlya gruppirovki: imya vazhne klastera (posle
-    utochneniya imeni raznye klastery mogut stat' odnim chelovekom); bez imeni —
-    klaster diarizacii."""
+    """Ключ говорящего для группировки: имя важнее кластера (после
+    уточнения имени разные кластеры могут стать одним человеком); без имени —
+    кластер диаризации."""
     name = (seg.speaker_name or "").strip().lower()
     return ("name", name) if name else ("cluster", seg.speaker_id)
 
 
 def max_gap_s() -> float:
-    """Maksimal'nyy zazor mezhdu fragmentami dlja sliyanija (s)."""
+    """Максимальный зазор между фрагментами для слияния (с)."""
     raw = os.environ.get("COALESCE_MAX_GAP_S", "").strip()
     try:
         return float(raw) if raw else DEFAULT_MAX_GAP_S
@@ -78,7 +78,7 @@ def word_split_enabled() -> bool:
 def split_parts_by_turns(parts: list[dict], tl, min_cov: float) -> list[dict]:
     """Разрезать ASR-части по словам там, где меняется доминантный говорящий.
 
-    Части без слов (старые jobы / ASR без word timestamps) остаются как есть.
+    Части без слов (старые job'ы / ASR без word timestamps) остаются как есть.
     Слово с покрытием ниже min_cov (или без покрытия) остаётся за доминантным
     голосом всей части — мелкое наложение не режем. Смежные слова одного
     голоса склеиваются обратно, чтобы не дробить реплику по словам."""
@@ -108,9 +108,9 @@ def split_parts_by_turns(parts: list[dict], tl, min_cov: float) -> list[dict]:
         for w in ws:
             w0, w1 = float(w["s"]), float(w["e"])
             if w1 - w0 <= 1e-6:
-                # punktuaciya / pustoy tok s nulevoy dlitel'nost'yu: coverage
-                # na tochke raven nulyu, poetomu metku nasleduem u soseda
-                # (inache on raspadalsya by v otdel'nuyu repliku base-golosa)
+                # пунктуация / пустой ток с нулевой длительностью: coverage
+                # в точке равен нулю, поэтому метку наследуем у соседа
+                # (иначе он распался бы в отдельную реплику base-голоса)
                 labels.append(None)
                 continue
             lbl, ratio = tl.dominant(w0, w1)
@@ -190,7 +190,7 @@ def expand_segments(segments: list, turns: list | None = None) -> list:
     смена голоса без паузы попадает внутрь одного VAD-сегмента, и вся строка
     получала метку доминантного голоса (фразы второго человека писались от
     первого). Здесь строка разбивается по своим ASR-частям (segments.asr_json
-    — точные timeshampы фраз), голос каждой части определяется по turns
+    — точные таймстампы фраз), голос каждой части определяется по turns
     диаризации, имя берётся из сегментов-резидентов того же кластера.
 
     Без turns / без asr_json / при одном голосе на всех частях — без изменений."""
@@ -267,17 +267,17 @@ def _piece(seg, parts: list[dict], label: str | None, base: str | None,
 
 
 def coalesce_segments(segments: list) -> list[DisplaySegment]:
-    """Ubiraet pustye reperiki i skleivaet sosednie segmenty odnogo govoryashchego.
+    """Убирает пустые реплики и склеивает соседние сегменты одного говорящего.
 
-    Segmenty dolzhny byt' otsortirovany po t_start (kak vo vsekh vyklydayushchih
-    zachikah). Poryadok i vremya pervoy reperiki sohranyayutsya; pri sliyanii
-    t_end bereutsya iz poslednego fragmenta, needs_review — YESLI khotya by u
-    odnogo. Sliyanie tol'ko pri zazore ne bolee max_gap_s: replitu odnogo
-    govoryashchogo spustya bol'shuyu pauzu ostavlyaem otdel'noy reperikoy.
+    Сегменты должны быть отсортированы по t_start (как во всех вызывающих
+    местах). Порядок и время первой реплики сохраняются; при слиянии
+    t_end берётся из последнего фрагмента, needs_review — ЕСЛИ хотя бы у
+    одного. Слияние только при зазоре не более max_gap_s: реплику одного
+    говорящего спустя большую паузу оставляем отдельной репликой.
     """
     gap_limit = max_gap_s()
     out: list[DisplaySegment] = []
-    last_end: float | None = None  # t_end predydushchego syrogo segmenta (s textom)
+    last_end: float | None = None  # t_end предыдущего сырого сегмента (с текстом)
     for seg in segments:
         text = (seg.text or "").strip()
         if not text:

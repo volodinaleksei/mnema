@@ -364,7 +364,7 @@ window.toast=function(text,kind){
 })();
 </script>
 <script>
-// Mobil'nyy sadzhebar: gamburger otkryvaet men'yu-panel' pover konspekta.
+// Мобильный сайдбар: гамбургер открывает меню-панель поверх конспекта.
 (function(){
   var body=document.body, btn=document.getElementById('navToggle'),
       back=document.getElementById('navBack');
@@ -382,10 +382,10 @@ window.toast=function(text,kind){
 })();
 </script>
 <script>
-// Polnost'yu kastomnyy popup dlya input[type="datetime-local"]:
-// rodnoy popup Chrome zakryt (mousedown preventDefault + skrytaya ikonka),
-// otkryvaetsya svoy: kalendar daty + kolonki chasov i minut (kratno 5).
-// Znachenie vyvoditsya v skrytyy rodnoy input v formate YYYY-MM-DDTHH:MM.
+// Полностью кастомный popup для input[type="datetime-local"]:
+// родной popup Chrome закрыт (mousedown preventDefault + скрытая иконка),
+// открывается свой: календарь даты + колонки часов и минут (кратно 5).
+// Значение выводится в скрытый родной input в формате YYYY-MM-DDTHH:MM.
 (function(){
   function pad(n){return String(n).padStart(2,'0');}
   var MONTHS=['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
@@ -484,7 +484,7 @@ window.toast=function(text,kind){
   document.addEventListener('keydown',function(e){
     if(cur && panel && !panel.hidden && e.key==='Escape') close();
   });
-  // esli vremya vveli s klaviatury v rodnom inpucie - Owkruglyaem do 5
+  // если время ввели с клавиатуры в родном инпуте — округляем до 5
   document.addEventListener('change',function(e){
     var t=e.target;
     if(t && t.matches && t.matches('input[type="datetime-local"]') && t!==cur){

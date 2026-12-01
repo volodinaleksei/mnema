@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Politika blokirovki deploya po rezultatu proveryki aktivnykh zapisey.
+# Политика блокировки deploy по результату проверки активных записей.
 #
-# Neizvestnoe sostojanie (API ne otvechal / otvet ne razobran / net parserta)
-# blokiruet deploj na ravnih s aktivnymi zapisjami: imenno pri upavshem API
-# vseh bolee veroyatna zhivaya vstrecha, kotoryu `--force-recreate web-bot`
-# ubyet. Escape-hatch edinyy: FORCE_DEPLOY=1 prodolzhayet pri lyubom rc.
+# Неизвестное состояние (API не отвечал / ответ не разобран / нет парсера)
+# блокирует deploy наравне с активными записями: именно при упавшем API
+# всего более вероятна живая встреча, которую `--force-recreate web-bot`
+# убьёт. Escape-hatch единственный: FORCE_DEPLOY=1 продолжает при любом rc.
 
 # guard_should_stop <rc> <force>
-#   rc    — kod vykhoda proveryki: 0 net aktivnykh, 1 est', >1 neizvestno
-#   force — "1" esli FORCE_DEPLOY=1
-# Vozvrat: 0 — ostanovit' deploj, 1 — prodolzhit'.
+#   rc    — код выхода проверки: 0 нет активных, 1 есть, >1 неизвестно
+#   force — "1" если FORCE_DEPLOY=1
+# Возврат: 0 — остановить deploy, 1 — продолжить.
 guard_should_stop() {
     local rc="$1" force="$2"
     [ "$rc" = "0" ] && return 1

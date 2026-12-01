@@ -7,9 +7,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY requirements.txt requirements-asr.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-# Tyazhelye ASR-diarizatsii zavisimosti (torch/pyannote/faster-whisper):
-# sloy PERED kodom, chtoby rebuild koda ne persobiral ikh.
-# USTANAVLIVAYUTSYA PO TREBOVANIYU: docker build --build-arg WITH_ASR=1
+# Тяжёлые зависимости ASR-диаризации (torch/pyannote/faster-whisper):
+# слой ПЕРЕД кодом, чтобы rebuild кода не пересобирал их.
+# УСТАНАВЛИВАЮТСЯ ПО ТРЕБОВАНИЮ: docker build --build-arg WITH_ASR=1
 ARG WITH_ASR=0
 RUN if [ "$WITH_ASR" = "1" ]; then pip install --no-cache-dir -r requirements-asr.txt; fi
 

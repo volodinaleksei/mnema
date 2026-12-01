@@ -6,20 +6,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 COPY web-bot/package.json web-bot/package-lock.json ./
-# npm ci: reproducible-ustanovka po lockfile (ranshe npm install tyagel
-# noveyschie versii na kazhdom rebuild-e, i razvorovannyy tranzitivnyy
-# paket popadal by v obraz, kotoryy kidaet zhivyye Zoom-vstrechi)
+# npm ci: воспроизводимая установка по lockfile (раньше npm install тянул
+# новейшие версии на каждом rebuild'е, и подменённый транзитивный
+# пакет попадал бы в образ, который кидает живые Zoom-встречи)
 RUN npm ci && npx playwright install --with-deps chromium
 
 COPY web-bot/src ./src
 COPY templates ./templates
 
-# VNC-sessii: odin postoyannyy ekran nastroyki (:99/:6080) + individual'nyye
-# ekrany vstrech (:99+slot/:6080+slot) — vsrc/vnc_manager.js. Stek
-# Xvfb/x11vnc/websockify podnimayet sam menedzher (setup-podnimaetsya pri
-# starte, job-streki — pri zahode v vstrechu). reCAPTCHA (FT §12: reshaet
-# tol'ko chelovek) prokhoditsya cherno individual'nyy ekran vstrechi.
-# Vneshniye 8080+slot -> vnutrenniye 6080+slot (docker-compose).
+# VNC-сессии: один постоянный экран настройки (:99/:6080) + индивидуальные
+# экраны встреч (:99+slot/:6080+slot) — см. src/vnc_manager.js. Стек
+# Xvfb/x11vnc/websockify поднимает сам менеджер (setup-поднимается при
+# старте, job-треки — при заходе в встречу). reCAPTCHA (FT §12: решает
+# только человек) проходится через индивидуальный экран встречи.
+# Внешние 8080+slot -> внутренние 6080+slot (docker-compose).
 ENV DISPLAY=:99
 EXPOSE 6080-6100
 CMD ["bash", "-lc", "node src/index.js"]

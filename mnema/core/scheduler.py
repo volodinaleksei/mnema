@@ -1,7 +1,7 @@
-"""Local'noye raskhanie vstrech (FT-3a) na APScheduler + import .ics.
+"""Локальное расписание встреч (FT-3a) на APScheduler + import .ics.
 
-Planirovshchik — tread' vnutri protsessa api (6.4). Postanovka Job:
-za BOT_PREJOIN_SECONDS do start_at. Bez Zoom API.
+Планировщик — поток внутри процесса api (6.4). Постановка Job:
+за BOT_PREJOIN_SECONDS до start_at. Без Zoom API.
 """
 from __future__ import annotations
 
@@ -119,8 +119,8 @@ def parse_ics(text: str, *, require_link: bool = True,
 
 
 def schedule_job_for(job_id: int) -> None:
-    """Postavit' v ochered' zapuska: za BOT_PREJOIN do start_at (ili srazu)."""
-    from . import jobs_launch  # lok. import dlya uniklanija cikla
+    """Поставить в очередь запуска: за BOT_PREJOIN до start_at (или сразу)."""
+    from . import jobs_launch  # лок. import для избежания цикла
     with get_session() as s:
         job = s.get(Job, job_id)
         start_at = job.start_at
@@ -133,18 +133,18 @@ def schedule_job_for(job_id: int) -> None:
             # SQLite вернёт start_at наивным: записан он всегда aware UTC
             # (web/API переводят локальный ввод в UTC до записи), значит
             # наивное значение из БД — это UTC, а НЕ локальное время.
-            # Повторный local_to_utc сдвигал запуск на -3ч (vstrecha 56/57).
+            # Повторный local_to_utc сдвигал запуск на -3ч (встреча 56/57).
             start_at = start_at.replace(tzinfo=dt.timezone.utc)
         run_at = max(start_at - dt.timedelta(seconds=prejoin), nowts)
     jobs_launch.enqueue_launch(job_id, run_at)
 
 
 def reschedule_missed_jobs() -> int:
-    """Vosstanovlenie posle restarta api: in-memory APScheduler teryaet
-    odozhennye zapiski launch:*, rposeskhaem ih zanovo dlya vseh scheduled job.
+    """Восстановление после рестарта api: in-memory APScheduler теряет
+    отложенные записки launch:*, расписваем их заново для всех scheduled job.
 
-    Prossrochennye start_at gaydut srazu (schedule_job_for ogranichivaet
-    run_at = max(start_at - prejoin, now)): bot zaidyot v idushchuyu vstrechu.
+    Просроченные start_at идут сразу (schedule_job_for ограничивает
+    run_at = max(start_at - prejoin, now)): бот зайдёт в идущую встречу.
     """
     with get_session() as s:
         ids = [j.id for j in s.execute(
@@ -152,7 +152,7 @@ def reschedule_missed_jobs() -> int:
     for jid in ids:
         try:
             schedule_job_for(jid)
-        except Exception:  # noqa: BLE001 — odna upavshaya job ne lonit rest
+        except Exception:  # noqa: BLE001 — одна упавшая job не ронит остальное
             continue
     return len(ids)
 
@@ -164,7 +164,7 @@ def get_scheduler() -> BackgroundScheduler:
     global _scheduler
     if _scheduler is None:
         from .tz import app_tz
-        # cron (digest 09:00, health 09:00) — po lokal'nomu poyasu, ne po UTC
+        # cron (digest 09:00, health 09:00) — по локальному поясу, не по UTC
         _scheduler = BackgroundScheduler(timezone=app_tz())
     return _scheduler
 
@@ -179,7 +179,7 @@ def start_default_jobs() -> None:
     if digest:
         sch.add_job(digest_job, CronTrigger.from_crontab(digest),
                     id="alert_digest", replace_existing=True)
-    # ezhechasy: review timeouts + dispatch uedomebleniy
+    # ежечасно: review timeouts + dispatch уведомлений
     sch.add_job(maintenance_job, "interval", minutes=5, id="maintenance",
                 replace_existing=True)
     # почта: тик раз в минуту, реальный интервал — MAIL_POLL_MIN
@@ -206,7 +206,7 @@ def mail_sync_job() -> None:
 
 
 def session_health_job() -> None:
-    """Health-check Zoom-sessii (FT-24): proverka cherez web-bot queue."""
+    """Health-check Zoom-сессии (FT-24): проверка через web-bot queue."""
     from . import jobs_launch
     jobs_launch.request_session_healthcheck()
 
@@ -222,52 +222,52 @@ def maintenance_job() -> None:
     from .uploads import gc_stale_uploads
     try:
         review_timeout_check()
-    except Exception:  # noqa: BLE001 — odin shag ne dolzhen propuskat' ostal'nyye
+    except Exception:  # noqa: BLE001 — один шаг не должен пропускать остальные
         log.exception("review_timeout_check failed")
     try:
         expire_confirm_end_requests()
-    except Exception:  # noqa: BLE001 — expiry ne dolzhen lonit' maintenance
+    except Exception:  # noqa: BLE001 — expiry не должен ронить maintenance
         log.exception("expire_confirm_end_requests failed")
     try:
         stalled_launching_watch()
-    except Exception:  # noqa: BLE001 — watchdog ne dolzhen lonit' maintenance
+    except Exception:  # noqa: BLE001 — watchdog не должен ронить maintenance
         log.exception("stalled_launching_watch failed")
     try:
         stalled_recording_watch()
-    except Exception:  # noqa: BLE001 — watchdog ne dolzhen lonit' maintenance
+    except Exception:  # noqa: BLE001 — watchdog не должен ронить maintenance
         pass
     try:
         stalled_processing_watch()
-    except Exception:  # noqa: BLE001 — P1-1: sweeper ne lonit maintenance
+    except Exception:  # noqa: BLE001 — P1-1: sweeper не ронит maintenance
         log.exception("stalled_processing_watch failed")
     try:
         NotifyService().dispatch_pending()
-    except Exception:  # noqa: BLE001 — otkaz SMTP/rendera ne lonit ostatok tika
+    except Exception:  # noqa: BLE001 — отказ SMTP/рендера не ронит остаток тика
         log.exception("dispatch_pending failed")
     try:
         from .jobs_launch import drain_pending_commands
         drain_pending_commands()
-    except Exception:  # noqa: BLE001 — P3-18: fallback-kanal ne lonit maintenance
+    except Exception:  # noqa: BLE001 — P3-18: fallback-канал не ронит maintenance
         log.exception("drain_pending_commands failed")
     try:
         gc_stale_uploads()
-    except Exception:  # noqa: BLE001 — GC ne dolzhen lonit' maintenance
+    except Exception:  # noqa: BLE001 — GC не должен ронить maintenance
         pass
     try:
         retention_purge()
-    except Exception:  # noqa: BLE001 — P2-6: retention ne lonit maintenance
+    except Exception:  # noqa: BLE001 — P2-6: retention не ронит maintenance
         log.exception("retention_purge failed")
     try:
         from .export import retry_pending_exports
         retry_pending_exports()
-    except Exception:  # noqa: BLE001 — export ne dolzhen lonit' maintenance
+    except Exception:  # noqa: BLE001 — export не должен ронить maintenance
         pass
 
 
 def import_ics(text: str) -> int:
-    """Import VEVENTov v Joby. P3-17: sobytiya s UID, kotoryy uzhe v BDD,
-    propuskayutsya (dedup) — poves' odin kalendar dva raza i ne poluchi
-    dubley. Bez UID (redkiy generators) — kak ran'she, sozdyaetsya."""
+    """Import VEVENT'ов в Job'ы. P3-17: события с UID, который уже в БД,
+    пропускаются (dedup) — повесь один календарь два раза и не получи
+    дублей. Без UID (редкий generators) — как раньше, создаётся."""
     from .jobs_api import create_job
     from sqlalchemy import select as _select
     from .models import Job
@@ -290,10 +290,10 @@ def import_ics(text: str) -> int:
                 known_uids.add(uid)
             count += 1
             del job
-        except Exception as e:  # noqa: BLE001 — propuskaem nekorrektnye sobytiya
-            log.warning("ics: propushcheno sobytie %r (%s): %s",
+        except Exception as e:  # noqa: BLE001 — пропускаем некорректные события
+            log.warning("ics: пропущено событие %r (%s): %s",
                         ev.get("topic"), ev.get("uid"), e)
             continue
     if skipped:
-        log.info("ics: propushcheno dubley po UID: %s", skipped)
+        log.info("ics: пропущено дублей по UID: %s", skipped)
     return count

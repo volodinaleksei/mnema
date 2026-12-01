@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Proverka aktivnykh zapisey (zhivykh vstrech web-bot) po otvetu GET /api/jobs.
+# Проверка активных записей (живых встреч web-bot) по ответу GET /api/jobs.
 #
-# Vkhod: JSON-spisok jobov — filim argumentom ili so stdin ("-").
-# Vykhod: 0 — aktivnykh net; 1 — yest' aktivnyye (pechatayet ih v stdout);
-#         2 — vvod ne chitaetsya / ne spiskom (API ne otvechal).
+# Вход: JSON-список job — файлом аргументом или со stdin ("-").
+# Выход: 0 — активных нет; 1 — есть активные (печатает их в stdout);
+#         2 — ввод не читается / не списком (API не отвечал).
 #
-# Aktivnyye statusy: launching, recording, uploading — v nikh web-bot derzhit
-# zhivoy brauzer, a `compose up -d --force-recreate web-bot` ubyet ego poserede
-# vstrechi (обрыв записи посреди встречи).
-# P1-2: + processing — `--force-recreate worker` uryvaet ASR/Diarizatsiyu na GPU
-# posered konveyera; job zavisal v processing bez vosstanovleniya.
+# Активные статусы: launching, recording, uploading — в них web-bot держит
+# живой браузер, а `compose up -d --force-recreate web-bot` убьёт его посреди
+# встречи (обрыв записи посреди встречи).
+# P1-2: + processing — `--force-recreate worker` рвёт ASR/диаризацию на GPU
+# посреди конвейера; job зависал в processing без восстановления.
 set -euo pipefail
 
 src="${1:--}"

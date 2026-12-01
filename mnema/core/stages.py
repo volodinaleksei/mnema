@@ -1,9 +1,9 @@
-"""Sborka etapov konveyera dlya otobrazheniya v web-interfeyse.
+"""Сборка этапов конвейера для отображения в web-интерфейсе.
 
-Etapy vyvoditsya iz zhurnala SessionEvent + tekushchego statusa joba;
-sostoyaniya: done | running | pending | skipped | failed.
-Logika vyvoderesistente: dlya starykh jobov (bez sobytiy asr_start/llm_start
-it.d.) sostoyanie vnovitsya po minimumu iz dostupnykh priznakov.
+Этапы выводятся из журнала SessionEvent + текущего статуса job'а;
+состояния: done | running | pending | skipped | failed.
+Логика вывода резистентна: для старых job'ов (без событий asr_start/llm_start
+и т.д.) состояние выводится по минимуму из доступных признаков.
 """
 from __future__ import annotations
 
@@ -177,8 +177,8 @@ def build_stages(job_id: int) -> list[dict]:
     else:
         states["split"] = "pending"
 
-    # LLM idet POSLE opredeleniya golosov: pri otkrytom review on eshche nie
-    # zapuskalsya (pending), krome starykh jobov s uzhe gotovym protokolom.
+    # LLM идет ПОСЛЕ определения голосов: при открытом review он еще не
+    # запускался (pending), кроме старых job'ов с уже готовым протоколом.
     if proto_structured or has("llm_done") or (
             status in ("awaiting_review", "done")) and proto:
         states["llm"] = "done"
@@ -221,7 +221,7 @@ def build_stages(job_id: int) -> list[dict]:
 
 
 def running_stage_title(job_id: int) -> str | None:
-    """Zagolovok tekushchego (running) etapa dlya podrobnogo statusa."""
+    """Заголовок текущего (running) этапа для подробного статуса."""
     for st in build_stages(job_id):
         if st["state"] == "running":
             return st["title"]

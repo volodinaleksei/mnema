@@ -1,10 +1,10 @@
-"""Normalizaciya ssylok-priglasheniy Zoom (FT-1) + strukturnye prizey sbota (FT-5)."""
+"""Нормализация ссылок-приглашений Zoom (FT-1) + структурные причины сбоя (FT-5)."""
 from __future__ import annotations
 
 import re
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse
 
-# FT-5: strukturnye prizey, kotorye NE retrayutsya
+# FT-5: структурные причины, которые НЕ ретраятся
 STRUCTURAL_FAIL_REASONS = frozenset({
     "zoom_requires_rtms", "auth_session_missing", "waiting_room_stuck",
 })
@@ -19,10 +19,10 @@ _RE_PMN = re.compile(r"zoom\.us/my/([\w.\-]+)")
 
 
 def _zoom_host_ok(u) -> bool:
-    """Khoch tol'ko zoom.us (ili ego poddomen) po http(s). Bez etoy proverki
-    regexy nahodili 'zoom.us/j/<cifry>' v lyubom meste stroki: ssylka na
-    chuzhoy host (v t.ch. file:// ili vnutrenniy adres) prohodila validatsiyu,
-    i web-bot otkryval eyo brauzerom s zalognennoy Zoom-sessiey."""
+    """Хоть только zoom.us (или его поддомен) по http(s). Без этой проверки
+    регексы находили 'zoom.us/j/<цифры>' в любом месте строки: ссылка на
+    чужой host (в т.ч. file:// или внутренний адрес) проходила валидацию,
+    и web-bot открывал её браузером с залогиненной Zoom-сессией."""
     if u.scheme not in ("http", "https"):
         return False
     host = (u.hostname or "").lower()
@@ -30,9 +30,9 @@ def _zoom_host_ok(u) -> bool:
 
 
 def extract_meeting_id(link_or_id: str) -> tuple[str, str | None]:
-    """Vozvrachaet (meeting_id, pwd) iz ssylki-priglasheniya ili syrogo id.
+    """Возвращает (meeting_id, pwd) из ссылки-приглашения или сырого id.
 
-    Dlya PMN-ssilok (zoom.us/my/<name>) meeting_id = 'my/<name>'.
+    Для PMN-ссылок (zoom.us/my/<name>) meeting_id = 'my/<name>'.
     """
     s = link_or_id.strip()
     if re.fullmatch(r"\d{9,11}", s):
@@ -54,7 +54,7 @@ def extract_meeting_id(link_or_id: str) -> tuple[str, str | None]:
 
 
 def link_valid(candidate: str) -> bool:
-    """True esli strokeka - korektnaya ssylka Zoom ili syroi ID vstrechi."""
+    """True если строчка - корректная ссылка Zoom или сырой ID встречи."""
     try:
         extract_meeting_id(candidate or "")
         return True
@@ -63,10 +63,10 @@ def link_valid(candidate: str) -> bool:
 
 
 def normalize_join_link(link: str) -> str:
-    """Ssylka bez parolya dlya hrineniya (pwd - v secrets store).
+    """Ссылка без пароля для хранения (pwd - в secrets store).
 
-    Ssylka bez skhemy (us04web.zoom.us/j/...) normalizuyetsya v https-URL;
-    chistyy nomer vstrechi ostayetsya kak est' (u nego net query)."""
+    Ссылка без схемы (us04web.zoom.us/j/...) нормализуется в https-URL;
+    чистый номер встречи остаётся как есть (у него нет query)."""
     if not link:
         return link
     s = link.strip()

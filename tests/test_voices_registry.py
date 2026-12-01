@@ -403,7 +403,7 @@ def test_recompute_profile_embedding_from_sample(db_voice, monkeypatch):
         s.commit()
     from mnema.core.speaker_backfill import recompute_profile_embedding
     detail = recompute_profile_embedding(vid)
-    assert "1 zapisey" in detail
+    assert "1 записей" in detail
     with get_session() as s:
         assert s.get(VoiceProfile, vid).embedding == [0.0, 1.0]
 

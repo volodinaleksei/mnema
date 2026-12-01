@@ -1,8 +1,8 @@
-"""Sostoyanie capabilities (FT-39): computed + leshchevy health-probe s cooldown.
+"""Состояние capabilities (FT-39): computed + лёгкий health-probe с cooldown.
 
-not_configured: URL pust; configured: URL zadan;
-misconfigured: URL zadan, no probe ne otvechaet.
-probe: GET /models (llm), GET /models ili /health (asr) — deshevo.
+not_configured: URL пуст; configured: URL задан;
+misconfigured: URL задан, но probe не отвечает.
+probe: GET /models (llm), GET /models или /health (asr) — дёшево.
 """
 from __future__ import annotations
 

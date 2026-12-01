@@ -9,9 +9,9 @@ import mnema.core.models
 
 config = context.config
 if config.config_file_name is not None:
-    # bez flaga fileConfig glushit uzhe sozdannye prilozheniem loggery
-    # (disable_existing_loggers po default True): v-process zapusk (testy,
-    # utility) loseval loggery 'mnema.*' molchal'nymi
+    # без флага fileConfig глушит уже созданные приложением логгеры
+    # (disable_existing_loggers по умолчанию True): в процессе запуск (тесты,
+    # утилиты) ловил логгеры 'mnema.*' молчаливыми
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 config.set_main_option("sqlalchemy.url", os.environ.get("DATABASE_URL", "sqlite:////tmp/alembic_dev.sqlite"))
 target_metadata = Base.metadata

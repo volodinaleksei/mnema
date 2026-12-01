@@ -1,4 +1,4 @@
-"""CRUD predopredelennyh ssylok Zoom (vybor iz menyu pri sozdanii vstrechi)."""
+"""CRUD предопределённых ссылок Zoom (выбор из меню при создании встречи)."""
 from __future__ import annotations
 
 from sqlalchemy import select
@@ -45,7 +45,7 @@ def delete_preset(preset_id: int) -> bool:
 
 
 def get_preset_join(preset_id: int) -> tuple[str, str | None] | None:
-    """(meeting_link, pwd) dlya sozdaniya vstrechi iz preseta."""
+    """(meeting_link, pwd) для создания встречи из пресета."""
     with get_session() as s:
         preset = s.get(PresetLink, preset_id)
         if preset is None:

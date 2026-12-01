@@ -91,19 +91,19 @@
 {% block scripts %}
 <script>
 {% if active %}
-// Avtoobnovlenie paneli, poka idut aktivnye zapisi
+// Автообновление панели, пока идут активные записи
 setTimeout(function () { location.reload(); }, 10000);
 {% endif %}
 function openVncUrl(data) {
   const st = document.getElementById('setup-vnc-status');
-  if (data && data.url) {           // zhivaya sessiya — srazu otkryvaem
+  if (data && data.url) {           // живая сессия — сразу открываем
     window.open(data.url, '_blank');
     setTimeout(function () { location.reload(); }, 2000);
-  } else if (data && data.queued) { // sozdano, no eshchyo nie zhivaya
-    if (st) st.textContent = 'Ekran sozdayetsya… otkroyte povtornuyu cherez 3 s';
+  } else if (data && data.queued) { // создано, но ещё не живая
+    if (st) st.textContent = 'Экран создаётся… откройте повторно через 3 с';
     setTimeout(function () { location.reload(); }, 3000);
   } else if (st) {
-    st.textContent = 'Menedzher VNC niedostupen (web-bot/redis nie otvechayut)';
+    st.textContent = 'Менеджер VNC недоступен (web-bot/redis не отвечают)';
   }
 }
 function postVnc(path, btnId, stId) {

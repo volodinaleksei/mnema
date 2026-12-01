@@ -1,7 +1,7 @@
-"""Start Job: peredacha v web-bot cherez redis, kontrol' zapuskov.
+"""Start Job: передача в web-bot через redis, контроль запусков.
 
-web-bot vylechivaet ochered' mnema:launch; vypolnyaet zahod i pishet statusy
-obratno po REST api (POST /api/jobs/{id}/events i PATCH status — vnutrennie
+web-bot вычитывает очередь mnema:launch; выполняет заход и пишет статусы
+обратно по REST api (POST /api/jobs/{id}/events и PATCH status — внутренние
 endpoints).
 """
 from __future__ import annotations
@@ -23,15 +23,15 @@ SALVAGE_QUEUE_KEY = "mnema:salvage"
 
 
 def room_busy_gate_enabled() -> bool:
-    """kill-switch ROOM_BUSY_GATE (po_umolchaniju vklyuchen)."""
+    """kill-switch ROOM_BUSY_GATE (по умолчанию включён)."""
     return os.environ.get("ROOM_BUSY_GATE", "1").strip() != "0"
 
 
 def find_room_busy(job_id: int) -> tuple[int, str] | None:
-    """Drugoy aktivnyy job (launching/recording) v TOY ZHE komnate (tot zhe
-    zoom_meeting_id) — nositel zanyatosti. Vozvrat (busy_job_id, status) ili
-    None. Sboy BDD schitaetsya «komnata svoboda» (fail-open): ne dolzhen
-    blokirovat' zapusk."""
+    """Другой активный job (launching/recording) в ТОЙ ЖЕ комнате (тот же
+    zoom_meeting_id) — носитель занятости. Возврат (busy_job_id, status) или
+    None. Сбой БД считается «комната свободна» (fail-open): не должен
+    блокировать запуск."""
     from sqlalchemy import select
     try:
         with get_session() as s:
@@ -46,20 +46,20 @@ def find_room_busy(job_id: int) -> tuple[int, str] | None:
                 .order_by(Job.id).limit(1)
             ).first()
             return (busy.id, busy.status) if busy is not None else None
-    except Exception:  # noqa: BLE001 — net BDD/ne popali v zapros: ne blokiruem
+    except Exception:  # noqa: BLE001 — нет БД/не попали в запрос: не блокируем
         return None
 
 
 def fail_if_room_busy(job_id: int) -> bool:
-    """Gate zapuska: v komnate uzhe pishet drugaya vstrecha — vtornoy agent
-    v neye ne zakhodit. Novaya job failitsya s fail_reason=room_busy (pishem
-    operatoru); True — zapusk gasit', push delayat' nelzya.
+    """Gate запуска: в комнате уже пишет другая встреча — второй агент
+    в неё не заходит. Новая job фейлится с fail_reason=room_busy (пишем
+    оператору); True — запуск гасим, push делать нельзя.
 
-    Typichniy sluchay: predydushchiy sozvon zatyanut i nash zhe bot sidit v
-    nem do tishiny (silenceEndTimeoutMin) — vtoroy zahod v tuzhe komnatu lish
-    isportil by obe zapisi (dva mikrofona, odin zvuk, diarizaciya/split vsyo
-    pereputaet). Skhozhie vstrechi podryad v odnoy komnate pozde razberezaet
-    split.py po graniatsam, esli eto odna nepreeryvnaya zapis'."""
+    Типичный случай: предыдущий созвон затянут и наш же бот сидит в
+    нём до тишины (silenceEndTimeoutMin) — второй заход в ту же комнату лишь
+    испортил бы обе записи (два микрофона, один звук, диаризация/split всё
+    перепутает). Схожие встречи подряд в одной комнате позже разберёт
+    split.py по границам, если это одна непрерывная запись."""
     if not room_busy_gate_enabled():
         return False
     busy = find_room_busy(job_id)
@@ -72,37 +72,37 @@ def fail_if_room_busy(job_id: int) -> bool:
                    error=f"комната занята: встреча #{busy_id} уже идёт "
                          f"({busy_status}) — второй агент не заходит")
     except ValueError:
-        pass  # status uzhe smenilsya (napimer cancelled) — push vs ravno ne nuzhen
-    except Exception:  # noqa: BLE001 — sboy BDD pri perehode: ne lonim scheduler,
-        import logging    # no i ne pishem v ochered' (agent vsyo ravno ne nuzhen)
+        pass  # status уже сменился (например cancelled) — push всё равно не нужен
+    except Exception:  # noqa: BLE001 — сбой БД при переходе: не роняем scheduler,
+        import logging    # но и не пишем в очередь (агент всё равно не нужен)
         logging.getLogger("mnema.jobs_launch").exception(
-            "room_busy: ne udalos' pometit' job %s failed (zanyat vstrechey %s)",
+            "room_busy: не удалось пометить job %s failed (занят встречей %s)",
             job_id, busy_id)
     return True
 
 
 def _job_is_scheduled(job_id: int) -> bool:
-    """Zapuskat' mozhno tol'ko status scheduled. Zashchita ot otmenennoj/
-    uzhe zapushchennoj vstrechi: date-job APScheduler perezhivaet cancel."""
+    """Запускать можно только status scheduled. Защита от отменённой/
+    уже запущенной встречи: date-job APScheduler переживает cancel."""
     try:
         with get_session() as s:
             job = s.get(Job, job_id)
             return job is not None and job.status == "scheduled"
-    except Exception:  # noqa: BLE001 — net BDD: ne pushat' vslepuu
+    except Exception:  # noqa: BLE001 — нет БД: не пушить вслепую
         return False
 
 
 def _push_launch(job_id: int, run_at: dt.datetime,
                  remaining: int) -> None:
-    """Odna popytka push + (P1-3) retry cherez 60 s pri redis-blip. Vmesto
-    byvshego `except: pass` (tihaya poterya vstrechi): poka ostalis' popytki —
-    peresozdayem APScheduler-datejob; posle исcherpaniya — fallback v
-    pending_commands (maintenance.drain dostavit, kogda redis ozhivet) i
-    gromkiy log."""
+    """Одна попытка push + (P1-3) retry через 60 s при redis-blip. Вместо
+    бывшего `except: pass` (тихая потеря встречи): пока остались попытки —
+    пересоздаём APScheduler-datejob; после исчерпания — fallback в
+    pending_commands (maintenance.drain доставит, когда redis оживёт) и
+    громкий log."""
     import logging
     log = logging.getLogger("mnema.jobs_launch")
     if not _job_is_scheduled(job_id):
-        log.info("launch #%s: status ne scheduled — push otmenen", job_id)
+        log.info("launch #%s: status не scheduled — push отменён", job_id)
         return
     if fail_if_room_busy(job_id):
         return
@@ -110,8 +110,8 @@ def _push_launch(job_id: int, run_at: dt.datetime,
                    {"job_id": job_id, "run_at": run_at.isoformat()}):
         return
     if remaining > 1:
-        log.warning("launch #%s: redis nedostupen, popytka re-push cherez 60 s "
-                    "(ostalos' %s)", job_id, remaining - 1)
+        log.warning("launch #%s: redis недоступен, попытка re-push через 60 s "
+                    "(осталось %s)", job_id, remaining - 1)
         from .scheduler import get_scheduler
         try:
             get_scheduler().add_job(
@@ -120,26 +120,26 @@ def _push_launch(job_id: int, run_at: dt.datetime,
                 id=f"launch:{job_id}:retry", replace_existing=True,
                 kwargs={"job_id": job_id, "run_at": run_at,
                         "remaining": remaining - 1})
-        except Exception:  # noqa: BLE001 — net shtatelera: idём v fallback
+        except Exception:  # noqa: BLE001 — нет планировщика: идём в fallback
             _fallback_command("launch", job_id,
                               "push исчерпан: нет планировщика")
-            log.error("launch #%s: net APScheduler — fallback v BDD", job_id)
+            log.error("launch #%s: нет APScheduler — fallback в БД", job_id)
     else:
         _fallback_command("launch", job_id,
-                          f"push исчерпан ({remaining} popytok)")
-        log.error("launch #%s: redis nedostupen 30 popytok — pereneseno v "
-                  "pending_commands (budet dostavlen pri vosstanovlenii)",
+                          f"push исчерпан ({remaining} попыток)")
+        log.error("launch #%s: redis недоступен 30 попыток — перенесено в "
+                  "pending_commands (будет доставлено при восстановлении)",
                   job_id)
 
 
 def enqueue_launch(job_id: int, run_at: dt.datetime) -> bool:
-    """Start po vremeni: esli vremya nastupilo — pryamo v redis-list (s retry);
-    inache — APScheduler (v api) vyzovet _push_launch v nuzhnoye vremya.
+    """Start по времени: если время наступило — прямо в redis-list (с retry);
+    иначе — APScheduler (в api) вызовет _push_launch в нужное время.
 
-    Pered kazhdym real'nym push — gate komnaty (fail_if_room_busy): esli k
-    momentu starta komnata zanyata nashey zhe idushchey zapisyu, job failitsya
-    i v ochered' NE popadaet. P1-3: otkaz redis bol'she ne tishiy loss —
-    _push_launch peresozdayaet sebya s retry."""
+    Перед каждым реальным push — gate комнаты (fail_if_room_busy): если к
+    моменту старта комната занята нашей же идущей записью, job фейлится
+    и в очередь НЕ попадает. P1-3: отказ redis больше не тихая потеря —
+    _push_launch пересоздаёт себя с retry."""
     if not _job_is_scheduled(job_id):
         return False
     now = dt.datetime.now(dt.timezone.utc)
@@ -151,8 +151,8 @@ def enqueue_launch(job_id: int, run_at: dt.datetime) -> bool:
         if _queue_push(LAUNCH_QUEUE_KEY,
                        {"job_id": job_id, "run_at": run_at.isoformat()}):
             return True
-        # redis-blip na srazu-starte: ne teryaem, plan retry (esli APScheduler
-        # est'; v worker-immediate ego net → togda True no tishye, no log v push)
+        # redis-blip на старте сразу: не теряем, план retry (если APScheduler
+        # есть; в worker-immediate его нет → тогда True но тихо, но log в push)
         from .scheduler import get_scheduler
         try:
             get_scheduler().add_job(
@@ -161,7 +161,7 @@ def enqueue_launch(job_id: int, run_at: dt.datetime) -> bool:
                 id=f"launch:{job_id}:retry", replace_existing=True,
                 kwargs={"job_id": job_id, "run_at": run_at,
                         "remaining": retries - 1})
-        except Exception:  # noqa: BLE001 — net shtatelera: push uzhe logovan
+        except Exception:  # noqa: BLE001 — нет планировщика: push уже залогован
             pass
         return False
     from .scheduler import get_scheduler
@@ -185,8 +185,8 @@ def _queue_push(key: str, payload: dict) -> bool:
 
 
 def _fallback_command(cmd: str, job_id: int, reason: str | None) -> None:
-    """P3-18: redis lezhit — komanda ne teryaetsya, a zhdyot v BDD;
-    drain_pending_commands() otnesiyet yeye kogda redis ozhyet."""
+    """P3-18: redis лежит — команда не теряется, а ждёт в БД;
+    drain_pending_commands() отнесёт её, когда redis оживёт."""
     import logging
     from .db import get_session
     from .models import PendingCommand
@@ -200,11 +200,11 @@ def _fallback_command(cmd: str, job_id: int, reason: str | None) -> None:
                 s.add(PendingCommand(cmd=cmd, job_id=job_id, reason=reason))
                 s.commit()
         logging.getLogger("mnema.jobs_launch").warning(
-            "%s #%s: redis nedostupen — komanda zapisana v BDD (budet povtorena)",
+            "%s #%s: redis недоступен — команда записана в БД (будет повторена)",
             cmd, job_id)
-    except Exception:  # noqa: BLE001 — net ni redis, ni BDD: chestate sebya ne lonim
+    except Exception:  # noqa: BLE001 — нет ни redis, ни БД: не роняем себя
         logging.getLogger("mnema.jobs_launch").exception(
-            "%s #%s: ne udalos' zapisat' fallback-komandu", cmd, job_id)
+            "%s #%s: не удалось записать fallback-команду", cmd, job_id)
 
 
 def request_stop(job_id: int, reason: str | None = None) -> bool:
@@ -223,12 +223,12 @@ def request_session_healthcheck() -> None:
 
 
 def request_salvage(job_id: int, reason: str | None = None) -> bool:
-    """Postavit' zadachu v Salvage ochered web-bot: web-bot probeduet syryye
-    segmenty v /data/jobs/<id>/, sberezhet ih v raw.webm/meeting.wav/meeting.mp3
-    i soobschit finished. Ispolzuetsya watchdog-gilya (stalled recording).
+    """Поставить задачу в Salvage очередь web-bot: web-bot пробежит сырые
+    сегменты в /data/jobs/<id>/, сбережёт их в raw.webm/meeting.wav/meeting.mp3
+    и сообщит finished. Используется watchdog-цикла (stalled recording).
 
-    P3-18: pri nedostupnom redis komanda pisetsya v pending_commands i
-    budet povtorena maintenance_job — ranshe ona tishye teryalas'."""
+    P3-18: при недоступном redis команда пишется в pending_commands и
+    будет повторена maintenance_job — раньше она тихо терялась."""
     payload = {"job_id": job_id}
     if reason:
         payload["reason"] = reason
@@ -239,9 +239,9 @@ def request_salvage(job_id: int, reason: str | None = None) -> bool:
 
 
 def drain_pending_commands(limit: int = 20) -> int:
-    """P3-18: povtoryayet stop/salvage, nazhdavshihsya v BDD poka redis byl
-    nedostupen. Vozvraschaet chislo otpravlennyh komand. Stale-komandy
-    (job uzhe v terminal'nom statuse) gasyatsya bez push-a."""
+    """P3-18: повторяет stop/salvage, наждавшихся в БД пока redis был
+    недоступен. Возвращает число отправленных команд. Stale-команды
+    (job уже в терминальном статусе) гасятся без push-а."""
     from .db import get_session
     from .models import Job, PendingCommand
     sent = 0
@@ -255,8 +255,8 @@ def drain_pending_commands(limit: int = 20) -> int:
                 pc.status = "expired"
                 continue
             if pc.cmd == "launch" and job.status != "scheduled":
-                # zapusk uzhe sostoyalsya / otmenen / v obrabotke — povtornyy
-                # launch sozdal by vtoroy zahod v sozvon
+                # запуск уже состоялся / отменён / в обработке — повторный
+                # launch создал бы второй заход в созвон
                 pc.status = "expired"
                 continue
             key = {"stop": STOP_QUEUE_KEY,
@@ -266,7 +266,7 @@ def drain_pending_commands(limit: int = 20) -> int:
             if pc.reason:
                 payload["reason"] = pc.reason
             if pc.cmd == "launch":
-                # run_at iz proshlogo — web-bot vse ravno zapuskayet srazu
+                # run_at из прошлого — web-bot всё равно запускает сразу
                 payload["run_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
             pc.attempts += 1
             if _queue_push(key, payload):
@@ -283,7 +283,7 @@ def mark_launching(job_id: int) -> None:
 
 
 def get_launch_payloads(limit: int = 10, pop: bool = True) -> list[dict]:
-    """Dlya testov i dev: pyat' iz ocheredi pryamo."""
+    """Для тестов и dev: пять из очереди прямо."""
     try:
         from redis import Redis
         from .queue import redis_url

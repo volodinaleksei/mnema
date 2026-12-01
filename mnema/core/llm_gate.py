@@ -1,14 +1,14 @@
-"""Global'nyy exklyuzivnyy zamyok dlya zaprosov k LLM (odnovremenno — odin analiz).
+"""Глобальный эксклюзивный замок для запросов к LLM (одновременно — один анализ).
 
-Tocken-zamyok s FIFO-ocheryed'yu na redis: derzhatel' — klyuch s TTL-arendoy
-(umershiy process otpustit ne bolee arendy), ozhidayushchiye — list biletov;
-bilety merthvykh ozhidayushchikh vymetayutsya po heartbeat (TTL).
-Pri otsutstvii redis (direct-rezhim testov) — no-op: single-processu
-zamyok ne nuzhen.
+Токен-замок с FIFO-очередью на redis: держатель — ключ с TTL-арендой
+(умерший процесс отпустит не более аренды), ожидающие — список билетов;
+билеты мёртвых ожидающих выметаются по heartbeat (TTL).
+При отсутствии redis (direct-режим тестов) — no-op: single-процессу
+замок не нужен.
 
-Vladenie — na odin HTTP-zapros (ne na vsey job): okna map-reduce i split
-peredayut token drug drugu, chtoby dolgaya stenogramma ne zanjimala LLM
-navsegda, no s sohraneniem poryadka FIFO mezhdu zadachami.
+Владение — на один HTTP-запрос (не на всю job): окна map-reduce и split
+передают токен друг другу, чтобы долгая стенограмма не занимала LLM
+навсегда, но с сохранением порядка FIFO между задачами.
 """
 from __future__ import annotations
 
@@ -20,12 +20,12 @@ import uuid
 
 log = logging.getLogger("mnema.llm_gate")
 
-CURRENT_KEY = "mnema:llm:current"   # id bileta tekushchego vladetel'ya
-QUEUE_KEY = "mnema:llm:queue"       # FIFO ochered' biletov (head — sled.)
-HB_PREFIX = "mnema:llm:hb:"         # heartbeat zhivogo ozhidayushchego
-HB_TTL_S = 30                       # zhivoy ozhidayet obnovlyayet kazhdy poll
+CURRENT_KEY = "mnema:llm:current"   # id билета текущего владельца
+QUEUE_KEY = "mnema:llm:queue"       # FIFO очередь билетов (head — след.)
+HB_PREFIX = "mnema:llm:hb:"         # heartbeat живого ожидающего
+HB_TTL_S = 30                       # живой ожидающий обновляет каждый poll
 
-# atomichnye Lua: bez gonok mezhdu get/set
+# атомарные Lua: без гонок между get/set
 _LUA_CLAIM = """
 if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
 if redis.call('LINDEX', KEYS[2], 0) ~= ARGV[1] then return 0 end
@@ -53,7 +53,7 @@ return 1
 
 
 class LLMGateTimeout(TimeoutError):
-    """Ozhidanie svoey ocheredi prevysilo LLM_LOCK_WAIT_TIMEOUT_S."""
+    """Ожидание своей очереди превысило LLM_LOCK_WAIT_TIMEOUT_S."""
 
 
 def _wait_timeout_s() -> float:
@@ -64,8 +64,8 @@ def _wait_timeout_s() -> float:
 
 
 def _lease_s() -> int:
-    """Arenda tokena: bol'she maksimal'nogo zaprosa (LLM_REQUEST_TIMEOUT_S)
-    s zapasom — zhivoy derzhatel' uspeyayet zakonchit' zapol do istecheniya."""
+    """Аренда токена: больше максимального запроса (LLM_REQUEST_TIMEOUT_S)
+    с запасом — живой держатель успевает закончить запрос до истечения."""
     try:
         req = float(os.environ.get("LLM_REQUEST_TIMEOUT_S", "900") or 900)
     except ValueError:
@@ -85,14 +85,14 @@ def _poll_s() -> float:
 
 @contextlib.contextmanager
 def llm_turn():
-    """Blokiruet LLM dlya zaprosov vnutri bloka: zhdyot svoey ocheredi (FIFO),
-    pri vyhode otpuskayet token. Bez redis — prosto vhod v blok (no-op)."""
+    """Блокирует LLM для запросов внутри блока: ждёт своей очереди (FIFO),
+    при выходе отпускает токен. Без redis — просто вход в блок (no-op)."""
     try:
         from .queue import redis_url
         from redis import Redis
         r = Redis.from_url(redis_url(), socket_connect_timeout=2)
         r.ping()
-    except Exception as e:  # noqa: BLE001 — net redis: direct-rezhim, bez zamyka
+    except Exception as e:  # noqa: BLE001 — нет redis: direct-режим, без замка
         log.debug("llm gate disabled (no redis: %s)", e)
         yield
         return
@@ -102,17 +102,17 @@ def llm_turn():
     deadline = time.monotonic() + _wait_timeout_s()
     acquired = False
     unlocked = False
-    r.set(HB_PREFIX + ticket, "1", ex=HB_TTL_S)  # do rpush: chtoby nas ne vyprunedili
+    r.set(HB_PREFIX + ticket, "1", ex=HB_TTL_S)  # до rpush: чтобы нас не выпрунили
     r.rpush(QUEUE_KEY, ticket)
     while True:
-        r.set(HB_PREFIX + ticket, "1", ex=HB_TTL_S)  # heartbeat zhivogo ozhidaniya
+        r.set(HB_PREFIX + ticket, "1", ex=HB_TTL_S)  # heartbeat живого ожидания
         try:
             if r.eval(_LUA_CLAIM, 2, CURRENT_KEY, QUEUE_KEY,
                       ticket, lease, HB_PREFIX) == 1:
                 acquired = True
                 break
             r.eval(_LUA_PRUNE, 2, QUEUE_KEY, HB_PREFIX, ticket)
-        except Exception as e:  # noqa: BLE001 — redis otkazal: pustyay bez zamyka
+        except Exception as e:  # noqa: BLE001 — redis отказал: пускай без замка
             log.warning("llm gate redis error (%s) — proceeding unlocked", e)
             unlocked = True
             break
@@ -122,7 +122,7 @@ def llm_turn():
     try:
         if not acquired and not unlocked:
             raise LLMGateTimeout(
-                f"LLM zanyat: ozhidanie ocheredi > {_wait_timeout_s():.0f} s")
+                f"LLM занят: ожидание очереди > {_wait_timeout_s():.0f} s")
         yield
     finally:
         if not unlocked:
@@ -132,5 +132,5 @@ def llm_turn():
                            ticket, HB_PREFIX)
                 r.lrem(QUEUE_KEY, 0, ticket)
                 r.delete(HB_PREFIX + ticket)
-            except Exception as e:  # noqa: BLE001 — arenda istekhet sama
+            except Exception as e:  # noqa: BLE001 — аренда истечёт сама
                 log.warning("llm gate release failed: %s", e)

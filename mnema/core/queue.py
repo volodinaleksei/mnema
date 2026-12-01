@@ -1,4 +1,4 @@
-"""Zapusk RQ (redis) ili lokal'nyy "direct" rezhim dlya testov bez redis."""
+"""Запуск RQ (redis) или локальный "direct" режим для тестов без redis."""
 from __future__ import annotations
 
 import os
@@ -9,10 +9,10 @@ def redis_url() -> str:
     return os.environ.get("REDIS_URL", "redis://redis:6379/0").strip()
 
 
-# P2-13: kesh bez invalidacii "prikleival" direct-mode navsegda esli redis byl
-# nedostupen pri pervom zaprose (ili naoborot): zhivykh workerov ne bylo, a api
-# uzhe reshil chto my v direct. Keshiruem na korotkiy TTL (0 = keshi navsegda,
-# kak ran'she).
+# P2-13: кеш без инвалидации "приклеивал" direct-mode навсегда если redis был
+# недоступен при первом запросе (или наоборот): живых worker'ов не было, а api
+# уже решил что мы в direct. Кешируем на короткий TTL (0 = кеши навсегда,
+# как раньше).
 _queues: dict[str, tuple] = {}
 _queues_ts: dict[str, float] = {}
 
@@ -30,7 +30,7 @@ def reset_queue_cache() -> None:
 
 
 def get_queue(name: str):
-    """Vozvrachaet (queue, mode); mode='rq'|'direct'. V direct vzyvaetsya inline."""
+    """Возвращает (queue, mode); mode='rq'|'direct'. В direct вызывается inline."""
     ttl = _queues_ttl()
     now = time.monotonic()
     if name in _queues and (ttl <= 0 or now - _queues_ts.get(name, 0.0) < ttl):
@@ -51,7 +51,7 @@ def get_queue(name: str):
 def _find_queued(r, name: str, func_name: str, args):
     """Pending/RDP-задача той же func+args в очереди name -> RQ Job, else None.
 
-    Перебираем deferred+queued (маленькие): заstarted job здесь не найдётся,
+    Перебираем deferred+queued (маленькие): started job здесь не найдётся,
     что верно — убивать работающий анализ нельзя."""
     from rq import Queue
     from rq.job import Job
@@ -68,15 +68,15 @@ def _find_queued(r, name: str, func_name: str, args):
 
 
 def enqueue_job(name: str, func, *args, depends_on=None, dedupe=False, **kwargs):
-    """Enqueue v RQ (mozhno depends_on=Job|list); v direct mode — None.
+    """Enqueue в RQ (можно depends_on=Job|list); в direct mode — None.
 
-    dedupe=True: esli v ocheredi uzhe stoit zadacha func+args (ne vypolnyaetsya,
-    a zhdyot), nayavlennaya STARYM progonom — novaya prosto perenaznachaet eyo
-    `dedupe`-meanovoy (zadacha vypolnitsya odin raz, ktogda dooydyot ochered',
-    a ne nakanlivayet duplicates, kotoryye derzhat LLM-zamyok). Starting/started
-    ne trogaem.
+    dedupe=True: если в очереди уже стоит задача func+args (не выполняется,
+    а ждёт), найденная СТАРЫМ прогоном — новая просто переназначает её
+    `dedupe`-миной (задача выполнится один раз, когда дойдёт очередь,
+    а не накапливает duplicates, которые держат LLM-замок). Starting/started
+    не трогаем.
 
-    Vozvrat: RQ Job v rq-rezhime, inache None (vyzyvatel' reshayet' sam)."""
+    Возврат: RQ Job в rq-режиме, иначе None (вызыватель решает сам)."""
     q, mode = get_queue(name)
     if mode != "rq":
         return None
@@ -85,6 +85,6 @@ def enqueue_job(name: str, func, *args, depends_on=None, dedupe=False, **kwargs)
             existing = _find_queued(q.connection, name, func, args)
             if existing is not None:
                 return existing
-        except Exception:  # noqa: BLE001 — dedup best-effort: ne lochat' enqueue
+        except Exception:  # noqa: BLE001 — dedup best-effort: не ломать enqueue
             pass
     return q.enqueue(func, *args, depends_on=depends_on, **kwargs)

@@ -1,22 +1,22 @@
-// ffmpeg-helpers remontu zapisi (finalize v salvage.js). Otdel'no ot recorder.js,
-// chtoby testy (node --test) ne tiahnuli playwright.
+// ffmpeg-helpers ремонту записи (finalize в salvage.js). Отдельно от recorder.js,
+// чтобы тесты (node --test) не тянули playwright.
 //
-// Glavnaya problema job 16/17: obryvannyy MediaRecorder-bez-cues konteyner imeyet
-// duration=N/A, probe=0. Amix bez ignore_err umerlaet na shkve, a mkvmerge
-// «remontiruya» takoy, syedayet payload (34 MB -> 973 KB). Lechenie: vsegda
-// validirovat' POLNYM DEKODOM i peresobirat' ffmpeg-reenkodom s ignore_err.
+// Главная проблема job 16/17: оборванный MediaRecorder-без-cues контейнер имеет
+// duration=N/A, probe=0. Amix без ignore_err умирает на шве, а mkvmerge
+// «ремонтируя» такой, съедает payload (34 MB -> 973 KB). Лечение: всегда
+// валидировать ПОЛНЫМ ДЕКОДОМ и пересобирать ffmpeg-реэнкодом с ignore_err.
 //
-// Vse vneshnie protsessy — ASYNC (execFile): sinxronnyy execFileSync na final'nom
-// ffmpeg/ffprobe blokiroval event-loop web-bot do 10 minut, ostanavlivaya polling
-// mnema:launch/mnema:stop (stop-drugih-zadach i zapusk novyx prosto ne wypolnyalsya).
+// Все внешние процессы — ASYNC (execFile): синхронный execFileSync на финальном
+// ffmpeg/ffprobe блокировал event-loop web-bot до 10 минут, останавливая polling
+// mnema:launch/mnema:stop (stop-других-задач и запуск новых просто не выполнялся).
 import fs from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileP = promisify(execFile);
 
-// Dlitel'nost' PO POLNOMU DEKODU (-progress pipe:1 / out_time_ms), ne po
-// container-metadannym, kotorykh u obryva net. 0 yesli fayl sovschem nie chiotsya.
+// Длительность ПО ПОЛНОМУ ДЕКОДУ (-progress pipe:1 / out_time_ms), не по
+// container-метаданным, которых у обрыва нет. 0 если файл совсем не читается.
 export async function decodedAudioSeconds(p, timeoutMs = 600000) {
   try {
     const { stdout: out } = await execFileP("ffmpeg", ["-nostdin", "-nostats", "-v", "error",
@@ -31,8 +31,8 @@ export async function decodedAudioSeconds(p, timeoutMs = 600000) {
   } catch { return 0; }
 }
 
-// Perekod v purezhenyy webm: chitaet skvoz' povrezhdeniya (ignore_err) i pishet
-// konteyner s polnym indeksom — duration/probe posle etogo rabotayut.
+// Перекод в перекодированный webm: читает сквозь повреждения (ignore_err) и пишет
+// контейнер с полным индексом — duration/probe после этого работают.
 export async function reencodeWebm(src, dst, timeoutMs = 600000) {
   try {
     await execFileP("ffmpeg", ["-y", "-v", "error", "-err_detect", "ignore_err",

@@ -1,13 +1,13 @@
-"""Diarizaciya (FT-25): pyannote 3.1 esli ustanovlena; fallback — odin 'unknown'.
+"""Диаризация (FT-25): pyannote 3.1 если установлена; fallback — один 'unknown'.
 
-pyannote davlaet segmety s SPEAKER_XX. Bez ney (dev/CPU) vse segmety poluchayut
-odin klubter 'SPEAKER_UNKNOWN' — sistema prodolzhaet rabotat' (kholodny start),
-no utochneniya idut v review. Peremennaya DIARIZER=off vypykaet pyannote.
+pyannote выдаёт сегменты с SPEAKER_XX. Без неё (dev/CPU) все сегменты получают
+один кластер 'SPEAKER_UNKNOWN' — система продолжает работать (холодный старт),
+но уточнения идут в review. Переменная DIARIZER=off выключает pyannote.
 
-Sboy zagruzki pipeline bol'she ne memoiziruetsya navsegda: prichina vsegda
-logirruetsya, a popytka zagruzki povtoryaetsya cherez DIAR_RETRY_SEC
-(po defaulte 600 s), chtoby vremenno nedostupny HF (gated-modeli, setevoj
-sboy) ne otklyuchal diariizatsiyu v processe workera do samogo restarta.
+Сбой загрузки pipeline больше не мемоизируется навсегда: причина всегда
+логируется, а попытка загрузки повторяется через DIAR_RETRY_SEC
+(по умолчанию 600 с), чтобы временно недоступный HF (gated-модели, сетевой
+сбой) не отключал диаризацию в процессе воркера до самого рестарта.
 """
 from __future__ import annotations
 
@@ -36,11 +36,11 @@ def diarize(wav: Path, vad_segments: list[dict]) -> list[str]:
 
 def diarize_with_turns(wav: Path, vad_segments: list[dict]
                        ) -> tuple[list[str], list | None, list | None]:
-    """(labels, turns, cov_ratios); turns — [[t_start, t_end, label], ...] po
-    vsey zapisi (None esli diari niedostupen), cov_ratios — dlya kazhdogo
-    VAD-segmenta dolya dominantnogo govoryashchego. Metka VAD-segmenta — po
-    pokrytiyu (dominantny), a ne po seredine: segment na styke smeny golosa
-    popadaet k kryashchemu ego golosu, no low-coverage segment yemnitsya kak
+    """(labels, turns, cov_ratios); turns — [[t_start, t_end, label], ...] по
+    всей записи (None если диаризатор недоступен), cov_ratios — для каждого
+    VAD-сегмента доля доминантного говорящего. Метка VAD-сегмента — по
+    покрытию (доминантный), а не по середине: сегмент на стыке смены голоса
+    попадает к кроющему его голосу, но low-coverage сегмент помечается как
     overlap."""
     backend = _get_pyannote()
     if backend is None:
@@ -49,18 +49,18 @@ def diarize_with_turns(wav: Path, vad_segments: list[dict]
         res = _pyannote_labels(backend, wav, vad_segments)
         if isinstance(res, tuple):
             return res
-        return res, None, None  # testovye zaglushki, vozvrashchayushchie tol'ko metki
+        return res, None, None  # тестовые заглушки, возвращающие только метки
     except Exception as e:  # noqa: BLE001
         log.warning("pyannote run failed (%r) — %s segments as SPEAKER_UNKNOWN",
                     e, len(vad_segments))
         return ["SPEAKER_UNKNOWN"] * len(vad_segments), None, None
 
 
-# Sostoyanie _pipe:
-#   None    — eshche ne pytalis' zagruzit'
-#   False   — popytka sdalas'; povtor cherez DIAR_RETRY_SEC
-#   "off"   — otklyucheno cherez DIARIZER (povtorov net)
-#   Pipeline — uspesno zagruzhen
+# Состояние _pipe:
+#   None    — ещё не пытались загрузить
+#   False   — попытка сорвалась; повтор через DIAR_RETRY_SEC
+#   "off"   — отключено через DIARIZER (повторов нет)
+#   Pipeline — успешно загружен
 _pipe = None
 _failed_ts = 0.0
 
@@ -90,11 +90,11 @@ def _get_pyannote():
         pipe = Pipeline.from_pretrained("pyannote/speaker-diarization-3.1",
                                         use_auth_token=tok)
         if pipe is None:
-            raise RuntimeError("Pipeline.from_pretrained vernul None "
-                               "(net HF_TOKEN / net access k gated-modeli)")
-        # v pyannote 3.x batch-razmery ne prokhodyat cherez from_pretrained:
-        # vyznachaem ih posle zagruzki (segmentation — vnutrenniy Inference,
-        # embedding chitaetsya v execute() kak samostoyatel'nyy atribut).
+            raise RuntimeError("Pipeline.from_pretrained вернул None "
+                               "(нет HF_TOKEN / нет доступа к gated-модели)")
+        # в pyannote 3.x batch-размеры не проходят через from_pretrained:
+        # выставляем их после загрузки (segmentation — внутренний Inference,
+        # embedding читается в execute() как самостоятельный атрибут).
         batch = max(1, int(os.environ.get("DIAR_BATCH_SIZE", "4")))
         if use_gpu:
             batch = max(1, int(os.environ.get("DIAR_BATCH_SIZE", "32")))
@@ -114,10 +114,10 @@ def _get_pyannote():
                     pipe._segmentation.step = step
                     log.info("pyannote: segmentation step %.2f s (was default)", step)
                 else:
-                    log.warning("DIAR_SEG_STEP=%s vnediapazona (0; %.1f) — ignoruetsya",
+                    log.warning("DIAR_SEG_STEP=%s вне диапазона (0; %.1f) — игнорируется",
                                 step, dur)
             except Exception as e:  # noqa: BLE001
-                log.warning("DIAR_SEG_STEP ne primeneno: %r", e)
+                log.warning("DIAR_SEG_STEP не применено: %r", e)
         if use_gpu:
             device = torch.device(os.environ.get("ASR_DEVICE", "cuda:0"))
             pipe.to(device)
@@ -135,8 +135,8 @@ def _get_pyannote():
 
 
 def _seg_step() -> float:
-    """DIAR_SEG_STEP — shag slizheniya segmentation (s); 0/pusto = defolt (1.0 s).
-    Men'she — chuvstvitel'nee k korotkim smenam golosa, bolshe vychisleniy."""
+    """DIAR_SEG_STEP — шаг скольжения segmentation (с); 0/пусто = дефолт (1.0 с).
+    Меньше — чувствительнее к коротким сменам голоса, больше вычислений."""
     try:
         return max(0.0, float(os.environ.get("DIAR_SEG_STEP", "0") or 0))
     except ValueError:
@@ -149,8 +149,8 @@ def _fp16_enabled() -> bool:
 
 
 def _run_pipeline(pipe, wav: Path):
-    """Zapusk v fp16 cherez autocast (tensor cores): v pyannote 3.x vkhod vsegda
-    float32, poetomu half() na vekhah padaet — autocast konvertit aktivacii sam."""
+    """Запуск в fp16 через autocast (tensor cores): в pyannote 3.x вход всегда
+    float32, поэтому half() на весах падает — autocast конвертит активации сам."""
     import torch
     if _fp16_enabled() and torch.cuda.is_available():
         try:
@@ -176,7 +176,7 @@ def _pyannote_labels(pipe, wav: Path,
 
 
 def coverage_by_label(turns: list, t0: float, t1: float) -> dict[str, float]:
-    """Dolya (s) pokrytiya kazhdogo govoryashchego na otrezke [t0, t1]."""
+    """Доля (с) покрытия каждого говорящего на отрезке [t0, t1]."""
     cov: dict[str, float] = {}
     for ts, te, spk in turns:
         ov = min(te, t1) - max(ts, t0)
@@ -186,12 +186,12 @@ def coverage_by_label(turns: list, t0: float, t1: float) -> dict[str, float]:
 
 
 def _dominant_label(turns: list, t0: float, t1: float) -> tuple[str | None, float]:
-    """(govoryashchiy s naibol'shim pokrytiem, dolya pokrytiya segmenta).
+    """(говорящий с наибольшим покрытием, доля покрытия сегмента).
 
-    Ranshe bralsya povorot, soderzhashchiy seredinyu, — segment na styke
-    dvukh govorivykh (a VAD-rezhet i po 15 s prinuditel'no) otdestovalsya
-    odnomu golosu tselikom i portil etalon klastera. Dolya < 1 signaliruet
-    na lozhenie (overlap) — takiy fragment v embedding brat nel'zya."""
+    Раньше брался поворот, содержащий середину, — сегмент на стыке
+    двух говорящих (а VAD режет и по 15 с принудительно) отдавался
+    одному голосу целиком и портил эталон кластера. Доля < 1 сигнализирует
+    на наложение (overlap) — такой фрагмент в embedding брать нельзя."""
     dur = max(1e-9, t1 - t0)
     cov = coverage_by_label(turns, t0, t1)
     if not cov:
@@ -201,19 +201,19 @@ def _dominant_label(turns: list, t0: float, t1: float) -> tuple[str | None, floa
 
 
 def label_at_turns(turns: list, t0: float, t1: float) -> tuple[str | None, float]:
-    """Pokrytie dlya vneshnikh vyzov (seriailizovannye turns iz BDD)."""
+    """Покрытие для внешних вызовов (сериализованные turns из БД)."""
     return _dominant_label(turns, t0, t1)
 
 
 class TurnTimeline:
-    """Indeks diar turns dlya bystrykh zaprosov pokrytiya.
+    """Индекс diar turns для быстрых запросов покрытия.
 
-    coverage_by_label skaniruet vse turns lineyno — na poslovnovykh zaprosakh
-    (desyatki tysyach slov na vstrechu) eto O(slova × turns) i nedopustimo
-    medlenno pri rendere. Zdes' pokrytie predschitano po elementarnym
-    intervalam mezhdu granitsami turns (sweep line), zapros — bisect +
-    prokhozhdenie neskol'kikh intervalov. Semantika ta zhe, chto u
-    _dominant_label: (dominantnyy govoryashchiy, dolya pokrytiya)."""
+    coverage_by_label сканирует все turns линейно — на пословных запросах
+    (десятки тысяч слов на встречу) это O(слова × turns) и недопустимо
+    медленно при рендере. Здесь покрытие предсчитано по элементарным
+    интервалам между границами turns (sweep line), запрос — bisect +
+    прохождение нескольких интервалов. Семантика та же, что у
+    _dominant_label: (доминантный говорящий, доля покрытия)."""
 
     def __init__(self, turns: list):
         import bisect

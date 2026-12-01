@@ -6,23 +6,23 @@ services:
     command: ["python", "-m", "mnema.api.main"]
     env_file: .env
     environment:
-      # peremennaya iz .env dolzhna peremenyat' put' (pri pereezd na Postgres);
-      # ranshe zhar-kod v `environment:` perebival env_file — silentnaya lovushka
+      # переменная из .env должна менять путь (при переезде на Postgres);
+      # раньше хардкод в `environment:` перебивал env_file — скрытая ловушка
       - DATABASE_URL=${DATABASE_URL:-sqlite:////data/db.sqlite}
       - ARCHIVE_DIR=/data/archive
       - TZ=Europe/Moscow
       - APP_TZ=Europe/Moscow
-      # P2-7: `compose up` sam podnyimaet schyolku BDD (ran'she alembic zvalsya
-      # tol'ko iz deploy-heredoc; pryamoy `up` na serve ostavlyal "no such column")
+      # P2-7: `compose up` сам поднимает схему БД (раньше alembic звался
+      # только из deploy-heredoc; прямой `up` на сервере оставлял "no such column")
       - ALEMBIC_UPGRADE_ON_START=${ALEMBIC_UPGRADE_ON_START:-1}
-      # sopostavlenie komnat portala planerok -> preset (JSON {"Room Gold": "Gold"}).
-      # Pusto -> vstroeannyi default /app/config/planer_rooms.json (iz gita).
-      # Na serve mozhno pereopredelit' na postoyannyy untracked-fayl, napr.
-      # PLANER_ROOMS_FILE=/data/config/planer_rooms.json (sozdat' vnutri konteynera,
-      # pravka podhvatyvaetsya bez restarta; `git reset --hard` pri deploe ne zadet).
+      # сопоставление комнат портала планёрок -> preset (JSON {"Room Gold": "Gold"}).
+      # Пусто -> встроенный default /app/config/planer_rooms.json (из гита).
+      # На сервере можно переопределить на постоянный untracked-файл, напр.
+      # PLANER_ROOMS_FILE=/data/config/planer_rooms.json (создать внутри контейнера,
+      # правка подхватывается без рестарта; `git reset --hard` при деплое не заденет).
       - PLANER_ROOMS_FILE=${PLANER_ROOMS_FILE:-}
       - EXPORT_DIR=${EXPORT_DIR:-}
-      # vygruzka: obrezka tishiny po krayam kopii sharomy (0 - vykluchit')
+      # выгрузка: обрезка тишины по краям копии шары (0 - выключить)
       - EXPORT_TRIM_SILENCE=${EXPORT_TRIM_SILENCE:-1}
       - EXPORT_TRIM_PAD_S=${EXPORT_TRIM_PAD_S:-0.5}
       - EXPORT_TRIM_NOISE_DB=${EXPORT_TRIM_NOISE_DB:--30}
@@ -30,24 +30,24 @@ services:
     volumes:
       - data:/data
       - ./templates:/app/templates:ro
-      # Samba-export: bind-mount hostovogo CIFS-maunta (/mnt/mnema-export) v
-      # konteyner. Pustaya EXPORT_HOST_DIR (peremennaya ne zadana) ->
-      # neaktivnyy katalog v /dev/null-export-deactivated (ne sudshchestvuet,
-      # togda export_configured()=False i vygruzka — no-op). Nastroyka maunta:
+      # Samba-export: bind-mount хостового CIFS-маунта (/mnt/mnema-export) в
+      # контейнер. Пустая EXPORT_HOST_DIR (переменная не задана) ->
+      # неактивный каталог в /dev/null-export-deactivated (не существует,
+      # тогда export_configured()=False и выгрузка — no-op). Настройка маунта:
       # scripts/smb-mount.sh.
       - "${EXPORT_HOST_DIR:-/dev/null-export-deactivated}:/export"
     ports:
       - "8000:8000"
-    # P3-16: potolki resursov (pustoe znachenie = bez limita). Eto CAP, ne
-    # rezervaciya: vysokoe znachenie bezopasno na malenkoy mashine.
+    # P3-16: потолки ресурсов (пустое значение = без лимита). Это CAP, не
+    # резервация: высокое значение безопасно на маленькой машине.
     mem_limit: ${API_MEM_LIMIT:-4g}
     cpus: ${API_CPUS:-2}
     depends_on:
       redis:
         condition: service_healthy
     healthcheck:
-      # /est' health-endpoint: container-start != API-gotov; ran'she deploy
-      # obyhal'sya `sleep 8 + curl` kak vneshtney kostyl'
+      # есть health-endpoint: container-start != API-готов; раньше deploy
+      # обходился `sleep 8 + curl` как внешней костыль
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
       interval: 30s
       timeout: 10s
@@ -69,24 +69,24 @@ services:
     command: ["python", "-m", "mnema.worker.main"]
     env_file: .env
     environment:
-      # worker: tot zhe put' BDD cherez env (bez zharkoda, pereezd na Postgres
-      # = odna stroka v .env)
+      # worker: тот же путь БД через env (без хардкода, переезд на Postgres
+      # = одна строка в .env)
       - DATABASE_URL=${DATABASE_URL:-sqlite:////data/db.sqlite}
       - ARCHIVE_DIR=/data/archive
       - TZ=Europe/Moscow
       - APP_TZ=Europe/Moscow
       - EXPORT_DIR=${EXPORT_DIR:-}
-      # vygruzka: obrezka tishiny po krayam kopii sharomy (0 - vykluchit')
+      # выгрузка: обрезка тишины по краям копии шары (0 - выключить)
       - EXPORT_TRIM_SILENCE=${EXPORT_TRIM_SILENCE:-1}
       - EXPORT_TRIM_PAD_S=${EXPORT_TRIM_PAD_S:-0.5}
       - EXPORT_TRIM_NOISE_DB=${EXPORT_TRIM_NOISE_DB:--30}
       - EXPORT_TRIM_MIN_S=${EXPORT_TRIM_MIN_S:-0.5}
-      # razdelenie vstrech (etap split): kill-switch 0, porogi, okno detekcii
+      # разделение встреч (этап split): kill-switch 0, пороги, окно детекции
       - SPLIT_MEETINGS=${SPLIT_MEETINGS:-1}
       - SPLIT_MIN_MINUTES=${SPLIT_MIN_MINUTES:-20}
       - SPLIT_MIN_CONFIDENCE=${SPLIT_MIN_CONFIDENCE:-0.7}
       - SPLIT_WINDOW_CHARS=${SPLIT_WINDOW_CHARS:-40000}
-      # analiz LLM: okno stenogrammy na 1 zaprosov (context 131k) i ozhidanie ocheredi
+      # анализ LLM: окно стенограммы на 1 запросов (context 131k) и ожидание очереди
       - LLM_WINDOW_CHARS=${LLM_WINDOW_CHARS:-60000}
       - LLM_LOCK_WAIT_TIMEOUT_S=${LLM_LOCK_WAIT_TIMEOUT_S:-7200}
       - LLM_REQUEST_TIMEOUT_S=${LLM_REQUEST_TIMEOUT_S:-900}
@@ -95,18 +95,18 @@ services:
       - data:/data
       - hf-cache:/root/.cache/huggingface
       - "${EXPORT_HOST_DIR:-/dev/null-export-deactivated}:/export"
-    # P3-16: worker (torch/whisper/diar) — samyy zhestokiy po RAM. Limit
-    # shche vseh sluchaev dolzhen byt' >= razmera zagruzhaemyh modeloy + audio;
-    # na GPU-mashine 16g zapasno. Uvedichat': pri prevyshenii OOM-killer
-    # ub'yvet horse'a, nadzyatel (main.py) perezapustit.
+    # P3-16: worker (torch/whisper/diar) — самый жёсткий по RAM. Лимит
+    # во всех случаях должен быть >= размера загружаемых моделей + audio;
+    # на GPU-машине 16g с запасом. Увеличивать: при превышении OOM-killer
+    # убьёт «хорса», надзиратель (main.py) перезапустит.
     mem_limit: ${WORKER_MEM_LIMIT:-16g}
     cpus: ${WORKER_CPUS:-8}
     depends_on:
       redis:
         condition: service_healthy
-    # RQ-horse ne imeet HTTP-endpoint. Osnovnoy priznak zhizni — molotok,
-    # kotoryy worker-potok trogaet kazhdy 30 s na obshchem /data
-    # (mnema/worker/main.py): esli glavnyy protsess zyblk — molotok molchit.
+    # RQ-хорс не имеет HTTP-endpoint. Основной признак жизни — «молоток»,
+    # который worker-поток трогает каждые 30 s на общем /data
+    # (mnema/worker/main.py): если главный процесс заглох — молоток молчит.
     healthcheck:
       test: ["CMD", "python", "-c", "import os,sys,time; p=os.environ.get('WORKER_HEARTBEAT_FILE','/data/worker.heartbeat'); sys.exit(0 if os.path.exists(p) and time.time()-os.path.getmtime(p)<90 else 1)"]
       interval: 60s
@@ -124,33 +124,33 @@ services:
     environment:
       - ZOOM_PROFILE_DIR=/data/zoom-profile
       - DATA_DIR=/data
-      - HEADFUL=1   # Chromium pod Xvfb, noVNC dlya vruchnuyu prokhoda reCAPTCHA (§12)
+      - HEADFUL=1   # Chromium под Xvfb, noVNC для ручного прохода reCAPTCHA (§12)
       - TZ=Europe/Moscow
     volumes:
       - data:/data
       - ./templates:/app/templates:ro
-    # P3-16: N parallel'nyh Chromium (BOT_MAX_CONCURRENT, po umolch. 4).
-    # P1-4: ekrany noVNC bez vstraivannoy auth — pri nedoverennoy seti
-    # uzhite VNC_PUBLISH_BIND=127.0.0.1: + ssh-tunnel i/ili VNC_PASSWORD
-    # (sm. registry); API-ye perimetr zakryt API_TOKEN (middleware v main.py).
+    # P3-16: N параллельных Chromium (BOT_MAX_CONCURRENT, по умолч. 4).
+    # P1-4: экраны noVNC без встроенной auth — при недоверенной сети
+    # ужмите VNC_PUBLISH_BIND=127.0.0.1: + ssh-tunnel и/или VNC_PASSWORD
+    # (см. registry); API-периметр закрыт API_TOKEN (middleware в main.py).
     mem_limit: ${RECORD_MEM_LIMIT:-4g}
     cpus: ${RECORD_CPUS:-4}
     ports:
-      # noVNC: 8080 = ekran nastroyki (setup), 8080+slot = ekrany vstrech;
-      # vnutrennie 6080+slot (VNC_MAX_SLOTS po umolch. 20 -> diapazon 8080-8100).
-      # §HT: ekrany bez autentifikatsii API — pri nedoverennoy seti uzhite
-      # VNC_PUBLISH_BIND=127.0.0.1: (togda dostup cherno reverse-proxy/ssh-tunnel)
-      # i/ili VNC_PASSWORD dlya samogo VNC-protokola.
+      # noVNC: 8080 = экран настройки (setup), 8080+slot = экраны встреч;
+      # внутренние 6080+slot (VNC_MAX_SLOTS по умолч. 20 -> диапазон 8080-8100).
+      # §HT: экраны без аутентификации API — при недоверенной сети ужмите
+      # VNC_PUBLISH_BIND=127.0.0.1: (тогда доступ через reverse-proxy/ssh-tunnel)
+      # и/или VNC_PASSWORD для самого VNC-протокола.
       - "${VNC_PUBLISH_BIND:-}8080-8100:6080-6100"
     depends_on:
       redis:
         condition: service_healthy
-    # drain pri SIGTERM daet rekorderyam 25 s na finalize (index.js installShutdown);
-    # docker grace po defaultu 10 s — bez etogo konteyner bilsya SIGKILL
-    # poseredine finalize, zapis' dozhidayetsya tol'ko salvage posle perepuska
+    # drain при SIGTERM даёт рекордерам 25 s на finalize (index.js installShutdown);
+    # docker grace по умолчанию 10 s — без этого контейнер бился SIGKILL
+    # посреди finalize, запись дожидалась только salvage после перезапуска
     stop_grace_period: 30s
-    # molotok zhivosti (web-bot/src/index.js startHeartbeatFile) kazhdy 15 s;
-    # esli event loop zyblitsa — molotok molchit (node est' v obraze, python net)
+    # молоток живости (web-bot/src/index.js startHeartbeatFile) каждые 15 s;
+    # если event loop заглох — молоток молчит (node есть в образе, python нет)
     healthcheck:
       test: ["CMD", "node", "-e", "const fs=require('fs');const p=process.env.WEBBOT_HEARTBEAT_FILE||(process.env.DATA_DIR||'/data')+'/web-bot.heartbeat';try{process.exit(Date.now()-fs.statSync(p).mtimeMs<90000?0:1)}catch{process.exit(1)}"]
       interval: 60s
@@ -161,8 +161,8 @@ services:
     restart: unless-stopped
 
   redis:
-    # teg NE pinim na minor: pereklyuchenie image (redis:7 -> redis:7.4)
-    # pereproizvedyet konteyner i sbrosit ochered' launch/LLM-gate (AGENTS.md).
+    # тег НЕ пиним на minor: переключение image (redis:7 -> redis:7.4)
+    # пересоздаст контейнер и сбросит очередь launch/LLM-gate (AGENTS.md).
     image: redis:7
     volumes:
       - redis-data:/data

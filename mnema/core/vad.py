@@ -1,7 +1,7 @@
-"""VAD (FT-13): Silero esli ustanovlen; fallback — RMS porog po PCM.
+"""VAD (FT-13): Silero если установлен; fallback — RMS порог по PCM.
 
-Vozvraschaet segmety rechi [{t_start, t_end}] s granicami po pauze;
-korotkie (<0.5 s) otbrossyvayutsya; dlina cel 3-15 s (razrez po maksimumu).
+Возвращает сегменты речи [{t_start, t_end}] с границами по паузе;
+короткие (<0.5 s) отбрасываются; длина целей 3-15 s (разрез по максимуму).
 """
 from __future__ import annotations
 
@@ -25,14 +25,14 @@ def _retry_sec() -> float:
 
 
 def segment_speech(wav: Path) -> list[dict]:
-    """VAD-sogmenny; OVERRIDE: VAD=energy (tests/bez modeli), kak DIARIZER=off."""
+    """VAD-согласованный; OVERRIDE: VAD=energy (tests/без модели), как DIARIZER=off."""
     if os.environ.get("VAD", "").lower() in ("energy", "off", "rms"):
         return _energy_segments(wav)
     backend = _get_silero()
     if backend is not None and wav.exists():
         try:
             return _silero_segments(backend, wav)
-        except Exception as e:  # noqa: BLE001 — energy-fallback, no s logom
+        except Exception as e:  # noqa: BLE001 — energy-fallback, но с логом
             log.warning("silero VAD failed (%s) — energy fallback", e)
     return _energy_segments(wav)
 
@@ -42,9 +42,9 @@ _silero_failed_ts = 0.0
 
 
 def _get_silero():
-    """Silero-model': None yesli niedostupna; povtor popytki cherez
-    VAD_RETRY_SEC (prezhniy vechnyy `= False` keshiral slabost'/diskovyy
-    glitk navsegda i vse posledyushchie job tratili kachestvennyy VAD)."""
+    """Silero-модель: None если недоступна; повтор попытки через
+    VAD_RETRY_SEC (прежний вечный `= False` кешировал слабость/дисковый
+    глитч навсегда и все последующие job тратили качественный VAD)."""
     global _silero, _silero_failed_ts
     if _silero:
         return _silero
@@ -73,11 +73,11 @@ def _silero_segments(model, wav: Path) -> list[dict]:
 
 
 def _energy_segments(wav: Path) -> list[dict]:
-    """Gistereziznyy RMS VAD bez dependency: 30 ms shkaly, porog ot noise-floor.
+    """Гистерезисный RMS VAD без dependency: 30 мс шкалы, порог от noise-floor.
 
-    Median*3 lagalas' na dlinnyh zapisyah s plotnoy rech'yu (median sama
-    okazivalas' rechevoj). Noise floor = p10, urozen' rechi = p90; high/low
-    poryogi dayut uvtoychivy start/stop na shume.
+    Median*3 лагала на длинных записях с плотной речью (median сама
+    оказывалась речевой). Noise floor = p10, уровень речи = p90; high/low
+    пороги дают устойчивый start/stop на шуме.
     """
     try:
         with wave.open(str(wav), "rb") as w:
@@ -88,8 +88,8 @@ def _energy_segments(wav: Path) -> list[dict]:
     struct_mod = __import__("struct")
     frame = max(1, int(sr * 0.03))
     energies: list[float] = []
-    # Po-tokennoe chtenie (ne vsey file v RAM): 3-chasovaya zapis' — ~330 MB
-    # syrykh baytov; pri memory-limit konteynera eto OOM.
+    # По-токенное чтение (не всего файла в RAM): 3-часовая запись — ~330 MB
+    # сырых байтов; при memory-limit контейнера это OOM.
     step_frames = frame * 50
     with wave.open(str(wav), "rb") as w:
         for base in range(0, n, step_frames):
@@ -124,11 +124,11 @@ def _energy_segments(wav: Path) -> list[dict]:
 
 
 def energy_thresholds(energies: list[float]) -> tuple[float, float]:
-    """(high, low) po noise-floor/rechevomu urovnyu: p10/shum, p90/rech'.
+    """(high, low) по noise-floor/речевому уровню: p10/шум, p90/речь.
 
-    high otkryvaet rechevoy fragment, low zamykaet (gisterezi — bez drobezhka
-    na mezhsloviesh pauzah). Vylegshiy sluchay (tishina vsyu dolginu) —
-    0.5*max s podom.
+    high открывает речевой фрагмент, low замыкает (гистерези — без дрожачка
+    на межсловных паузах). Вырожденный случай (тишина всю длину) —
+    0.5*max с подом.
     """
     import statistics
     med = statistics.median(energies) or 1
@@ -157,7 +157,7 @@ def _hysteresis_flags(energies: list[float], hi: float, lo: float) -> list[bool]
 
 
 def _merge_and_split(segs: list[dict], sr: int) -> list[dict]:
-    """Skleyka segmetov s malyh zazoram (<0.3 s) i razrez slishkom dlinnyh."""
+    """Склейка сегментов с малым зазором (<0.3 s) и разрез слишком длинных."""
     out: list[dict] = []
     for s in segs:
         if out and s["t_start"] - out[-1]["t_end"] < 0.3:
@@ -180,10 +180,10 @@ def _postprocess(segs: list[dict]) -> list[dict]:
 
 
 def _wav_slice_inproc(src: Path, t0: float, dur: float, dst: Path) -> bool:
-    """Fast path dlja extract_wav_slice: PCM16 mono 16 kHz chitaetsya napryamyu
-    cherez wave — bez subprotsessa ffmpeg na kazhduyu frazu. Meeting.wav vseghda
-    imeno takoy (-ar 16000 -ac 1 v finalize); frazovykh emeddingerov tyisyachi
-    na vstrechu, i každyy subprotsess — glavnyy proigrysh speaker-etapa."""
+    """Fast path для extract_wav_slice: PCM16 mono 16 kHz читается напрямую
+    через wave — без subprocess'а ffmpeg на каждую фразу. Meeting.wav всегда
+    именно такой (-ar 16000 -ac 1 в finalize); фразовых эмбеддингов тысячи
+    на встречу, и каждый subprocess — главный проигрыш speaker-этапа."""
     try:
         with wave.open(str(src), "rb") as w:
             if (w.getnchannels() != 1 or w.getsampwidth() != 2
@@ -201,13 +201,13 @@ def _wav_slice_inproc(src: Path, t0: float, dur: float, dst: Path) -> bool:
             o.setframerate(16000)
             o.writeframes(frames)
         return True
-    except Exception:  # noqa: BLE001 — ne waw/PCM → puskay ffmpeg
+    except Exception:  # noqa: BLE001 — не wav/PCM → пускай ffmpeg
         return False
 
 
 def extract_wav_slice(src: Path, t0: float, t1: float, dst: Path) -> None:
-    """Vyrezaet fragment WAV (dlя emgeddingov): PCM16 mono 16k — v protsesse,
-    inache cherez ffmpeg (tochnye shkaly dlya prochiekh formatach)."""
+    """Вырезает фрагмент WAV (для эмбеддингов): PCM16 mono 16k — в процессе,
+    иначе через ffmpeg (точные шкалы для прочих форматов)."""
     from .audio import run
     dur = max(0.1, t1 - t0)
     if _wav_slice_inproc(src, t0, dur, dst):
@@ -215,7 +215,7 @@ def extract_wav_slice(src: Path, t0: float, t1: float, dst: Path) -> None:
     r = run(["ffmpeg", "-y", "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}",
              "-i", str(src), "-ar", "16000", "-ac", "1", str(dst)])
     if r.returncode != 0:
-        # fallback: pryamaya nakhotka cherez wave
+        # fallback: прямая начитка через wave
         with wave.open(str(src), "rb") as w:
             sr = w.getframerate()
             w.setpos(int(t0 * sr))

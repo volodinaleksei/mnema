@@ -1,7 +1,7 @@
-// Zapis' vstrechi Zoom cherez vebl-klient (FT-1..10, FT-41).
-// Tehnika po razdelu 3 TZ: pat RTCPeerConnection do navigacii, mikshirovanie
-// udalennyh audiodorozhek v AudioContext, MediaRecorder(opus/webm), vykachivanie
-// chankov kazhdye 5 s, proverka sostoyaniy stranitsy.
+// Запись встречи Zoom через веб-клиент (FT-1..10, FT-41).
+// Техника по разделу 3 ТЗ: патч RTCPeerConnection до навигации, микширование
+// удалённых аудиодорожек в AudioContext, MediaRecorder(opus/webm), выкачивание
+// чанков каждые 5 с, проверка состояний страницы.
 import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
@@ -24,9 +24,9 @@ import { freshProfileCopy, profilesRoot, publicVncPort } from "./vnc_manager.js"
 const log = createLogger("recorder");
 const API_TIMEOUT = apiTimeoutMs();
 
-// Fake-audio-device Chrome (fake-device-for-media-stream) generiruet
-// periodicheskiye bip-y — ik slishat vse uchastniki vstrechi, i oni zhe
-// popadayut v zapis'. Podminkaem fake-mikrofon bezmolvnym WAV-faylom.
+// Fake-audio-device Chrome (fake-device-for-media-stream) генерирует
+// периодические бип-ы — их слышат все участники встречи, и они же
+// попадают в запись. Подменяем fake-микрофон безмолвным WAV-файлом.
 function ensureSilenceWav(dataDir) {
   const p = path.join(dataDir, "silence_mic.wav");
   try {
@@ -42,9 +42,9 @@ function ensureSilenceWav(dataDir) {
   }
 }
 
-// Health-check Zoom-сессии (FT-24): otkryt' app.zoom.us KOPIEY persistent-profile
-// (zhivoy setup-brauzer derzhit bazovyy profil' — SingletonLock) i prowerdity,
-// nie trebuyetsya li login (sessiya zhivaya ~2 nedeli). Vozvr. true ok.
+// Health-check Zoom-сессии (FT-24): открыть app.zoom.us КОПИЕЙ persistent-profile
+// (живой setup-браузер держит базовый профиль — SingletonLock) и проверить,
+// не требуется ли login (сессия живая ~2 недели). Возвр. true ok.
 export async function healthCheckSession(cfg) {
   const tmpDir = path.join(profilesRoot(), "healthcheck-tmp");
   let ctx;
@@ -66,7 +66,7 @@ export async function healthCheckSession(cfg) {
     return false;
   } finally {
     if (ctx) { try { await ctx.close(); } catch { /* */ } }
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* net */ }
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* нет */ }
   }
 }
 
@@ -92,10 +92,10 @@ export async function captureFailureShot(page, jobId, cfg) {
   }
 }
 
-// vnc — descriptor sessii menedzhera {display, profileDir, slot, wsPort} | null.
-// Esl' est' — pishem headful na individual'nom ekrane (operator mozhet voyti
-// cherez noVNC i proyti capchu); net — headless na kopii profilya (bazovyy
-// derzhit zhivoy setup-brauzer, odnovremennyy launch na nom zablokirovan).
+// vnc — дескриптор сессии менеджера {display, profileDir, slot, wsPort} | null.
+// Если есть — пишем headful на индивидуальном экране (оператор может войти
+// через noVNC и пройти капчу); нет — headless на копии профиля (базовый
+// держит живой setup-браузер, одновременный launch на нём заблокирован).
 export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
   const jobDir = path.join(cfg.dataDir, "jobs", String(jobId));
   fs.mkdirSync(jobDir, { recursive: true });
@@ -103,23 +103,23 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
   if (vnc) {
     profileDir = vnc.profileDir;
   } else {
-    // Fallback (slotov net): otdel'nyy put' headless-<id>, chto ne peresechsya
-    // so slotovym job-<id> — iначе `open` ekrana v seredine headless-zapisi
-    // sdul by rabochiy profil' Chromium (freshProfileCopy -> rmSync).
+    // Fallback (слотов нет): отдельный путь headless-<id>, что не пересечётся
+    // со слотовым job-<id> — иначе `open` экрана в середине headless-записи
+    // сдул бы рабочий профиль Chromium (freshProfileCopy -> rmSync).
     profileDir = path.join(profilesRoot(), `headless-${jobId}`);
     try {
       fs.mkdirSync(profilesRoot(), { recursive: true });
       freshProfileCopy(cfg.zoomProfileDir, profileDir);
     } catch (e) {
-      // Ranshe pri etom degradirovali na cfg.zoomProfileDir: snimali
-      // SingletonLock i zapuskali VTORoy Chromium na tom zhe bazovom profile,
-      // gde uzhe zhil setup-brauzer (vnc_manager). Dva Chromium na odnom
-      // profile = korrupt profil'a (poterya Zoom-logina vsey sistemy).
-      // No-tishogo degradirovaniya net: failim zadau, dannye zapisi eshche
-      // ne nachalis', postStatus('failed') razberyotsya.
+      // Раньше при этом деградировали на cfg.zoomProfileDir: снимали
+      // SingletonLock и запускали ВТОРОЙ Chromium на том же базовом профиле,
+      // где уже жил setup-браузер (vnc_manager). Два Chromium на одном
+      // профиле = коррапт профиля (потеря Zoom-логина всей системы).
+      // Без тихой деградации: фейлим задачу, данные записи ещё
+      // не начались, postStatus('failed') разберётся.
       log.error(`job ${jobId}: profile copy:`, e.message);
       return { ok: false, fail_reason: "profile_copy_failed",
-               error: `ne udalos' sozdat' kopiyu profilya dlya headless-zapisi: ${e.message}. Bazovyy profil' zanyat setup-brauzerom; perezapustite setup-brauzer ili osvobodite disk.`,
+               error: `не удалось создать копию профиля для headless-записи: ${e.message}. Базовый профиль занят setup-браузером; перезапустите setup-браузер или освободите диск.`,
                screenshot_path: null };
     }
   }
@@ -127,9 +127,9 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
   const wavPath = path.join(jobDir, "meeting.wav");
   const mp3Path = path.join(jobDir, "meeting.mp3");
 
-  // Fake-audio-device Chrome generiruet periodicheskiye bip-y (gromkiye shchelki
-  // slishat' vse uchastniki). Zamenyaem ego bezmolvnyym faylom: Chrome
-  // istsiklyayet ego po krugu kakmikrofornyy vzork.
+  // Fake-audio-device Chrome генерирует периодические бип-ы (громкие щелчки
+  // слышат все участники). Заменяем его безмолвным файлом: Chrome
+  // циклично повторяет его по кругу как микрофонный образец.
   const silenceWav = ensureSilenceWav(cfg.dataDir);
   const fakeArgs = ["--use-fake-device-for-media-stream"];
   if (silenceWav) fakeArgs.push(`--use-file-for-fake-audio-capture=${silenceWav}`);
@@ -157,8 +157,8 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     state.stopRequested = true;
     state.stopReason = reason || "stop";
   };
-  // stop mog priyti vo vremya zapuska brauzera (requestStop eshche ne byl
-  // naznachen) — soobschenie ostanavlivat' ne dolzhno propast'
+  // stop мог прийти во время запуска браузера (requestStop ещё не был
+  // назначен) — сообщение останавливать не должно пропасть
   if (holder.pendingStop) {
     state.stopRequested = true;
     state.stopReason = holder.pendingStop;
@@ -166,15 +166,15 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
 
   await page.addInitScript(INIT_SCRIPT);
 
-  // --- vykachivanie chankov kazhdye N s (FT-1). Okonnyy protokol:
-  //     okno 0 (do arma, privetstviye) VYTRASYVAETSA; kazhdyy sekhnny khlopnul
-  //     okno W>=1 (freym x okno) pishetsya v raw.<n>_w<W>.webm epoha = Date.now
-  //     real'nogo rec.start() (running AudioContext + anchor-blip 17.5k 8 ms v
-  //     nachale). Na finalize okna sravnivayutsya adelay+amix — bez atrimov po
-  //     lozhnym epoham, kotorye syedali nachalo fraz.
-  //     Chanki s absolute-offsetom + ack: na disk pishetsya v tochnoye mesto;
-  //     pri oshibke zapisi chanki ostayutsya v pamyati stranicy do povtornoy
-  //     popitki (ne teryayutsya), propusk po pamyati zalivayetsya nulami.
+  // --- выкачивание чанков каждые N с (FT-1). Оконный протокол:
+  //     окно 0 (до arma, приветствие) ВЫТРАСЫВАЕТСЯ; каждый следующий хлопнул
+  //     окно W>=1 (фрейм x окно) пишется в raw.<n>_w<W>.webm эпоха = Date.now
+  //     реального rec.start() (running AudioContext + anchor-blip 17.5k 8 ms в
+  //     начале). На finalize окна сравниваются adelay+amix — без atrim-ов по
+  //     ложным эпохам, которые съедали начало фраз.
+  //     Чанки с absolute-offset + ack: на диск пишется в точное место;
+  //     при ошибке записи чанки остаются в памяти страницы до повторной
+  //     попытки (не теряются), пропуск по памяти заливается нулями.
   const MIN_FREE_BYTES = cfg.minFreeDiskBytes;
   let diskLowAlerted = false;
   function freeBytes() {
@@ -202,15 +202,15 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     }
     return rec;
   };
-  // Zapishet vkhod okna (b64 ili gap) v ego tochnoye mesto kontinual'no za
-  // rec.acked; vozvrat novyy rec.acked. Brosaet pri oshibke diska —
-  // vyzyvayushchiy togda ne ackaet etu granitsu.
+  // Запишет вход окна (b64 или gap) в его точное место континуально за
+  // rec.acked; возврат новый rec.acked. Бросает при ошибке диска —
+  // вызывающий тогда не акает эту границу.
   const writeEntry = (rec, e) => {
-    // region v okno: [e.off, e.off+len). b64-pisanie — cherez chunkWritePlan
-    // (propusk pered nim zalivayetsya nulami, overlap otsekaetsya);
-    // gap — prosto zalivayem vse, chego ne khvataet do kontsa regiona.
+    // регион в окно: [e.off, e.off+len). b64-писание — через chunkWritePlan
+    // (пропуск перед ним заливается нулями, overlap отсекается);
+    // gap — просто заливаем всё, чего не хватает до конца региона.
     const total = e.off + e.len;
-    if (rec.acked >= total) return rec.acked; // uze na diskе (povtorny drain)
+    if (rec.acked >= total) return rec.acked; // уже на диске (повторный drain)
     let zerosBytes = 0;
     let payload = Buffer.alloc(0);
     if (e.gap) {
@@ -236,10 +236,10 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
   let flushing = false;
   const flushTimer = setInterval(async () => {
     if (!recording) return;
-    // re-entrancy: esli predydushchiy flush eshche idet (mnogo freymov,
-    // bol'shiy payload, zanyataya stranitsa) — propustit' tik, a ne drenit'
-    // te zhe neackanye chanki paralel'no (dvoynaya CDP-serializaciya,
-    // sgony ack-granits, dubli v chunksSaved)
+    // re-entrancy: если предыдущий flush ещё идёт (много фреймов,
+    // большой payload, занятая страница) — пропустить тик, а не дренить
+    // те же неаканные чанки параллельно (двойная CDP-сериализация,
+    // сгоны ack-границ, дубли в chunksSaved)
     if (flushing) return;
     flushing = true;
     let gotAny = false;
@@ -247,13 +247,13 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
       let tracks = 0;
       const statuses = await Promise.all(page.frames().map(async (fr) => {
         const st = await fr.evaluate(() => {
-          // posle reload novyy kontekst nie armed — re-arm (okno 1 s novoy epohoy)
+          // после reload новый контекст не armed — re-arm (окно 1 с новой эпохой)
           if (window.__mnemaDrain && !window.__mnemaGlobalArm && window.__mnemaArm) {
             try { window.__mnemaArm(); } catch (e) { /* */ }
           }
           if (!window.__mnemaDrain) return null;
-          // samodiagnostika: MediaRecorder umer/AudioContext zasp — ozhivlyaem
-          // do vyachki, chtoby etoy zhe papkoy ne propalo bol'he
+          // самодиагностика: MediaRecorder умер/AudioContext заснул — оживляем
+          // до выкачки, чтобы этой же папкой не пропало больше
           let revived = false;
           try { revived = !!(window.__mnemaReviveIfStalled && window.__mnemaReviveIfStalled()); }
           catch (e) { /* */ }
@@ -266,8 +266,8 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
       for (const { fr, st } of statuses) {
         if (!st || !st.d || !st.d.wins) continue;
         if (st.revived) {
-          // rate-limit: esli revive nie mozet ozhivit' payplayn (ctx v vechnom
-          // resume) — ne spamit' kazhdy flush
+          // rate-limit: если revive не может оживить пайплайн (ctx в вечном
+          // resume) — не спамить каждый flush
           const dk = `${fr.url()}|${st.d.docId || ""}`;
           const last = (flushTimer.revivedTs = flushTimer.revivedTs || new Map()).get(dk) || 0;
           if (Date.now() - last > 120000) {
@@ -281,12 +281,12 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
         } else if (st.s && (st.s.unackedBytes || 0) < 4_000_000) {
           flushTimer.unAcked = 0;
         }
-        // skol'ko vbrosila stsa (nakopitel'no s zagruzki dokumenta) — dla
-        // sverki s zapisannymi bajtami v finalize (poteri mezhdu drainami)
+        // сколько вбросила страница (накопительно с загрузки документа) — для
+        // сверки с записанными байтами в finalize (потери между drain-ами)
         if (st.d.total) state.browserTotal[`${fr.url()}|${st.d.docId || ""}`] = st.d.total;
         for (const [wStr, entries] of Object.entries(st.d.wins)) {
           const w = parseInt(wStr, 10);
-          if (!w || !entries || !entries.length) continue; // okno 0 (pre-arm) - v korzinku
+          if (!w || !entries || !entries.length) continue; // окно 0 (pre-arm) - в корзинку
           const rec = ensureSegFor(fr, w, st.d.docId);
           if (rec.epochMs === undefined)
             rec.epochMs = (st.d.epochs && st.d.epochs[w]) || Date.now();
@@ -297,11 +297,11 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
               gotAny = true;
             } catch (e2) {
               err = e2;
-              break; // eto okno v etom flushe dalshe ne pishem; chankiostayutsya v pamyati
+              break; // это окно в этом flush-е дальше не пишем; чанки остаются в памяти
             }
           }
-          // ack tol'ko uspeshno zapissannoe; v sluchae oshibki stranitsa
-          // khranit ostal'noye do sleduyushchego flusha
+          // ack только успешно записанное; в случае ошибки страница
+          // хранит остальное до следующего flush-а
           try {
             await fr.evaluate(({ w, upTo }) => {
               try { window.__mnemaAck && window.__mnemaAck({ [w]: upTo }); } catch (e) { /* */ }
@@ -340,8 +340,8 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     }
   }, cfg.chunkFlushMs);
 
-  // Otdacha nakoplennogo iz vseh payplaynov na disk (route po oknam, okno 0 v
-  // korzinku). Idempotentno: povtorny drain bez ack dayet te zhe chanki.
+  // Отдача накопленного из всех пайплайнов на диск (route по окнам, окно 0 в
+  // корзинку). Идемпотентно: повторный drain без ack даёт те же чанки.
   async function drainAllFrames() {
     let got = false;
     for (const fr of page.frames()) {
@@ -363,30 +363,30 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
             try { window.__mnemaAck && window.__mnemaAck({ [wN]: upTo }); } catch (e) { /* */ }
           }, { w, upTo: ackTo }).catch(() => {});
         }
-      } catch { /* stranitsa uzhe mogla utochn */ }
+      } catch { /* страница уже могла утонуть */ }
     }
     if (got) state.lastChunksTs = Date.now();
     return got;
   }
 
-  // Pered graceful-vyhodom: shtatno ostanovit' MediaRecorder (rec.stop()
-  // sbrasyvaet nakoplennyy last-chunk v ondataavailable) i sdrenit' na disk,
-  // poka stranitsa Zoom eshche zhiva. Iначе Leave uryvaet potok na poluslove
-  // (neschitaemyy hvost poslednego raw.<n>_w<W>.webm), a native teardown
-  // mediastream pod zhivym MediaRecorder/AudioContext ronil node v libc
-  // (job 41/44: SIGSEGV za 0.3 s posle «ruchnoe zapreshchenie»).
+  // Перед graceful-выходом: штатно остановить MediaRecorder (rec.stop()
+  // сбрасывает накопленный last-chunk в ondataavailable) и сдренить на диск,
+  // пока страница Zoom ещё жива. Иначе Leave обрывает поток на полуслове
+  // (нечитаемый хвост последнего raw.<n>_w<W>.webm), а native teardown
+  // mediastream под живым MediaRecorder/AudioContext ронял node в libc
+  // (job 41/44: SIGSEGV за 0.3 s после «ручное запрещение»).
   state.stopRecorders = async function () {
-    if (state.recordersStopped) return; // povtor bezopasen i besplaten
+    if (state.recordersStopped) return; // повтор безопасен и бесплатен
     state.recordersStopped = true;
-    // marker i dlya novyh dokumentov: esli Zoom peregruzit freym vo vremya
-    // vyhoda, novyy payplayn rozhdaetsya uze ostanovlennym
+    // маркер и для новых документов: если Zoom перегрузит фрейм во время
+    // выхода, новый пайплайн рождается уже остановленным
     await page.addInitScript(() => { window.__mnemaStopped = true; }).catch(() => {});
     for (const fr of page.frames()) {
       await fr.evaluate(() => {
         try { window.__mnemaStopAll && window.__mnemaStopAll(); } catch (e) { /* */ }
       }).catch(() => {});
     }
-    // dosborka b64 poslednego chunka (arrayBuffer()->then asinhronna)
+    // досборка b64 последнего чанка (arrayBuffer()->then асинхронна)
     await new Promise((r) => setTimeout(r, 1500));
     await drainAllFrames();
   };
@@ -399,23 +399,23 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
                screenshot_path };
     }
     state.joinedAt = Date.now();
-    // tuslyar skryt do dvizheniya myshi — bez etohto mikrofon/knopki NE vidimy UI
+    // тулбар скрыт до движения мыши — без этого микрофон/кнопки НЕ видимы UI
     await wakeUi(page, onEvent);
-    // esli Zoom pokazal banner "Podeslat' audio" (audio ne srazu) —
-    // podklyuchaem marshrut, sonstsa zapis' budet bez zvuka.
+    // если Zoom показал баннер "Подключить аудио" (аудио не сразу) —
+    // подключаем маршрут, иначе запись будет без звука.
     await ensureAudioRoute(page, onEvent);
 
-    // Audio-obyavlenie (FT-10) sygraet DO zapisi: pre-arm okno 0 v kazhdom
-    // freyme vytrasyvaetsya; posleokonchaniya frazy __mnemaArm otkryvaet
-    // okno 1 (nastoyashchaya zapis') s tochnoy epohoy rec.start().
-    // ANNOUNCE_ENABLED=0 — anons propuskaetsya (okno 0 vse ravno vytrasyvaetsya).
+    // Аудио-объявление (FT-10) сыграет ДО записи: pre-arm окно 0 в каждом
+    // фрейме вытрясывается; после окончания фразы __mnemaArm открывает
+    // окно 1 (настоящая запись) с точной эпохой rec.start().
+    // ANNOUNCE_ENABLED=0 — анонс пропускается (окно 0 всё равно вытрясывается).
     if (cfg.announceEnabled) {
       await playAnnouncement(page, cfg, onEvent);
     } else {
       onEvent("announce", "анонс выключен (ANNOUNCE_ENABLED=0) — пропуск");
     }
-    // privetstviye sygrano — vyknuchayem mikrofon, chtoby feyk-mikrofona
-    // ne shumel v konferentsii do kontsa zapisi.
+    // приветствие сыграно — выключаем микрофон, чтобы фейк-микрофон
+    // не шумел в конференции до конца записи.
     await muteMicrophone(page, onEvent);
     for (const fr of page.frames()) {
       await fr.evaluate(() => {
@@ -426,30 +426,30 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     state.lastChunksTs = Date.now();
     state.lastSoundTs = Date.now();
 
-    // uzhol konca vstrechi / tihi / hard-limit (FT-4)
+    // узел конца встречи / тишины / hard-limit (FT-4)
     let end;
     try {
       end = await waitForEnd(page, cfg, state, onEvent);
     } catch (e) {
       onEvent(EVENT.ERROR, `наблюдение прервалось: ${redactText(e.message)}`);
-      // stranitsa/browser zakhrylis' v hoze zapisi — sohranyaem nakoopolnuyu zapis'
+      // страница/браузер закрылись в ходе записи — сохраняем накопленную запись
       end = { reason: "page_closed" };
     }
 
-    // Shtatnaya ostanovka MediaRecorder na VSEKH putyakh zaversheniya
+    // Штатная остановка MediaRecorder на ВСЕХ путях завершения
     // (meeting_ended, max_duration, removed_by_host, drain, page_closed...):
-    // rec.stop() sbrasyvaet posledniy taymslayn (do 4 s khvosta), i teardown
-    // konteksta ne idyot pod zhivym rekorderom — tot samyy SIGSEGV job 41/44.
-    // manual_leave/silent_leave uzhe ostanovili vnutri waitForEnd — povtor
-    // gasitsya flagom recordersStopped.
+    // rec.stop() сбрасывает последний таймслайн (до 4 с хвоста), и teardown
+    // контекста не идёт под живым рекордером — тот самый SIGSEGV job 41/44.
+    // manual_leave/silent_leave уже остановили внутри waitForEnd — повтор
+    // гасится флагом recordersStopped.
     await state.stopRecorders?.();
 
-    // ostannie chanki iz vseh payplaynov (route po oknam, okno 0 v korzinku)
+    // оставшиеся чанки из всех пайплайнов (route по окнам, окно 0 в корзинку)
     await drainAllFrames();
 
     if (end.reason === "reload_exhausted") {
-      // stranitsa umerla, no chast' zapisi uze na diske — chastichnaya zapis'
-      // luchshe nulya: finalize soberaet to, chto yest', i my soobschaet finished
+      // страница умерла, но часть записи уже на диске — частичная запись
+      // лучше нуля: finalize соберёт то, что есть, и мы сообщаем finished
       const segs0 = [...frameFiles.values()].filter((r) => r.bytes > 0);
       if (segs0.some((r) => r.bytes >= MIN_SEGMENT_BYTES)) {
         onEvent(EVENT.ERROR, "страница умерла после всех перезагрузок — собираю запись из сохранённого");
@@ -473,14 +473,14 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     for (const rec of frameFiles.values()) { try { fs.closeSync(rec.fd); } catch { /* already */ } }
     await cleanupContext(ctx, jobId, cfg, onEvent);
     if (!vnc && profileDir !== cfg.zoomProfileDir) {
-      // kopiya fallback-profilya bolshe nie nuzhna (menedzher slotov ne sozdovalsya)
-      try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch { /* net */ }
+      // копия fallback-профиля больше не нужна (менеджер слотов не создавался)
+      try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch { /* нет */ }
     }
   }
 }
 
-// ------------------------------------------------------------------ zahod
-// Oprasivanie klassifikatora poka chto-to raspoznanno (DOM za Gruzitsya dolgo).
+// ------------------------------------------------------------------ заход
+// Опрос классификатора пока что-то не распознано (DOM загружается долго).
 async function pollClassify(page, timeoutMs, intervalMs = 2000) {
   const until = Date.now() + timeoutMs;
   let last = "pending";
@@ -494,13 +494,13 @@ async function pollClassify(page, timeoutMs, intervalMs = 2000) {
 
 async function joinMeeting(page, cfg, state, onEvent, jobId) {
   const deadlineMs = Date.now() + (cfg.joinDeadlineMin * 60 - cfg.prejoinSeconds) * 1000;
-  let joinUrl = process.env.MNEMA_JOIN_URL; // dlya testov: lokalnaya fixtura
+  let joinUrl = process.env.MNEMA_JOIN_URL; // для тестов: локальная фикстура
   if (!joinUrl) {
     const meta = await fetchJobMeta(jobId);
     if (!meta) return { ok: false, reason: "timeout", error: "нет меты встречи" };
     if (meta.end_at) {
-      // naive-ISO iz SQLite bez offseta vsegda UTC: Date.parse bez Z prochyotal
-      // by kak lokal'noe vremya
+      // naive-ISO из SQLite без оффсета всегда UTC: Date.parse без Z прочитал
+      // бы как локальное время
       const iso = /Z|[+-]\d{2}:?\d{2}$/.test(meta.end_at) ? meta.end_at : meta.end_at + "Z";
       const t = Date.parse(iso);
       if (Number.isFinite(t)) state.endAtMs = t;
@@ -535,7 +535,7 @@ async function joinMeeting(page, cfg, state, onEvent, jobId) {
     }
     if (verdict === "waiting_room") {
       onEvent(EVENT.WAITING_ROOM, "ожидание ведущего");
-      // host vypuskaet Mnema vuchnuyu; zhdём do deadline
+      // host выпускает Mnema вручную; ждём до deadline
       if (await waitForLeaveButton(page, deadlineMs, onEvent)) {
         onEvent(EVENT.JOINED, "из комнаты ожидания");
         return { ok: true };
@@ -549,20 +549,20 @@ async function joinMeeting(page, cfg, state, onEvent, jobId) {
     if (verdict === "prejoin") {
       onEvent(EVENT.PREJOIN, "имя + Join");
       await fillNameAndJoin(page, cfg, onEvent, state);
-      // reCAPTCHA: reshaet tol'ko chelovek (§12). Zhdём vruchnuyu prokhod
-      // cherez noVNC (MAX CAPTCHA_WAIT_MIN), bez avtomatiki.
+      // reCAPTCHA: решает только человек (§12). Ждём ручной проход
+      // через noVNC (MAX CAPTCHA_WAIT_MIN), без автоматики.
       if (await waitForLeaveOrCaptcha(page, deadlineMs, cfg, onEvent, state.vnc, jobId)) {
         onEvent(EVENT.JOINED, "с пред-join экрана");
         return { ok: true };
       }
-      continue; // eshche raz proitiremovat i popytats'
+      continue; // ещё раз проитерировать и попытаться
     }
     if (verdict === "joined") {
       onEvent(EVENT.JOINED, "уже в зоне");
       return { ok: true };
     }
-    // pending: vozmozhno my uje v zale, no tuslyar skryt — budit UI i
-    // perklassificiryuem; esli 1.5 min bez izmeneniy — odin reload dlya strahovki
+    // pending: возможно мы уже в зале, но тулбар скрыт — будим UI и
+    // переклассифицируем; если 1.5 min без изменений — один reload для страховки
     if (await classifyJoined(page, onEvent)) {
       onEvent(EVENT.JOINED, "в зоне после пробуждения тулбара");
       return { ok: true };
@@ -580,9 +580,9 @@ async function joinMeeting(page, cfg, state, onEvent, jobId) {
 }
 
 function joinUrlFromMeta(cfg, meta) {
-  // Pryamoy prioglashatel'nyy ssylki (PMN /my/..., /j/...) s parolem.
-  // Zashchita ot staryh zapisey s chistym nomerom v join_link: golyy ID —
-  // ne URL, page.goto on nikogda не otkroet. Togda stroim URL iz shablona.
+  // Прямая пригласительная ссылка (PMN /my/..., /j/...) с паролем.
+  // Защита от старых записей с чистым номером в join_link: голый ID —
+  // не URL, page.goto он никогда не откроет. Тогда строим URL из шаблона.
   if (meta.join_link && /^https?:\/\//i.test(String(meta.join_link))) {
     let u = meta.join_link;
     if (meta.pwd && !/[?&]pwd=/.test(u)) {
@@ -596,9 +596,9 @@ function joinUrlFromMeta(cfg, meta) {
 async function fetchJobMeta(jobId) {
   const API = process.env.API_URL || "http://api:8000";
   const timeoutMs = API_TIMEOUT;
-  // Odin транзиentny sboy API (restart/pod gruzkoy) ne dolzhen ubivat' zadachu
-  // 'net mety vstrechi': do 3 popytok s narastayushchey zaderzhkoy; 4xx
-  // (zadacha real'no nets) — null bez retrya.
+  // Один транзиентный сбой API (restart/под нагрузкой) не должен убивать задачу
+  // 'нет меты встречи': до 3 попыток с нарастающей задержкой; 4xx
+  // (задача реально нет) — null без retry-я.
   for (let i = 0; ; i++) {
     try {
       const r = await fetch(`${API}/api/jobs/${jobId}/join-info`,
@@ -614,9 +614,9 @@ async function fetchJobMeta(jobId) {
   }
 }
 
-// Bezopasnyy vyhod: posle planovovo okonchaniya zvuk nie izmeryaetsya —
-// sprosivayem operatora (API otlavit письмо: «Завершить» + VNC + skrinshot).
-// Oshibka nie lomit zapis' — v nastupayushchem cikle probuem eshche raz.
+// Безопасный выход: после планового окончания звук не измеряется —
+// спрашиваем оператора (API отправит письмо: «Завершить» + VNC + скриншот).
+// Ошибка не ломает запись — в наступающем цикле пробуем ещё раз.
 async function askConfirmEnd(page, cfg, state, onEvent, reason) {
   const API = process.env.API_URL || "http://api:8000";
   state.confirmAskedTs = Date.now();
@@ -629,7 +629,7 @@ async function askConfirmEnd(page, cfg, state, onEvent, reason) {
       body: JSON.stringify({ reason, screenshot_path: shot || null }),
     });
     if (!r.ok) {
-      state.confirmAskedTs = null; // ne došlo — povtorim v sleduyushchem cikla
+      state.confirmAskedTs = null; // не дошло — повторим в следующем цикле
       log.error(`confirm-end ${state.jobId} -> ${r.status}`);
     }
   } catch (e) {
@@ -638,16 +638,16 @@ async function askConfirmEnd(page, cfg, state, onEvent, reason) {
   }
 }
 
-// Klassifikator sostoyaniya stranitsy po neskolkim priznakam (FT-4/12 'hristkost' DOM).
-// Vebl-klient Zoom: /my/... i /j/... otkryvayut zaglushku s iframe
-// (meetings/iframe.html), gde lezhat knopki «Join from browser»/pre-join.
+// Классификатор состояния страницы по нескольким признакам (FT-4/12 'хлипкость' DOM).
+// Веб-клиент Zoom: /my/... и /j/... открывают заглушку с iframe
+// (meetings/iframe.html), где лежат кнопки «Join from browser»/pre-join.
 //
-// Vazhno (vstrecha 40): tuslyar sozwona skryt CSS-invisility (`display:none`
-// do navyedeniya myshi), a u skrytykh elementov `innerText` pustoy i
-// `offsetParent === null` — proby po text/vidimosti nichego ne nahodili, i
-// vozl prishodil v vechnyy `pending` pri jivoj zapisi. Poetomy metku syem
-// iz `aria-label`/`title`/`textContent` (onik rabotayut i dlya skrytykh
-// nodov) plus strukturnye priznaki zala po `data-tid`/id, bez fil'tra vidimosti.
+// Важно (встреча 40): тулбар созвона скрыт CSS-invisibility (`display:none`
+// до наведения мыши), а у скрытых элементов `innerText` пустой и
+// `offsetParent === null` — пробы по text/видимости ничего не находили, и
+// возл приходил в вечный `pending` при живой записи. Поэтому метку снимаем
+// из `aria-label`/`title`/`textContent` (они работают и для скрытых
+// нодов) плюс структурные признаки зала по `data-tid`/id, без фильтра видимости.
 export async function classifyPage(page) {
   let info;
   try {
@@ -660,7 +660,7 @@ export async function classifyPage(page) {
         const endReObj = new RegExp(endedRe, "i");
         const removedReObj = new RegExp(removedRe, "i");
         const dlgSel = ".cbk_dialog, [role=dialog], [role=alertdialog], .modal, [class*='cbk_modal'], [id*='removed']";
-        // textContent (nie innerText): u skrytogo tuslyara innerText = ""
+        // textContent (не innerText): у скрытого тулбара innerText = ""
         const labelOf = (el) => (
           el.getAttribute("aria-label") || el.getAttribute("title")
           || el.textContent || ""
@@ -668,7 +668,7 @@ export async function classifyPage(page) {
         const btns = [...document.querySelectorAll("button, a, [role=button]")]
           .map(labelOf).filter(Boolean);
         return {
-          // Leave (obychnaya vstrecha) ili End (personal'naya komnata, PMN):
+          // Leave (обычная встреча) или End (персональная комната, PMN):
           leaveBtn: btns.some(t => new RegExp(endRe, "i").test(t))
                     || document.querySelector(joinedSel) !== null
                     || btns.some(t => new RegExp(inMeetRe, "i").test(t)),
@@ -682,18 +682,18 @@ export async function classifyPage(page) {
           waitingRoom: has("please wait for the host to start this meeting") ||
                        has("waiting for the host"),
           ended: has("the meeting has ended") || has("this meeting has ended"),
-          // Modal "This meeting has been ended by host" (job 17): varient "has
-          // BEEN ended" obychonogo matchera nie podpadaet, a tuslyar s Leave
-          // eshcho v DOM — ishchem dialog v otdel'nykh korotkikh uzlakh,
-          // chtoby chatter v bocatih freymakh nie dadet lozhnogo signala.
+          // Модаль "This meeting has been ended by host" (job 17): вариант "has
+          // BEEN ended" обычного матчера не подпадает, а тулбар с Leave
+          // ещё в DOM — ищем диалог в отдельных коротких узлах,
+          // чтобы chatter в боковых фреймах не дал ложного сигнала.
           endedDialog: [...document.querySelectorAll(".cbk_dialog, [role=dialog], [role=alertdialog], .modal")]
             .some((el) => {
               const t = (el.textContent || "").toLowerCase();
               return t.length <= 400 && endReObj.test(t);
             }),
-          // Modal "You have been removed ... by the host" (job 40): tuslyar
-          // s Leave ostayetsya v DOM, ENDED_MEETING_SRC frazu ne lovit —
-          // otdel'nyy signal, tak zhe ogranichennyy korotkimi uzlami-dialogami.
+          // Модаль "You have been removed ... by the host" (job 40): тулбар
+          // с Leave остаётся в DOM, ENDED_MEETING_SRC фразу не ловит —
+          // отдельный сигнал, так же ограниченный короткими узлами-диалогами.
           removedDialog: [...document.querySelectorAll(dlgSel)]
             .some((el) => {
               const t = (el.textContent || "").toLowerCase();
@@ -724,8 +724,8 @@ export async function classifyPage(page) {
   }
 }
 
-// Kratkiy DOM-snimok dlya diagnostiki upadeniy not_started (vstrecha 40):
-// po N knopok na freym s nadpismy, chtoby bylo vidno na chem zastoporilsya vhod.
+// Краткий DOM-снимок для диагностики падений not_started (встреча 40):
+// по N кнопок на фрейм с надписями, чтобы было видно на чём застопорился вход.
 async function dumpPageSummary(page) {
   try {
     const parts = [];
@@ -745,16 +745,16 @@ async function dumpPageSummary(page) {
   } catch { return null; }
 }
 
-// Zoom skryvaet tuslyar/paneli, poka kursór nie dvigalsya nad oblast'yu sozwona
-// (vstrecha 40: knopki est' v DOM, no UI ne obrisovan). Posylаем realistichnyy
-// pokaz dvizheniya myshi cherez CDP — eto otnositel'no bezopasno: klikov net.
+// Zoom скрывает тулбар/панели, пока курсор не двигался над областью созвона
+// (встреча 40: кнопки есть в DOM, но UI не обрисован). Посылаем реалистичный
+// показ движения мыши через CDP — это относительно безопасно: кликов нет.
 async function wakeUi(page, onEvent = () => {}) {
   try {
     const vp = page.viewportSize() || { width: 1280, height: 800 };
     const cx = Math.round(vp.width / 2), cy = Math.round(vp.height / 2);
     await page.mouse.move(cx - 120, cy - 60, { steps: 8 });
     await page.mouse.move(cx, cy + 40, { steps: 8 });
-    await page.mouse.move(cx, vp.height - 60, { steps: 12 }); // k niznei paneli
+    await page.mouse.move(cx, vp.height - 60, { steps: 12 }); // к нижней панели
     await page.waitForTimeout(700);
     onEvent("wake_ui", "разбудил тулбар движением мыши");
     return true;
@@ -764,8 +764,8 @@ async function wakeUi(page, onEvent = () => {}) {
   }
 }
 
-// «Ya v zale» s popytkoy razbudit' UI: svechenie pending byvaet tol'ko
-// iz-za skrytogo tuslyara. Vozvr. true/esli verdict == joined.
+// «Я в зале» с попыткой разбудить UI: свечение pending бывает только
+// из-за скрытого тулбара. Возвр. true/если verdict == joined.
 async function classifyJoined(page, onEvent) {
   if (await classifyPage(page) === "joined") return true;
   await wakeUi(page, onEvent);
@@ -773,8 +773,8 @@ async function classifyJoined(page, onEvent) {
 }
 
 
-// Knopku/pole iskhem vo VSEH freymah (vebl-klientZoom rizmesya po IFRAMEam).
-// Src — stroke-regex (peredayetsya v getByRole v kacestve name re).
+// Кнопку/поле ищем во ВСЕХ фреймах (веб-клиент Zoom размещается по IFRAME-ам).
+// Src — строковый regex (передаётся в getByRole в качестве name re).
 async function clickAnyFrame(page, nameRe, waitMs = 3000) {
   const re = nameRe instanceof RegExp ? nameRe : new RegExp(nameRe, "i");
   const until = Date.now() + waitMs;
@@ -811,9 +811,9 @@ async function fillAnyFrame(page, botName, waitMs = 6000) {
   return false;
 }
 
-// Poslе vklyucheniya v sozwon Zoom mohet vykiput' banner v klucheniya audia
-// (vstrecha 40): bez nego zvukovyy marshrut ne podklyuchen i zapis' pusta.
-// Knopka zivet v glavnom freyme po `data-tid`, no ne vsegda vidima bez myshi.
+// После включения в созвон Zoom может выкинуть баннер подключения аудио
+// (встреча 40): без него звуковой маршрут не подключён и запись пуста.
+// Кнопка живёт в главном фрейме по `data-tid`, но не всегда видима без мыши.
 async function ensureAudioRoute(page, onEvent) {
   try {
     if (await clickAnyFrame(page,
@@ -822,25 +822,25 @@ async function ensureAudioRoute(page, onEvent) {
       await page.waitForTimeout(2000);
       return true;
     }
-  } catch (e) { /* net banner — normalno */ }
+  } catch (e) { /* нет баннера — нормально */ }
   return false;
 }
 
 async function fillNameAndJoin(page, cfg, onEvent, state = {}) {
   try {
     await clickAnyFrame(page, /accept cookies/i, 2500);
-    // ekran «Join meeting» -> «Join from browser»
+    // экран «Join meeting» -> «Join from browser»
     if (await clickAnyFrame(page, /join from browser|войти из браузера/i, 4000)) {
       onEvent(EVENT.PREJOIN, "нажат «Join from browser»");
       await page.waitForTimeout(4000);
     }
-    // pred-join: imya + Join
+    // pred-join: имя + Join
     await fillAnyFrame(page, cfg.botName, 8000);
-    // Vazhno (etaon vstrecha 41): knopka Join perekryta NEVIDIMYM sloem
-    // recaptcha-enterprize,Therefore playwright-hit-test ne propuskayet real'nyy
-    // click (timeout), a predydushchiy kod syebral eto kak uspeh. Klikaem
-    // dispatch-eventom napryamuyu; esli capcha interactive — ee proydyot
-    // chelovek cherez noVNC (wait daze eto i predusmatrivaet).
+    // Важно (этап встреча 41): кнопка Join перекрыта НЕВИДИМЫМ слоем
+    // recaptcha-enterprise, поэтому playwright-hit-test не пропускает реальный
+    // click (timeout), а предыдущий код воспринял это как успех. Кликаем
+    // dispatch-событием напрямую; если капча интерактивна — её пройдёт
+    // человек через noVNC (wait даже это и предусматривает).
     if (await clickJoinButton(page)) {
       onEvent(EVENT.PREJOIN, "нажат «Join»");
       await page.waitForTimeout(3000);
@@ -859,7 +859,7 @@ async function fillNameAndJoin(page, cfg, onEvent, state = {}) {
           `join_stuck:${state.jobId}`, state.jobId ?? null);
       }
     }
-    // vybor audiomarshruta (esli wyskakhyvaet okno)
+    // выбор аудиомаршрута (если выскакивает окно)
     if (await clickAnyFrame(page, /join( with)?( computer)? audio|войти с компьютер/i, 8000)) {
       onEvent(EVENT.PREJOIN, "нажат «Join with computer audio»");
     }
@@ -868,10 +868,10 @@ async function fillNameAndJoin(page, cfg, onEvent, state = {}) {
   }
 }
 
-// Knopka Join v pred-join ekrane: prioyhaem button s tekstrom/aria "Join"
-// v lyubom freyme, real'nyy click s Korotkim Taymautom, pri perekrytii —
-// dispatch polnogo tsykla (etot obkhod tol'ko dlya etoy knopki: zdes' nam
-// nuzhen sam fakt nati, a capcha-spasayet nas ot shpiona, a ne my ot neyo).
+// Кнопка Join в pred-join экране: ищем button с текстом/aria "Join"
+// в любом фрейме, реальный click с коротким таймаутом, при перекрытии —
+// dispatch полного цикла (этот обход только для этой кнопки: здесь нам
+// нужен сам факт нажатия, а капча-спасает нас от шпиона, а не мы от неё).
 async function clickJoinButton(page) {
   const re = /^join$|присоединиться/i;
   const until = Date.now() + 10000;
@@ -879,17 +879,17 @@ async function clickJoinButton(page) {
     for (const fr of page.frames()) {
       const btn = fr.getByRole("button", { name: re }).first();
       if (!(await btn.isVisible({ timeout: 400 }).catch(() => false))) continue;
-      // Locator.setAttribute moget otsutstvoval' v starykh versiyakh Playwright —
-      // marksyu cherez evaluate (est' v ehe versiy).
+      // Locator.setAttribute может отсутствовать в старых версиях Playwright —
+      // помечаем через evaluate (есть в этой версии).
       await btn.evaluate((el) => el.setAttribute("data-mnema-join", "1"))
         .catch(() => {});
       let ok = false;
       try { await btn.click({ timeout: 2500 }); ok = true; }
-      catch { /* perekryto recaptcha-sloem */ }
+      catch { /* перекрыто recaptcha-слоем */ }
       if (!ok) {
         ok = await fr.evaluate(() => {
           let el = document.querySelector("[data-mnema-join]");
-          if (!el) { // marka nie prilila — ishchem knopku sami po tekstu/aria
+          if (!el) { // метка не прилипла — ищем кнопку сами по тексту/aria
             el = [...document.querySelectorAll("button, a, [role=button]")].find((b) =>
               /^(join|присоединиться)$/i.test((b.getAttribute("aria-label")
                 || b.textContent || "").trim()));
@@ -929,13 +929,13 @@ async function waitForLeaveButton(page, deadlineMs, onEvent = () => {}) {
   return false;
 }
 
-// reCAPTCHA na knopke Join reshaet tol'ko chelovek (§12, kadptcha). Zhdёm
-// vruchnuyu prokhoda cherez individual'nyy noVNC vstrechi: signal + odnorazovyy
-// alert so ssylkoy na ekrannyy slot, do CAPTCHA_WAIT_MIN.
-// #7: ranshe eto byl vechnyy latch (`captchaAlerted=true` navsegda): pervaya
-// vstrecha s kapchoy glusila alerty vseh posledyushchih, i operator nikogda
-// ne uznaval o novykh zaprosah. Rate-limit (odin alert na CAPTCHA_ALERT_COOLDOWN)
-// sohranyaet zamysel anti-flood, no pozvolyaet signalyat' snova.
+// reCAPTCHA на кнопке Join решает только человек (§12, капча). Ждём
+// ручного прохода через индивидуальный noVNC встречи: сигнал + одноразовый
+// alert со ссылкой на экранный slot, до CAPTCHA_WAIT_MIN.
+// #7: раньше это был вечный latch (`captchaAlerted=true` навсегда): первая
+// встреча с капчей глушила алерты всех последующих, и оператор никогда
+// не узнавал о новых запросах. Rate-limit (один alert на CAPTCHA_ALERT_COOLDOWN)
+// сохраняет замысел anti-flood, но позволяет сигналить снова.
 let captchaAlertTs = 0;
 function captchaAlertAllowed() {
   const cooldownMin = parseInt(process.env.CAPTCHA_ALERT_COOLDOWN_MIN || "60", 10);
@@ -954,12 +954,12 @@ async function waitForLeaveOrCaptcha(page, deadlineMs, cfg, onEvent, vnc = null,
     const v = await classifyPage(page);
     if (v === "joined") return true;
     if (v === "pending" || v === "prejoin") {
-      // tuslyar mog ostavatsya skrytym — budit UI i perklassifikiryuem
+      // тулбар мог оставаться скрытым — будим UI и переклассифицируем
       if (await classifyJoined(page, () => {})) return true;
     }
-    // #19: posle popytki Join host mog postavit' v waiting-room; eto ne
-    // kapcha i ne terminal, no zhid' vsyo CAPTCHA_WAIT_MIN eshe slepeye,
-    // chem zhdat kapchu: signalyat' odin raz i prodolzhat' (operator v kurse).
+    // #19: после попытки Join хост мог поставить в waiting-room; это не
+    // капча и не терминал, но ждать всё CAPTCHA_WAIT_MIN ещё слепее,
+    // чем ждать капчу: сигналить один раз и продолжать (оператор в курсе).
     if (v === "waiting_room") {
       if (!waitingSignaled) {
         waitingSignaled = true;
@@ -986,9 +986,9 @@ async function waitForLeaveOrCaptcha(page, deadlineMs, cfg, onEvent, vnc = null,
               "captcha", jobId);
           }
         } else {
-          // Slotov net: vstrecha pishetsya headless, okna s kapchoy NIгде — na
-          // setup-ekran (:8080) ee NET. Vslepu otpravlyat' operatora туда —
-          // zhestoko srezat' osmyslennost' okna CAPTCHA_WAIT_MIN.
+          // Слотов нет: встреча пишется headless, окна с капчей НИГДЕ — на
+          // setup-экране (:8080) её НЕТ. Вслепую отправлять оператора туда —
+          // жестоко срезать осмысленность окна CAPTCHA_WAIT_MIN.
           onEvent("captcha",
             "reCAPTCHA на Join, но индивидуальный экран VNC нет (слотов не хватило" +
             " или отказ стека) — запись идёт headless, капчу пройти нечем");
@@ -1010,14 +1010,14 @@ async function waitForLeaveOrCaptcha(page, deadlineMs, cfg, onEvent, vnc = null,
   return false;
 }
 
-// ----------------------------------------------------- wyklyuchenie mikrofonа
-// Knopka mikrofona v toolbare Zoom lezhit v glavenem freyme, no resincy/locales
-// raznyye. V personal'noy komnate (PMN) eto <a role="button"> s aria-label
-// "Mute my microphone" — ego ne lovil ni selector `nc-mic-btn`, ni obhod
-// po `button[aria-label]` (vstrecha 39: 8x "klik ne podtverdirsya").
-// Opredelyaem sostoyanie po dvum nezavisimym priznakam (aria-label i klass
-// ikonki), klykaem IMENNO naydennyy element (marka data-mnema-mic + dispatch
-// polnogo tsykla pointer-/mouse-sobytiy), bez toroga po chuzhim elementam.
+// ----------------------------------------------------- выключение микрофона
+// Кнопка микрофона в тулбаре Zoom лежит в главном фрейме, но реализации/locales
+// разные. В персональной комнате (PMN) это <a role="button"> с aria-label
+// "Mute my microphone" — его не ловил ни selector `nc-mic-btn`, ни обход
+// по `button[aria-label]` (встреча 39: 8x "клик не подтвердился").
+// Определяем состояние по двум независимым признакам (aria-label и класс
+// иконки), кликаем ИМЕННО найденный элемент (метка data-mnema-mic + dispatch
+// полного цикла pointer-/mouse-событий), без торога по чужим элементам.
 async function micState(fr, requireVisible = true) {
   const r = await fr.evaluate(({ candRe, mutedRe, activeRe, iconRe, needVis }) => {
     const micRe = new RegExp(candRe, "i");
@@ -1055,8 +1055,8 @@ async function micState(fr, requireVisible = true) {
   return r;
 }
 
-//dispatch polnogo tsykla na element:Zoom-spa reagiruet na pointerdown/up,
-// prostoy .click()/el.click() po <a role=button> inogda ignoring.
+//dispatch полного цикла на элемент: Zoom-spa реагирует на pointerdown/up,
+// простой .click()/el.click() по <a role=button> иногда игнорится.
 async function clickMarkedElement(fr, attr) {
   const handle = await fr.$(`[${attr}]`).catch(() => null);
   if (!handle) return false;
@@ -1064,7 +1064,7 @@ async function clickMarkedElement(fr, attr) {
   try {
     await handle.click({ timeout: 4000 });
     ok = true;
-  } catch { /* ne stablyno/prehrysto — niskiy uroven' */ }
+  } catch { /* не стабильно/хлипко — низкий уровень */ }
   if (!ok) {
     ok = await fr.evaluate((a) => {
       const el = document.querySelector(`[${a}]`);
@@ -1094,10 +1094,10 @@ async function muteMicrophone(page, onEvent) {
   let seenAny = false;
   while (Date.now() < until) {
     let tried = false;
-    // skrytyy tuslyar: offsetParent === null — razbivayem ego mysh'yu
-    // pered kazhdoym popytkom, a posle dvukh porazheniy iskhem vovse bez
-    // fil'tra vidimosti (dispatch na skrytom uje ne rabotaet, no Zoom
-    // mog prikryt' panel' CSS-klassom pri aktivnoy webkam-oblasti).
+    // скрытый тулбар: offsetParent === null — разбиваем его мышью
+    // перед каждой попыткой, а после двух поражений ищем вовсе без
+    // фильтра видимости (dispatch на скрытом уже не работает, но Zoom
+    // мог прикрыть панель CSS-классом при активной вебкам-области).
     await wakeUi(page);
     for (const fr of page.frames()) {
       const st = await micState(fr);
@@ -1116,10 +1116,10 @@ async function muteMicrophone(page, onEvent) {
       }
       onEvent("mute", `клик по микрофону не подтвердился (${after.label})` +
         `${clicked ? "" : " — элемент не кликается"} — повтор`);
-      break; // probuyem vDrugoy raz, ne klykaem povtorno v etoy pass
+      break; // пробуем в другой раз, не кликаем повторно в этой пассе
     }
     if (!tried && seenAny) {
-      // kandidaty yest', no ne vidimy: klykaem vslepu po pervomu naidennomu
+      // кандидаты есть, но не видимы: кликаем вслепую по первому найденному
       for (const fr of page.frames()) {
         const st = await micState(fr, false);
         if (!st.found) continue;
@@ -1145,8 +1145,8 @@ async function muteMicrophone(page, onEvent) {
   return false;
 }
 
-// Pryamoy SMTP signal cherez api (ne blokuyushchiy): proshu otdeliti v pish'mo
-// cherez vnutrenniy endpoint, esli yest'; inache — console/notify ostanovitsya.
+// Прямой SMTP-сигнал через api (не блокирующий): прошу отделить в письмо
+// через внутренний endpoint, если есть; иначе — console/notify остановится.
 function alertOperator(subject, body, dedupKey = "captcha", jobId = null) {
   const API = process.env.API_URL || "http://api:8000";
   fetch(`${API}/api/alert`, {
@@ -1157,10 +1157,10 @@ function alertOperator(subject, body, dedupKey = "captcha", jobId = null) {
   }).catch((e) => log.error("alert post failed:", e.message));
 }
 
-// Dialog vtorm Shaga vykhoda («Leave meeting» / «End meeting for all»):
-// obychnyy click do nego ne dokhvachyvaet (vstrecha 48/49: shag 1 'najden',
-// no klik ne realizovalsya — Zoom-toggle reaguirut tol'ko na dispatch
-// polnogo tsykla, kak mikrofon). Klykaem dispatch po elementu s metkoy.
+// Диалог второго шага выхода («Leave meeting» / «End meeting for all»):
+// обычный click до него не дохватывает (встреча 48/49: шаг 1 'найден',
+// но клик не реализовался — Zoom-тумблер реагирует только на dispatch
+// полного цикла, как микрофон). Кликаем dispatch по элементу с меткой.
 async function dispatchClickByLabel(page, srcs, maxLabelLen = 40, waitMs = 12000) {
   const until = Date.now() + waitMs;
   while (Date.now() < until) {
@@ -1203,15 +1203,15 @@ async function dispatchClickByLabel(page, srcs, maxLabelLen = 40, waitMs = 12000
 async function leaveMeetingGracefully(page, state, onEvent) {
   let leaveClicked = false;
   try {
-    // shag 1: krasnaya knopka "Leave" (skrytyy tuslyar — snachala razbudit';
-    // klik cherez dispatch: Zoom nie reagiruut na obychnyy click)
+    // шаг 1: красная кнопка "Leave" (скрытый тулбар — сначала разбудить;
+    // клик через dispatch: Zoom не реагирует на обычный click)
     await wakeUi(page);
     leaveClicked = await dispatchClickByLabel(page, LEAVE_SRCS, 12, 8000);
     onEvent("leaving", leaveClicked ? "нажата кнопка Leave/End (шаг 1/2)"
                                     : "кнопка Leave/End не найдена");
     if (leaveClicked) {
-      // shag 2: vyskakhyvayet dialog s vtoroy knopkoy «Leave meeting»
-      // (dlya hosta — «End meeting for all»)
+      // шаг 2: выскакивает диалог с второй кнопкой «Leave meeting»
+      // (для хоста — «End meeting for all»)
       await page.waitForTimeout(1500);
       const confirmed = await dispatchClickByLabel(page, LEAVE_DIALOG_SRCS, 40, 12000);
       onEvent("leaving", confirmed ? "подтверждён выход в диалоге (шаг 2/2)"
@@ -1229,7 +1229,7 @@ async function leaveMeetingGracefully(page, state, onEvent) {
   } catch (e) {
     onEvent(EVENT.ERROR, `leave: ${redactText(e.message)}`);
   }
-  // zhём zatichiyu (recorder dosbiraet ostatnie chanki) do 10 s
+  // ждём затишья (recorder досбирает оставшиеся чанки) до 10 s
   const quietUntil = Date.now() + 10000;
   while (Date.now() < quietUntil) {
     const silenceS = (Date.now() - state.lastChunksTs) / 1000;
@@ -1238,21 +1238,21 @@ async function leaveMeetingGracefully(page, state, onEvent) {
   }
 }
 
-// -------------------------------------------------------------- konets zapiši
+// -------------------------------------------------------------- конец записи
 async function waitForEnd(page, cfg, state, onEvent) {
-  // OKON BEZ IZMURENIY posle endAt, pri kotoryh sprašivaem operatora (10 s tik)
+  // ОКОН БЕЗ ИЗМЕРЕНИЙ после endAt, при которых спрашиваем оператора (10 s тик)
   const CONFIRM_END_BLIND_WINDOWS = 9;
   const hardMs = cfg.maxDurationMin * 60 * 1000;
   const graceMs = cfg.silenceGraceMin * 60 * 1000;
   const silenceLimitMs = cfg.silenceEndTimeoutMin * 60 * 1000;
-  // diagnostika (job 14): analyser mog molchat' ves' sozvon — leveled-okna s
-  // izmereniyem i peredryvka bez nego vyvodyatsya v sobytie,chtoby incident
-  // bil viden po logu dzhoby, a nie tol'ko po razboru "tişiny"
+  // диагностика (job 14): анализатор мог молчать весь созвон — окна с
+  // измерением и перерыв без него выводятся в событие, чтобы инцидент
+  // был виден по логу джобы, а не только по разбору "тишины"
   let nullStreak = 0;
   let lastLevelDb = null;
   while (!state.stopRequested) {
     await page.waitForTimeout(10000);
-    // prinyuditelny limit
+    // принудительный лимит
     if (Date.now() - state.joinedAt > hardMs) {
       onEvent(EVENT.ENDED, "максимальная длительность");
       return { reason: "max_duration" };
@@ -1264,15 +1264,15 @@ async function waitForEnd(page, cfg, state, onEvent) {
       return { reason: "meeting_ended" };
     }
     if (v === "removed") {
-      // host udalil bota iz sozwona (job 40): zapis' s etoy sekundy pusta —
-      // ne zhidem tajmera tishiny, vyhodim srazu i sohranyaem sobrannoye.
-      // V dialoge yest' knopka Exit — zakryvaem ee, chtoby osvobodit' slot.
+      // хост удалил бота из созвона (job 40): запись с этой секунды пуста —
+      // не ждём таймера тишины, выходим сразу и сохраняем собранное.
+      // В диалоге есть кнопка Exit — закрываем её, чтобы освободить slot.
       onEvent(EVENT.ENDED, "ведущий удалил бота из встречи — завершение записи");
       await dispatchClickByLabel(page, EXIT_DIALOG_SRCS, 12, 5000).catch(() => false);
       return { reason: "removed_by_host" };
     }
     if (v === "pending") {
-      // stranitsa mogla upasť: proverka zhivee li recorder
+      // страница могла упасть: проверка живой ли recorder
       const alive = await page.evaluate(() => !!window.__mnemaDrain).catch(() => false);
       if (!alive) {
         state.reloads++;
@@ -1284,10 +1284,10 @@ async function waitForEnd(page, cfg, state, onEvent) {
         continue;
       }
     } else {
-      state.reloads = 0; // strannitsa zhivaya
+      state.reloads = 0; // страница живая
     }
-    // uroven' zvuka sozwona (RMS dBFS) po vsem freymam: maks. iz dostupnyh;
-    // posle greyysa bez zvuka >= silenceEndTimeoutMin podryad — avovyhod
+    // уровень звука созвона (RMS dBFS) по всем фреймам: макс. из доступных;
+    // после грейса без звука >= silenceEndTimeoutMin подряд — автовыход
     let levelDb = null;
     for (const fr of page.frames()) {
       const l = await fr.evaluate(() =>
@@ -1296,8 +1296,8 @@ async function waitForEnd(page, cfg, state, onEvent) {
     }
     if (levelDb === null) {
       nullStreak++;
-      // 15 podryad okon bez edinnogo izmereniya (= 150 s) — analyser/ctx skoree
-      // vsego umen; signalyum v log dzhoby (odno sobytie na epizod)
+      // 15 подряд окон без единого измерения (= 150 s) — анализатор/ctx скорее
+      // всего умер; сигналим в лог джобы (одно событие на эпизод)
       if (nullStreak === 15) {
         onEvent(EVENT.SILENCE,
           `нет измерений уровня звука ${nullStreak * 10} с подряд — детектор слеп, автовыход по тишине заблокирован`);
@@ -1315,9 +1315,9 @@ async function waitForEnd(page, cfg, state, onEvent) {
       endAtMs: state.endAtMs,
     });
     state.lastSoundTs = d.lastSoundTs;
-    // ranniy alert: tishina idyot dolgo, no vstrecha mogla byt' zhivoy —
-    // pish'om operatoru srazu, ne dozhidayas' avovyhoda po endAt, inache
-    // vsya vstrecha poteryaetsya (incident job 56: 29 min tishiny)
+    // ранний alert: тишина идёт долго, но встреча могла быть живой —
+    // пишем оператору сразу, не дожидаясь автовыхода по endAt, иначе
+    // вся встреча потеряется (incident job 56: 29 min тишины)
     if (shouldAlertSilence({
       nowMs: Date.now(), joinedAtMs: state.joinedAt,
       lastSoundTsMs: d.lastSoundTs, levelDb,
@@ -1335,8 +1335,8 @@ async function waitForEnd(page, cfg, state, onEvent) {
         "останется пустым.",
         `silence:${state.jobId}`, state.jobId);
     }
-    // planovoye okonchaniye proshlo, no zvuk nie izmeryaetsya (slepoy detektor) —
-    // nie vyhodim samii, a sprosivayem operatora (pismo: «Zavershit'» + VNC + shot)
+    // плановое окончание прошло, но звук не измеряется (слепой детектор) —
+    // не выходим сами, а спрашиваем оператора (письмо: «Завершить» + VNC + shot)
     if (shouldAskConfirmEnd({ nowMs: Date.now(), endAtMs: state.endAtMs,
                               nullStreak, blindMin: CONFIRM_END_BLIND_WINDOWS,
                               confirmAskedTs: state.confirmAskedTs })) {
@@ -1350,7 +1350,7 @@ async function waitForEnd(page, cfg, state, onEvent) {
       await leaveMeetingGracefully(page, state, onEvent);
       return { reason: "silent_leave" };
     }
-    // tišina: esli chanki ne idut dol'še SILENCE_END_TIMEOUT — proverit str.
+    // тишина: если чанки не идут дольше SILENCE_END_TIMEOUT — проверить стр.
     const silenceMin = (Date.now() - state.lastChunksTs) / 60000;
     if (silenceMin > cfg.silenceEndTimeoutMin) {
       onEvent(EVENT.SILENCE, `без чанков ${silenceMin.toFixed(1)} мин`);
@@ -1359,14 +1359,14 @@ async function waitForEnd(page, cfg, state, onEvent) {
         onEvent(EVENT.ENDED, "тишина + не в зоне");
         return { reason: "silence_then_not_joined" };
       }
-      state.lastChunksTs = Date.now(); // esli v zone — prodolzhaem zhidat'
+      state.lastChunksTs = Date.now(); // если в зоне — продолжаем ждать
     }
   }
-  // Ruchnaya ostanovka: shtatno ostanavlivayem rekordery i sdrenyuem na disk
-  // PRI ZHIVOV ZOOM (do Leave), zato chto Leave uryvaet MediaRecorder na
-  // poluslove, a teardown pod zhivym rekorderom padal v libc (job 41/44).
-  // Zatem graceful-wyhod (Leave -> podtverzhdeniye), posle chego finalize
-  // soberaet zapis'.
+  // Ручная остановка: штатно останавливаем рекордеры и дренируем на диск
+  // ПРИ ЖИВОМ ZOOM (до Leave), зато что Leave обрывает MediaRecorder на
+  // полуслове, а teardown под живым рекордером падал в libc (job 41/44).
+  // Затем graceful-выход (Leave -> подтверждение), после чего finalize
+  // соберёт запись.
   if (state.stopReason === "manual_leave") {
     await state.stopRecorders?.();
     await leaveMeetingGracefully(page, state, onEvent);
@@ -1381,7 +1381,7 @@ async function cleanupContext(ctx, jobId, cfg, onEvent) {
   try { await ctx.close(); } catch (e) { onEvent(EVENT.ERROR, `ctx close: ${redactText(e.message)}`); }
 }
 
-// ------------------------------------------------------------- obyavlenie FT-10
+// ------------------------------------------------------------- объявление FT-10
 async function playAnnouncement(page, cfg, onEvent) {
   const wavPath = path.resolve(cfg.announceWav);
   if (!fs.existsSync(wavPath)) {
@@ -1389,10 +1389,10 @@ async function playAnnouncement(page, cfg, onEvent) {
     return;
   }
   const b64 = fs.readFileSync(wavPath).toString("base64");
-  // Obyavlenie dolzhno sygrat' ROVNO ODIN RAZ. Fraym s virtual-miksherom
-  // (micMixer) poyavlyaetsya Togda, cda Zoom vyzval getUserMedia — zhdyom jego,
-  // chtoby fraza ushla v konferentsiyu; povtornyye vstryevaniya other freymov
-  // pogloshchayetsya flagom __mnemaAnnPlayed na storone stranitsy.
+  // Объявление должно сыграть РОВНО ОДИН РАЗ. Фрейм с virtual-микшером
+  // (micMixer) появляется тогда, когда Zoom вызвал getUserMedia — ждём его,
+  // чтобы фраза ушла в конференцию; повторные встревания других фреймов
+  // поглощаются флагом __mnemaAnnPlayed на стороне страницы.
   const until = Date.now() + 60000;
   let fired = false, fallbackUsed = false;
   while (Date.now() < until && !fired) {
@@ -1402,7 +1402,7 @@ async function playAnnouncement(page, cfg, onEvent) {
         res = await fr.evaluate(async ([data]) => {
           if (window.__mnemaAnnPlayed) return { played: false, already: true, mixer: !!(window.__mnemaStatus && window.__mnemaStatus().micMixer) };
           const st = window.__mnemaStatus ? window.__mnemaStatus() : null;
-          if (!st || !st.micMixer) return null; // net virtual'nogo mikrofona — ne signalim
+          if (!st || !st.micMixer) return null; // нет виртуального микрофона — не сигналим
           return window.__mnemaPlayAnnouncement(data);
         }, [b64]).catch(() => null);
       } catch { continue; }
@@ -1418,7 +1418,7 @@ async function playAnnouncement(page, cfg, onEvent) {
       break;
     }
     if (fired) break;
-    // 40 s bez mikshera: Zoom ne ispolzuet nahu gUM-dorozhku — sygraem hotya by v zapis'
+    // 40 s без микшера: Zoom не использует нашу gUM-дорожку — сыграем хотя бы в запись
     if (!fallbackUsed && Date.now() > until - 20000) {
       fallbackUsed = true;
       for (const fr of page.frames()) {
@@ -1438,24 +1438,24 @@ async function playAnnouncement(page, cfg, onEvent) {
 }
 
 // ============================================================ INIT SCRIPT
-// Vpryskivaetsya do navigacii (addInitScript). Pat RTCPeerConnection:
-// kazhdy udalenny audiotrek -> AudioContext -> miksh -> MediaRecorder.
-// Protokol: __mnemaDrain() nie destructive (chanki s absolute offset po
-// oknam + gap-marker), __mnemaAck({w: upTo}) udalyayet tol'ko zapisannoye
-// na disk, __mnemaReviveIfStalled() restartuet mertryvshiy MediaRecorder /
-// zaspshiy AudioContext (okno W+1 s novoy epohoy).
+// Впрыскивается до навигации (addInitScript). Патч RTCPeerConnection:
+// каждый удалённый аудиотрек -> AudioContext -> микс -> MediaRecorder.
+// Протокол: __mnemaDrain() не destructive (чанки с absolute offset по
+// окнам + gap-marker), __mnemaAck({w: upTo}) удаляет только записанное
+// на диск, __mnemaReviveIfStalled() рестартует мёртвый MediaRecorder /
+// заснувший AudioContext (окно W+1 с новой эпохой).
 const INIT_SCRIPT = `
 (function () {
   window.__mnemaChunks = [];
   window.__mnemaTotal = 0;
   window.__mnemaTracks = 0;
-  // Ack-protocol: chankam prisvaivaetsya absolute-offset v okne (winTotals[w]).
-  // Node chitaet ikh nie-razrushayushche (__mnemaDrain) i pishet na disk,
-  // podytverzhdayu tol'ko uspeshno zapisannoye (__mnemaAck). Ozhidka zapisi
-  // (ENOSPC/IO) bolshe ne teryaet audio: chanki zhivut v pamyati do ack,
-  // povtorny drain zapishiut to zhe samoye idempotentno. Pamyat' pogranichena
-  // RETENTION_CAP (~70 min pri 64 kbps): sverh — davnie chanki vydralyvayutsya,
-  // obrazuya propusk, kotoryy Node zalivayet nulami i mezhaet v sobytiye.
+  // Ack-protocol: чанкам присваивается absolute-offset в окне (winTotals[w]).
+  // Node читает их не-разрушающе (__mnemaDrain) и пишет на диск,
+  // подтверждая только успешно записанное (__mnemaAck). Ожидание записи
+  // (ENOSPC/IO) больше не теряет аудио: чанки живут в памяти до ack,
+  // повторный drain запишет то же самое идемпотентно. Память ограничена
+  // RETENTION_CAP (~70 min при 64 kbps): сверх — давние чанки выдёргиваются,
+  // образуя пропуск, который Node заливает нулями и пишет в событие.
   const RETENTION_CAP = 32 * 1024 * 1024;
   const winTotals = {};
   const winAcked = {};
@@ -1467,25 +1467,25 @@ const INIT_SCRIPT = `
     : String(Date.now()) + "-" + String(Math.random()).slice(2);
   const OrigPC = window.RTCPeerConnection;
   let ctx = null, dest = null, rec = null;
-  // Analizer na vyhode miksha vsekh udalennyh dorozhek: urov' zvuka sozwona
-  // (RMS dBFS) dlya detektora tishiny. Obyavleniye mimo dest (_mnemaLocal) —
-  // v uroven nie popadayet.
+  // Анализатор на выходе микса всех удалённых дорожек: уровень звука созвона
+  // (RMS dBFS) для детектора тишины. Объявление мимо dest (_mnemaLocal) —
+  // в уровень не попадает.
   let analyser = null, anaBuf = null;
-  // Okonnyy rekord: okno 0 — pre-arm (privetstviye), po komande __mnemaArm —
-  // okno 1, koteroye i yest' nastoyashchaya zapis'. Epoha okna — Date.now v
-  // moment REAL'nogo rec.start() pri UZHE RUNNING AudioContext (ranshe epoha
-  // fijirovalas' v moment sozdaniya payplayna: poka Zoom ne derzhal gUM,
-  // AudioContext visel suspended, i atrim po lozhnoy epoke syedal nachalo frazy).
+  // Оконный рекорд: окно 0 — pre-arm (приветствие), по команде __mnemaArm —
+  // окно 1, которое и есть настоящая запись. Эпоха окна — Date.now в
+  // момент РЕАЛЬНОГО rec.start() при УЖЕ RUNNING AudioContext (раньше эпоха
+  // фиксировалась в момент создания пайплайна: пока Zoom не держал gUM,
+  // AudioContext висел suspended, и atrim по ложной эпохе съедал начало фразы).
   let win = 0;
   const winEpochs = {};
   window.__mnemaGlobalArm = false;
-  // posle __mnemaStopAll (pered vyhodom iz sozwona) payplayn bolshe nie
-  // vozobnovlyaetsya: startWin/revive/arm gasyatsya flagom, chtoby teardown
-  // Zoom (Leave -> zakrytie PC/traek) nie lovilsya rekordyerom na zhivykh
-  // AudioContext/MediaRecorder — eto ronalo node v libc (job 41/44, SIGSEGV).
-  // Marker soidierzhitsya mezhdu dokumentami: Node pered vyhodom dodavlyaet
-  // addInitScript s window.__mnemaStopped = true, a novyy dokument (reload)
-  // uzhe rozhdaetsya ostanovlennym — poetomu ne peretyryvaem true-na-false.
+  // после __mnemaStopAll (перед выходом из созвона) пайплайн больше не
+  // возобновляется: startWin/revive/arm гасятся флагом, чтобы teardown
+  // Zoom (Leave -> закрытие PC/треков) не ловился рекордером на живых
+  // AudioContext/MediaRecorder — это роняло node в libc (job 41/44, SIGSEGV).
+  // Маркер сохраняется между документами: Node перед выходом добавляет
+  // addInitScript с window.__mnemaStopped = true, а новый документ (reload)
+  // уже рождается остановленным — поэтому не перетираем true-на-false.
   window.__mnemaStopped = window.__mnemaStopped === true;
 
   function startWin() {
@@ -1501,9 +1501,9 @@ const INIT_SCRIPT = `
       rec = new MediaRecorder(dest.stream, { mimeType: 'audio/webm' });
       rec.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
-          // offset i razmer privazyvayutsya SINKHRONNO v poryadke videopotoka;
-          // b64 dosbiraetsya v then (poryadok v massive = poryadok off,
-          // ne-zavershennye entries Node vidit kak b64:null i zhdjet)
+          // offset и размер привязываются СИНХРОННО в порядке видеопотока;
+          // b64 досбирается в then (порядок в массиве = порядок off,
+          // не-завершённые entries Node видит как b64:null и ждёт)
           const off = winTotals[w];
           winTotals[w] += ev.data.size;
           window.__mnemaTotal += ev.data.size;
@@ -1521,17 +1521,17 @@ const INIT_SCRIPT = `
             retained += item.len;
             trimRetention();
           }).catch(() => {
-            // blob ne procitalis' — offset srazumy propushchennym (Node
-            // zalivayet nulami), inache kursor okna vstane navsegda
+            // blob не прочитался — offset сразу пропущенным (Node
+            // заливает нулями), иначе курсор окна встанет навсегда
             item.dropped = true;
           });
         }
       };
-      // MediaRecorder mozhet umervt' (InvalidStateError / OOM renderera):
-      // bez restart-a tihiy khvost do kontsa vstrechi. ostanavlivayem i
-      // otkryvayem novoye okno s novoy epohoy (finalize skleyet po epokham).
+      // MediaRecorder может умереть (InvalidStateError / OOM рендерера):
+      // без рестарта тихий хвост до конца встречи. останавливаем и
+      // открываем новое окно с новой эпохой (finalize склеит по эпохам).
       rec.onerror = () => { try { revive(); } catch (e) { /* */ } };
-      rec.onstop = () => { /* shtatnyi stop v startWin/revive — nikakikh deystviy */ };
+      rec.onstop = () => { /* штатный stop в startWin/revive — никаких действий */ };
       try { rec.start(4000); } catch (e) { scheduleRevive(); }
     };
     if (rec && rec.state === 'recording') {
@@ -1540,10 +1540,10 @@ const INIT_SCRIPT = `
     } else begin();
   }
 
-  // Retention: pri otkazakh zapisi na disk chanki nabegayut v pamyati stranicy.
-  // Sverh kapa vydralyvayemsya samye rannie ACK-NUTYYE (ne ack) — dozzhie
-  // dannyye vazhhe samogo rannego khvosta; propusk vidit Node (nulivaya
-  // zalivka) i dozhdet sobytiye.
+  // Retention: при отказах записи на диск чанки набегают в памяти страницы.
+  // Сверх капа выдёргиваем самые ранние не ACK-нутые (не ack) — дожжшие
+  // данные важнее самого раннего хвоста; пропуск видит Node (нуливая
+  // заливка) и дождёт событие.
   function trimRetention() {
     if (retained <= RETENTION_CAP) return;
     const notAcked = window.__mnemaChunks
@@ -1552,21 +1552,21 @@ const INIT_SCRIPT = `
     for (const c of notAcked) {
       if (retained <= RETENTION_CAP) break;
       retained -= c.len;
-      // len SOHRANYAEM: po nemu drain označaet propusk (gap) tochnogo razmera;
-      // vykinut' tol'ko b64
+      // len СОХРАНЯЕМ: по нему drain обозначает пропуск (gap) точного размера;
+      // выкинуть только b64
       c.dropped = true;
       c.b64 = null;
     }
   }
 
-  // Revive payplayna: MediaRecorder umer li AudioContext zasp, kogda okno uzhe
-  // vooruzheno. Ne chashche 60 s: za eto vremya odin restart uje v idyot.
+  // Revive пайплайна: MediaRecorder умер ли AudioContext заснул, когда окно уже
+  // вооружено. Не чаще 60 s: за это время один рестарт уже идёт.
   let reviving = false, lastReviveTs = 0;
   function revive() {
     if (reviving || window.__mnemaStopped || !window.__mnemaGlobalArm || win < 1) return;
     const healthy = rec && rec.state === 'recording' && ctx && ctx.state === 'running';
     if (healthy) return;
-    if (ctx && ctx.state === 'closed') return; // novyye dorozhki peresozdut payplayn
+    if (ctx && ctx.state === 'closed') return; // новые дорожки пересоздадут пайплайн
     if (ctx && ctx.state === 'suspended') { ctx.resume().catch(() => {}); }
     if (!ctx || !dest) { ensurePipeline(); }
     if (!ctx) return;
@@ -1576,18 +1576,18 @@ const INIT_SCRIPT = `
     reviving = true;
     const prev = rec;
     if (prev && prev.state === 'recording') {
-      try { prev.stop(); } catch (e) { /* uze nie pishet */ }
+      try { prev.stop(); } catch (e) { /* уже не пишет */ }
     }
     startWin();
-    // reviving s nimayetsya posle zaversheniya step-resume (esli AudioContext
-    // zasp — startWin zavershitsya v rekurzii posle resume(), no flag vse ravno
-    // snizhaetsya: povtornyy signal za eto vremya vse ravno ne nuzhen)
+    // reviving снимается после завершения step-resume (если AudioContext
+    // заснул — startWin завершится в рекурсии после resume(), но флаг всё равно
+    // снижается: повторный сигнал за это время всё равно не нужен)
     setTimeout(() => { reviving = false; }, 10000);
     window.__mnemaRevives = (window.__mnemaRevives || 0) + 1;
   }
   function scheduleRevive() { setTimeout(revive, 0); }
-  // Node kazhdy flush proveryaet zdorov'ye payplayna: umer MediaRecorder ili
-  // zasp AudioContext pri vooruzhennom okne — restart s novym oknom.
+  // Node каждый flush проверяет здоровье пайплайна: умер MediaRecorder или
+  // заснул AudioContext при вооружённом окне — рестарт с новым окном.
   window.__mnemaReviveIfStalled = function () {
     if (window.__mnemaStopped) return false;
     if (!window.__mnemaGlobalArm || win < 1) return false;
@@ -1596,12 +1596,12 @@ const INIT_SCRIPT = `
     return !alive;
   };
 
-  // Ostanovit' payplayn PRZHDE vyhoda iz sozwona: rec.stop() sbrasyvaet
-  // nakoplennyy v MediaRecorder last-chunk (on popadaet v ondataavailable ->
-  // __mnemaChunks i budet otdranen Node), posle chego context zakryvaetsya.
-  // Bez etogo Leave v Zoom uryvaet potok na poluslove i razryvaet EBML
-  // (neschitaemyy hvost raw.<n>_w<W>.webm), a native teardown mediastream
-  // pod zhivym MediaRecorder ronil protsess (job 41/44).
+  // Остановить пайплайн ПРЕЖДЕ выхода из созвона: rec.stop() сбрасывает
+  // накопленный в MediaRecorder last-chunk (он попадает в ondataavailable ->
+  // __mnemaChunks и будет отдранен Node), после чего context закрывается.
+  // Без этого Leave в Zoom обрывает поток на полуслове и разрывает EBML
+  // (нечитаемый хвост raw.<n>_w<W>.webm), а native teardown mediastream
+  // под живым MediaRecorder ронял процесс (job 41/44).
   window.__mnemaStopAll = function () {
     window.__mnemaStopped = true;
     try { if (rec && rec.state === 'recording') rec.stop(); } catch (e) { /* */ }
@@ -1611,7 +1611,7 @@ const INIT_SCRIPT = `
   };
 
   window.__mnemaArm = function () {
-    // arm odin raz na kontekst: esli uzhe pishem okno >=1 — nie pieriezazhyvat'
+    // arm один раз на контекст: если уже пишем окно >=1 — не перезажигать
     if (window.__mnemaStopped) return win;
     if (window.__mnemaGlobalArm) return win;
     window.__mnemaGlobalArm = true;
@@ -1627,22 +1627,22 @@ const INIT_SCRIPT = `
       analyser = ctx.createAnalyser();
       analyser.fftSize = 2048;
       anaBuf = new Float32Array(analyser.fftSize);
-      // analyser v razvedke PERE dest, a nie listom za nim: dest.connect(analyser)
-      // v Chromium brosaet "output index (0) exceeds number of outputs (0)"
-      // (u MediaStreamDestination net potyagivayemogo vyhoda) — catch gasil
-      // oshibku i analyser byl null vsyu zapis', __mnemaLevel vsegda null
-      // (koren' slepoty detektora, job 14/15). Provereno v Chromium konteynera:
-      // analyser->dest i pishetsya, i izmeryaetsya.
+      // анализатор в разведке ПЕРЕД dest, а не листом за ним: dest.connect(analyser)
+      // в Chromium бросает "output index (0) exceeds number of outputs (0)"
+      // (у MediaStreamDestination нет потягиваемого выхода) — catch гасил
+      // ошибку и анализатор был null всю запись, __mnemaLevel всегда null
+      // (корень слепоты детектора, job 14/15). Проверено в Chromium контейнера:
+      // analyser->dest и пишется, и измеряется.
       analyser.connect(dest);
     } catch (e) { analyser = null; }
-    if (window.__mnemaGlobalArm) startWin(); // payplayn sozdan posle arma (migraciya trekov)
+    if (window.__mnemaGlobalArm) startWin(); // пайплайн создан после arma (миграция треков)
   }
 
-  // VIRTUAL-NYY MIKROFON: vyvod getUserMedia podmenyaemsya mikshu
-  // [fake-mikrofon + obyavlenie], chtoby frazu slishat' uchastniki cherez
-  // shtatnyi kanal mikrofona Zoom (replaceTrack send-track nie sрабатывал).
-  // Obe audiodorozhki vyvoda (i fake-mikrofon s tishinoy, i miksh) ne idut v
-  // zapis' (_mnemaLocal) — obyavlenie kladyom v zapis' otdelno pri igre.
+  // ВИРТУАЛЬНЫЙ МИКРОФОН: вывод getUserMedia подменяется миксом
+  // [fake-микрофон + объявление], чтобы фразу слышали участники через
+  // штатный канал микрофона Zoom (replaceTrack send-track не срабатывал).
+  // Обе аудиодорожки вывода (и fake-микрофон с тишиной, и микс) не идут в
+  // запись (_mnemaLocal) — объявление кладём в запись отдельно при игре.
   let micMixerDest = null;
   try {
     const md = navigator.mediaDevices;
@@ -1666,7 +1666,7 @@ const INIT_SCRIPT = `
     };
     if (md && md.getUserMedia) md.getUserMedia = wrap(md.getUserMedia);
     if (md && md.getDisplayMedia) md.getDisplayMedia = wrap(md.getDisplayMedia);
-  } catch (e) { /* net mediaDevices — ladno */ }
+  } catch (e) { /* нет mediaDevices — ладно */ }
 
   function attachTrack(track) {
     if (track.kind !== 'audio' || track._mnemaHooked || track._mnemaLocal) return;
@@ -1674,11 +1674,11 @@ const INIT_SCRIPT = `
     ensurePipeline();
     try {
       const src = ctx.createMediaStreamSource(new MediaStream([track]));
-      // cherez analyser (on pered dest), chtoby miksh prohodil cherez nego i
-      // uroven merilsya real'nym zvukom; net analyzera — pryamo v dest
+      // через анализатор (он перед dest), чтобы микс проходил через него и
+      // уровень мерился реальным звуком; нет анализатора — прямо в dest
       src.connect(analyser || dest);
       window.__mnemaTracks++;
-    } catch (e) { /* uze podat' ili nedastupno */ }
+    } catch (e) { /* уже подан или недоступно */ }
   }
 
   function attachStream(stream) {
@@ -1688,9 +1688,9 @@ const INIT_SCRIPT = `
     } catch (e) { /* */ }
   }
 
-  // Zapis' audio idyot cherez WebAudio: lovimsya k sozdanii istochnikov
-  // MediaStream v lyubom AudioContext (createMediaStreamSource), a takzhe
-  // HTMLMediaElement.srcObject — eto lovit dorozhki davje bez sobytiy PC.
+  // Запись аудио идёт через WebAudio: ловимся к созданию источников
+  // MediaStream в любом AudioContext (createMediaStreamSource), а также
+  // HTMLMediaElement.srcObject — это ловит дорожки даже без событий PC.
   const AC = window.AudioContext || window.webkitAudioContext;
   if (AC) {
     const origCss = AC.prototype.createMediaStreamSource;
@@ -1707,14 +1707,14 @@ const INIT_SCRIPT = `
         set(v) { if (v) attachStream(v); desc.set.call(this, v); },
       });
     }
-  } catch (e) { /* net definitora — ladno */ }
+  } catch (e) { /* нет дефинитора — ладно */ }
 
   window.RTCPeerConnection = function (...args) {
     const pc = new OrigPC(...args);
     const origAddTrack = pc.addTrack.bind(pc);
     pc.addTrack = function (track, ...rest) { return origAddTrack(track, ...rest); };
     pc.addEventListener('track', (ev) => {
-      if (ev.transceiver && ev.transceiver.direction === 'sendonly') return; // nashi ne pishem
+      if (ev.transceiver && ev.transceiver.direction === 'sendonly') return; // наши не пишем
       attachTrack(ev.track);
     });
     const origOnTrack = Object.getOwnPropertyDescriptor(OrigPC.prototype, 'ontrack');
@@ -1726,27 +1726,27 @@ const INIT_SCRIPT = `
   };
   window.RTCPeerConnection.prototype = OrigPC.prototype;
 
-  // Vyachka nakoplennyh chanov (NE destrukтивна: dannyye udayalyutsya tol'ko
-  // po __mnemaAck). Vozvraschaet ikh po oknam (w) s absolute-offsetami:
-  // kazhdaya entry {off, len, b64} ilи {gap:true, off, len} (propusk — blob
-  // ne procitalis'/vyrzučen po retention: Node zalivayet nulami, vremya ne
-  // syezhaet). Po pervomu neprochnuvshegoся (b64 nie prishël) entry v okne
-  // drain ostanavlivaetsya — poryadok vyzivchiy ne narushaetsya.
+  // Выкачка накопленных чанков (НЕ деструктивна: данные удаляются только
+  // по __mnemaAck). Возвращает их по окнам (w) с абсолютными смещениями:
+  // каждая entry {off, len, b64} или {gap:true, off, len} (пропуск — blob
+  // не прочитался/вырван по retention: Node заливает нулями, время не
+  // съезжает). По первому непрочнувшемуся (b64 не пришёл) entry в окне
+  // drain останавливается — порядок выживший не нарушается.
   window.__mnemaDrain = function () {
     const out = {};
     for (const w of Object.keys(winEpochs)) {
       const e = [];
       const wN = parseInt(w, 10);
       let contig = winAcked[wN] || 0;
-      // poryadok massive = poryadok offsetov; chunks uže ack-nutyye (contig),
-      // propusk pered entry — gap
+      // порядок массива = порядок оффсетов; chunks уже ack-нутые (contig),
+      // пропуск перед entry — gap
       for (const c of window.__mnemaChunks) {
         if (c.w !== wN) continue;
         const end = c.off + c.len;
-        if (end <= contig) continue; // celykom zapisan — podytverzhdajetsya otdel'no
+        if (end <= contig) continue; // целиком записан — подтверждается отдельно
         if (c.off > contig) e.push({ gap: true, off: contig, len: c.off - contig });
         contig = end;
-        if (!c.loaded && !c.dropped) break; // podozhdi b64 — dal'she ne gidem
+        if (!c.loaded && !c.dropped) break; // подожди b64 — дальше не идём
         if (c.dropped) e.push({ gap: true, off: c.off, len: c.len });
         else e.push({ off: c.off, len: c.len, b64: c.b64 });
       }
@@ -1755,10 +1755,10 @@ const INIT_SCRIPT = `
     return { wins: out, epochs: winEpochs, total: window.__mnemaTotal,
              startMs: winEpochs[win], docId: window.__mnemaDocId };
   };
-  // Podtverzhdenie zapisi: udelayu tol'ko to, cto uze lezhit na diske
-  // (off+len <= upTo pri uspeshnom flush). winAcked[w] — kontinual'no
-  // podytverzhdennaya granica okna (drain ot nego schoeta pocket).
-  // Povytor/propuschennyye ack bezopasny.
+  // Подтверждение записи: удаляю только то, что уже лежит на диске
+  // (off+len <= upTo при успешном flush). winAcked[w] — континуально
+  // подтверждённая граница окна (drain от неё считает pocket).
+  // Повтор/пропущенные ack безопасны.
   window.__mnemaAck = function (acks) {
     if (!acks) return 0;
     const wasRetained = retained;
@@ -1782,15 +1782,15 @@ const INIT_SCRIPT = `
                (a, c) => a + ((c.loaded && !c.dropped) ? c.len : 0), 0) };
   };
 
-  // Uroven zvuka sozwona na mikshe udalennyh dorozhek: RMS v dBFS
-  // (-120..0). Net payplayna/analyzera — null (nie путать с tişinoy).
-  // Monitoret tikajet kazhdye 100 ms i KOPIT MAKSIMUM do chteniya. Oprosyvaet
-  // ego tsykl waitForEnd raz v 10 s: odinochnyy snimok 43 ms (fft 2048 pri
-  // 48 kGts) lovit rech s vyeroytiny edv. protsentov (job 9: chas sozwona s
-  // rech'yu davno "tišinu" 29.9 min — nik odnogo snimoka ne popal v frazu).
-  // Semantika kak u pushSample/readPeak v silence.js (testy tam): tik bez
-  // dostupnogo izmereniya nie sbrasyvaet pik, a oknoBezIzmereniy chital
-  // poluchayet null (taymer tishiny nie dvigaetsya, kak ran'şe).
+  // Уровень звука созвона на миксе удалённых дорожек: RMS в dBFS
+  // (-120..0). Нет пайплайна/анализатора — null (не путать с тишиной).
+  // Монитор тикает каждые 100 ms и КОПИТ МАКСИМУМ до чтения. Опрашивает
+  // его цикл waitForEnd раз в 10 s: одиночный снимок 43 ms (fft 2048 при
+  // 48 кГц) ловит речь с вероятностью едва процентов (job 9: час созвона с
+  // речью давно "тишину" 29.9 min — ник одного снимка не попал в фразу).
+  // Семантика как у pushSample/readPeak в silence.js (тесты там): тик без
+  // доступного измерения не сбрасывает пик, а окно без измерений читатель
+  // получает null (таймер тишины не двигается, как раньше).
   let lvlSt = { peak: null, seen: false };
   function sampleLevel() {
     if (!analyser || !ctx || ctx.state !== 'running') return;
@@ -1801,25 +1801,25 @@ const INIT_SCRIPT = `
       const rms = Math.sqrt(sum / anaBuf.length);
       const db = rms <= 0 ? -120 : Math.max(-120, 20 * Math.log10(rms));
       lvlSt = (lvlSt.peak === null || db > lvlSt.peak) ? { peak: db, seen: true } : lvlSt;
-    } catch (e) { /* pusty okno kak yest' */ }
+    } catch (e) { /* пустое окно как есть */ }
   }
   setInterval(sampleLevel, 100);
   window.__mnemaLevel = function () {
-    // sine-otik i vnutri chteniya: v skrytoy vkladke Chrome trevhklaet taymery
-    // (inensive throttling), interval ne idyot — okno pusteelelo by i tişina
-    // nabegala by pri zhivoy rech' (scenariy job 9). Snyomka po zaprosu ot
-    // taymerov nie zavisit.
+    // син-тик и внутри чтения: в скрытой вкладке Chrome тревожит таймеры
+    // (intensive throttling), интервал не идёт — окно пустело бы и тишина
+    // набегала бы при живой речи (сценарий job 9). Съёмка по запросу от
+    // таймеров не зависит.
     sampleLevel();
     const out = lvlSt.seen ? lvlSt.peak : null;
     lvlSt = { peak: null, seen: false };
     return out;
   };
 
-  // FT-10: odin raz vlit' wav v kanal mikrofona (micMixerDest -> Zoom ->
-  // uchastniki). V NASHU zapis' nikuda ne ljem: zapis' otrezaetsya do kontsa
-  // privetstviya (armEpoch) i privetstviye v nie nie dolzhno popadat'.
-  // Povtornyye vyzy NE proigryvayut: flag __mnemaAnnPlayed. Gain-ramp 20 ms
-  // chtoby start/stop nie davali shchelchkov amplitudoy.
+  // FT-10: один раз влить wav в канал микрофона (micMixerDest -> Zoom ->
+  // участники). В НАШУ запись никуда не льём: запись отрезается до конца
+  // приветствия (armEpoch) и приветствие в неё не должно попадать.
+  // Повторные вызовы НЕ проигрывают: флаг __mnemaAnnPlayed. Gain-ramp 20 ms
+  // чтобы start/stop не давали щелчков амплитудой.
   let annPlaying = false;
   window.__mnemaAnnPlayed = false;
   window.__mnemaPlayAnnouncement = async function (b64) {
@@ -1836,7 +1836,7 @@ const INIT_SCRIPT = `
     window.__mnemaAnnPlayed = true;
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0, ctx.currentTime);
-    if (micMixerDest) gain.connect(micMixerDest); // v konferentsiyu kak 'mikrofon'
+    if (micMixerDest) gain.connect(micMixerDest); // в конференцию как 'микрофон'
 
     const srcNode = ctx.createBufferSource();
     srcNode.buffer = audioBuf;

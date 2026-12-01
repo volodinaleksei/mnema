@@ -1,51 +1,51 @@
-// Chistye pomoshchniki okonnogo rekorda (recorder.js). Zapusk testov:
+// Чистые помощники оконного рекорда (recorder.js). Запуск тестов:
 // node --test web-bot/test/
 //
-// Klyuch segment-fayla: url+fleyim + docId dokumenta + okno W. Bez docId
-// perезагружennyy freyum Zoom davil v tot zhe fd vtoroy webm-potok —
-// skleyka dvukh EBML-potokov, dekker teryal chtenie na shve (job 16:
-// 15 min audio iz 2 ch 18 min soveshchaniya).
+// Ключ сегмент-файла: url+фрейм + docId документа + окно W. Без docId
+// перезагруженный фрейм Zoom давил в тот же fd второй webm-поток —
+// склейка двух EBML-потоков, декодер терял чтение на шве (job 16:
+// 15 min аудио из 2 ч 18 min совещания).
 export function segKey(url, name, docId, w) {
   return `${url}#${name}|${docId || "nodoc"}|w${w}`;
 }
 
-// Sanity-itog finalize: nastoyashchaya zapis' ne mozhno korotche wall-clock
-// bezvstrechnogo okna boleye chem na slackS. Vozvr. deficit (s) ili null.
-// Slishkom korotkiye vstrechi (< minMeetingS) ne checkim: shkly/announce.
+// Sanity-итог finalize: настоящая запись не может быть короче wall-clock
+// безвстречного окна более чем на slackS. Возвр. дефицит (с) или null.
+// Слишком короткие встречи (< minMeetingS) не чекаем: шклы/announce.
 export function shortMixWarningS(durationS, wallClockS, minMeetingS = 120, slackS = 60) {
   if (durationS === null || durationS === undefined) return null;
   if (!Number.isFinite(wallClockS) || wallClockS < minMeetingS) return null;
   return durationS < wallClockS - slackS ? wallClockS - durationS : null;
 }
 
-// Magicheskiy zagolovok EBML (nachalo EVERY webm/matroska-potoka).
+// Магический заголовок EBML (начало КАЖДОГО webm/matroska-потока).
 export const EBML_MAGIC = Buffer.from([0x1a, 0x45, 0xdf, 0xa3]);
 
-// Segment men'she 1 KiB (obryv MediaRecorder na pervom zhe kadrе) amix otkazyvayet
-// vsey tsepochkoy: ffmpeg ne mozhet otkryt' takoy inzhutor (exit 183) — propadaet
-// vsa zapis' (job 17: stabil' 955 bayt ubil mikš 53-minutnoy vstrechi).
+// Сегмент меньше 1 KiB (обрыв MediaRecorder на первом же кадре) amix отвергает
+// всей цепочкой: ffmpeg не может открыть такой инжектор (exit 183) — пропадает
+// вся запись (job 17: стабиль 955 байт убил микс 53-минутной встречи).
 export const MIN_SEGMENT_BYTES = 1024;
 
 export function filterUsableSegs(segs) {
   return (segs || []).filter((s) => (s && s.bytes) >= MIN_SEGMENT_BYTES);
 }
 
-// Proverka miksa polnym dekodom: amix s duration=longest dolzhen dl'sya ne korotche
-// samogo dlinnogo dekodiryuemogo input (minus shkly na peremotku shvа). Yesli net —
-// mikš umer na shkve i syedal khvost (job 16/17: 72 s iz 4000 s), luchshe vzyat'
-// otdel'nyy fragment. mixDecodedS=0/NaN (dekod upal) — tozhe "khuzhe".
+// Проверка микса полным декодом: amix с duration=longest должен длиться не короче
+// самого длинного декодируемого input (минус шклы на перемотку шва). Если нет —
+// микс умер на шве и съел хвост (job 16/17: 72 s из 4000 s), лучше взять
+// отдельный фрагмент. mixDecodedS=0/NaN (декод упал) — тоже "хуже".
 export function mixWorseThanInput(mixDecodedS, bestInputDecodedS, slackS = 60) {
   if (!Number.isFinite(bestInputDecodedS) || bestInputDecodedS <= 0) return false;
   if (!Number.isFinite(mixDecodedS) || mixDecodedS <= 0) return true;
   return bestInputDecodedS - mixDecodedS > slackS;
 }
 
-// Vybor luchshego varianta po POLNOMU DEKODU: cands [{p, decodedS, fixed?}].
-// so skipped decodedS <= 0 (nie chiotsya). fixed (peresobrannyy chistyy
-// konteyner) poluchaet bonus slackS — on tryaet neskol'ko frames na shkve
-// perekodirovaniya, no probe/player rabotayut; syroye (bez bonusa) pobezhdayet
-// tol'ko yesli FIXATNYY variant syedal by boleye slackS audio (mkvmerge,
-// s"xvativshiy" 97% payload: 3980 s -> 72 s, — otvetdeny).
+// Выбор лучшего варианта по ПОЛНОМУ ДЕКОДУ: cands [{p, decodedS, fixed?}].
+// пропуск decodedS <= 0 (не читается). fixed (пересобранный чистый
+// контейнер) получает бонус slackS — он теряет несколько frames на шве
+// перекодирования, но probe/player работают; сырьё (без бонуса) побеждает
+// только если ФИКСОВЫЙ вариант съел бы более slackS аудио (mkvmerge,
+// "схвативший" 97% payload: 3980 s -> 72 s, — отвергнут).
 export function pickBestDecoded(cands, slackS = 60) {
   let best = null;
   for (const c of (cands || [])) {
@@ -56,12 +56,12 @@ export function pickBestDecoded(cands, slackS = 60) {
   return best;
 }
 
-// Diagnostika «chitaemoy pustoty» (job 24): posle crash-a web-bot single
-// molchal'nyy segment (polnost'yu dekodiruetsya, Opus CNG ~3.7 kbps) pobedil
-// neschitaemye fragmenty s 38 MB real'nogo audio — output tiishina, syryye
-// udaleny. Proveryaem itog: slishkom nizkiy bitrate itoga (≈CNG-tishina pri
-// normal'nom 64k ≈ 8000 B/s) ILI malyy pokrytie bajtov syryh vkladov.
-// Vozvrat: prichina (stroka) yesli itog podozritel'nyy, иначе null.
+// Диагностика «читаемой пустоты» (job 24): после crash-а web-bot один
+// молчальный сегмент (полностью декодируется, Opus CNG ~3.7 kbps) победил
+// нечитаемые фрагменты с 38 MB реального аудио — output тишина, сырьё
+// удалено. Проверяем итог: слишком низкий bitrate итога (≈CNG-тишина при
+// нормальном 64k ≈ 8000 B/s) ИЛИ малое покрытие байтов сырых вкладов.
+// Возврат: причина (строка) если итог подозрительный, иначе null.
 export function silentOutputReason(sizeBytes, decodedS, totalInputsBytes,
   { rateMinBps = 600, covMin = 0.2, minLongS = 120, minTotalBytes = 1_000_000 } = {}) {
   if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) return "итоговый файл пуст";
@@ -76,12 +76,12 @@ export function silentOutputReason(sizeBytes, decodedS, totalInputsBytes,
   return null;
 }
 
-// Vybor fragmenta-donora pri umerchem mikse (job 24): ran'she bralsya prosto
-// maksimal'nyy po polnomu dekovu — i molchal'nyy CNG-segment (~4 B/s) pobezhdal
-// 38 MB real'nogo audio, dekoder kotoryy umer na shkve. Sredi fragmentov s
-// primerno ravnym dekovom (v predelah slackS) predpochitaemsya tot, v kutom
-// bolshe bajt: tiishina CNG zanimaet v desyatki raz menshe mesta.
-// items: [{ s, decodedS }] (decodedS<=0 ne chiotsya). Vozvrat item ili null.
+// Выбор фрагмента-донора при умершем миксе (job 24): раньше брался просто
+// максимальный по полному деку — и молчальный CNG-сегмент (~4 B/s) побеждал
+// 38 MB реального аудио, декодер которого умер на шве. Среди фрагментов с
+// примерно равным деком (в пределах slackS) предпочитается тот, в котором
+// больше байт: тишина CNG занимает в десятки раз меньше места.
+// items: [{ s, decodedS }] (decodedS<=0 не читается). Возврат item или null.
 export function pickFallbackSeg(items, slackS = 60) {
   const ok = (items || []).filter((it) => it && Number.isFinite(it.decodedS) && it.decodedS > 0);
   if (!ok.length) return null;
@@ -96,12 +96,12 @@ export function pickFallbackSeg(items, slackS = 60) {
   return win;
 }
 
-// Otbrosh staryye syryye segmenty pri salvage: podozritel'nyye zapisi (suspect)
-// SOHRANYAYUT raw.* nanadolgo; posle retry v tom zhe kataloge razbros mtime
-// {staryy run + novyy} razduvaetsya i wall-clock otsenka, i epoch-po-bajtam
-// lgut (hrvost startuet s pozicii startogo faila). Tekushchiy prots —
-// posledniy splot mtime, gde razryv mezhdu sosednimi failami ne boleye gapS.
-// segs [{mtimeMs, ...}]; vozvrat podmnozhestvo v poryadke mtime.
+// Отбрасываем старые сырые сегменты при salvage: подозрительные записи (suspect)
+// СОХРАНЯЮТ raw.* надолго; после retry в том же каталоге разброс mtime
+// {старый run + новый} раздувается и wall-clock оценка, и epoch-по-байтам
+// лгут (хвост стартует с позиции старого файла). Текущий процесс —
+// последний сгусток mtime, где разрыв между соседними файлами не более gapS.
+// segs [{mtimeMs, ...}]; возврат подмножество в порядке mtime.
 export function currentRunSegs(segs, gapS = 30 * 60) {
   const withM = (segs || []).filter((s) => s && Number.isFinite(s.mtimeMs));
   if (withM.length < 2) return withM;
@@ -112,11 +112,11 @@ export function currentRunSegs(segs, gapS = 30 * 60) {
   return byM.slice(start);
 }
 
-// Znamenatel' pokrytiya bajtov dlya silentOutputReason: parallel'nye okna W
-// (kadr x okno, amix na odnoy shkale vremeni) pishut odno i to ze vremya —
-// summa po vsem naduvayet ozhidaniye v N raz i lozhet podozrenie na legitmnoy
-// zapisi. Summiruem fragmenty po oknu (imya raw.<n>_w<W>.webm), berem maksimum:
-// dlinneyshaya paralel'naya vetka i est' ozhidaemyy ob'yom itoga.
+// Знаменатель покрытия байтов для silentOutputReason: параллельные окна W
+// (кадр x окно, amix на одной шкале времени) пишут одно и то же время —
+// сумма по всем раздувает ожидание в N раз и ложит подозрение на легитимной
+// записи. Суммируем фрагменты по окну (имя raw.<n>_w<W>.webm), берём максимум:
+// длиннейшая параллельная ветка и есть ожидаемый объём итога.
 export function coverageBaseBytes(segs) {
   const sums = new Map();
   let any = false;
@@ -131,10 +131,10 @@ export function coverageBaseBytes(segs) {
   return Math.max(...sums.values());
 }
 
-// Offsety vseh EBML-zagolovkov v bufer. >1 = v odnom fayle skleeny
-// neskolko MediaRecorder-potokov (shva bez shkly, dekor teryayet chtenie
-// za pervym potokom — pattern job 16). Tajly takogo fayla rezhemsya po
-// offsetam, kazhdaya chast' — samostoyatel'nyy inzhutor miksa.
+// Оффсеты всех EBML-заголовков в буфер. >1 = в одном файле склеены
+// несколько MediaRecorder-потоков (шва без шклы, декодер теряет чтение
+// за первым потоком — pattern job 16). Файл такого вида режем по
+// оффсетам, каждая часть — самостоятельный инжектор микса.
 export function ebmlHeaderOffsets(buf) {
   const offs = [];
   let i = 0;

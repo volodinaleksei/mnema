@@ -31,7 +31,7 @@ const JOB_ID = {{ (upload_job_id | tojson) if upload_job_id is not none else 'nu
 let uploadId = null, jobId = JOB_ID;
 const $ = (id) => document.getElementById(id);
 async function activeUpload() {
-  // dlya prodolzheniya: nayti nedokonchennuyu zagruzku etoy vstrechi
+  // для продолжения: найти незаконченную загрузку этой встречи
   const r = await fetch('/api/jobs/' + JOB_ID + '/uploads/active');
   if (!r.ok) return null;
   const j = await r.json();

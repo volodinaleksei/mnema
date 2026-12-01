@@ -1,4 +1,4 @@
-"""segments: priznak excluded (fragment isklyuchen iz analiza operatorom)
+"""segments: признак excluded (фрагмент исключён из анализа оператором)
 
 Revision ID: b3e51f0a77c2
 Revises: a1b7c3d94f21

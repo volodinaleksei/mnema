@@ -1,7 +1,7 @@
-"""LLM-klient (FT-17/FT-40): Ollama/OpenAI-sovmetimy /v1/chat/completions.
+"""LLM-клиент (FT-17/FT-40): Ollama/OpenAI-совместимый /v1/chat/completions.
 
-map-reduce pri stenograme > konteksta. JSoN-shema protokola; zapreshchenie
-vydumyvat' imena i fakty; LLM_MODEL_ALLOWLIST — gejt modeley.
+map-reduce при стенограмме > контекста. JSON-схема протокола; запрещение
+выдумывать имена и факты; LLM_MODEL_ALLOWLIST — гейт моделей.
 """
 from __future__ import annotations
 
@@ -16,9 +16,9 @@ import httpx
 
 log = logging.getLogger("mnema.llm")
 
-# Global'nyy byudzhet vremenidlya vsey zadachi LLM: retri + ozhidanie zamka +
-# kazhdoe okno map-reduce. Bez nego job mozhet sidet' v ocheredi godya svershe
-# RQ default_timeout (4 ch) i byt' SIGKILL'ded poseredine obrabotki.
+# Глобальный бюджет времени для всей задачи LLM: retry + ожидание замка +
+# каждое окно map-reduce. Без него job может сидеть в очереди года сверх
+# RQ default_timeout (4 ч) и быть SIGKILL'нутым посередине обработки.
 _deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar(
     "llm_deadline", default=None)
 
@@ -30,8 +30,8 @@ def _budget_exceeded() -> bool:
 
 @contextlib.contextmanager
 def llm_budget(seconds: float):
-    """Byudzhet na vse LLM-zaprosy vnutri bloka (sek). Vlozhennye bloki berut
-    bolshiy (samyy ranliy) dyaadlayn — vtoroy ne prodlevayet total'noe ozhidanie."""
+    """Бюджет на все LLM-запросы внутри блока (сек). Вложенные блоки берут
+    больший (самый ранний) дедлайн — второй не продлевает тотальное ожидание."""
     prev = _deadline.get()
     new = prev if prev is not None else time.monotonic() + max(1.0, seconds)
     _deadline.set(new)
@@ -41,38 +41,38 @@ def llm_budget(seconds: float):
         _deadline.set(prev)
 
 SYSTEM_PROMPT = (
-    "Ty formatshto protokola delovoy vstrechi. Vozvrashi ISTORIMO validny JSON "
-    "po skHEME bez kakih-lib poyasneniy. Ne vydumyivay tovo, cheg nie bylo v stenogramme. "
-    "Otvetstvennykh beri IZ IMEN stenogrammy; esli ne opredelen — null. Dlya kazhdoi "
-    "zadachi ukazyvai source_ts — vremyanoy meetka isodnoy repliki (CHCH:MM:SS). "
-    "Sroki (due): YESLI v message est' DATA SOVESHCHEANIYA, otnositel'nye sroki iz "
-    "stenogrammy ('zavtra', 'v pyatnicu', 'do konceledi', 'na sledushchey nedele') "
-    "VYCHISLYI ot etoy daty i zapishi due REALNOY DATEY v formate DD.MM.YYYY; "
-    "esli srok vovsche nie nazvan — null. V pole date vsegda stavi datu vstrechi "
-    "iz DATA SOVESHCHEANIYA (esli ona ukazana). "
-    "Duration — dlitel'nost' vstrechi v sekundakh tselym chislom (36 minut = 2160). "
-    "topic_summaries — GLAVNYY, SAMYI PODROBNYY razdel protokola: po kazhdoi teme povestki "
-    "napishi svyazny abzac 3-6 predlozheniy. SOHRANYAI v svodke VSE soderzhanie obsuzhdeniya: "
-    "chisla, summy (mln rub., tys. rub., %, kratnost'), daty, nazvaniya proektov i kontragentov, "
-    "varianty i diapazony otsenok ('ot plus 20% do pochti udvoeniya', 'mart ili noyabr') — "
-    "NE sklejki varianty v odin i NE vybirai za lyudey. Obyazatel'no otmechai status kazhdogo "
-    "fakta markerami: 'ne podtverzhdeno', 'podtverzhdeniya net', 'soglasovano predvaritel'no', "
-    "'ozhidaetsya, no poka ne sostoialos', 'eto risk, a ne garantirovannaya data', "
-    "'otsenka, finel'noy tseny net', 'eti raschety nel'zya smeshivat''. Esli v svodke est' "
-    "neskol'ko nesvyazannykh raschetov/tsifr — perechisli ikh otdel'no s tochnymi znacheniyami. "
-    "V source_ts svodki — diapazon teki vstreti 'CHCH:MM:SS-CHCH:MM:SS'. "
-    "decisions — tol'ko fakicheski prinyatye resheniya i zaprety; esli pri reshenii nazvali "
-    "usloviya, tsify ili sroki — vklyuchi ikh v formulyrovku resheniya. "
-    "action_items: ODNO poruchenie = ODNA stroka; porucheniya raznym lyudyam ili raznym "
-    "deystviyam NE ob\"edinyay v odnu; v teke kazhdoi zadachi SOHRANYAI vse podrobnosti, "
-    "tsify, summy i usloviya, proiznesennye pri poruchenii. "
-    "changes: YESLI v zaprose prilojen PROTOKOL PREDYDUSHCHEGO SOVESHCHEANIYA — sravni tekyshuyu "
-    "vstrechu s nim i zapolni: continuing — prodolzheniya (temy, chto byli v poveske i eshcho ne "
-    "zakryty), progress — prodvizhenie (shto sdvinulos s merta), new — polnost'yu novye temy, "
-    "unconfirmed — punkty iz togo protokola, ispolnenie kotoryh na etoy vstreche NE podtverzhdeno. "
-    "V relative_to — data predydushchego sovieshchaniya. Esli predydushchego protokola net — "
-    "spiski v changes pusty, relative_to pustaya stroka. "
-    "SkHEMA: {\"topic\": str, \"date\": str, \"duration\": float, "
+    "Ты формируешь протокол деловой встречи. Возвращай СТРОГО валидный JSON "
+    "по схеме без каких-либо пояснений. Не выдумывай того, чего не было в стенограмме. "
+    "Ответственных бери ИЗ ИМЁН стенограммы; если не определён — null. Для каждой "
+    "задачи указывай source_ts — временную метку исходной реплики (CHCH:MM:SS). "
+    "Сроки (due): ЕСЛИ в сообщении есть ДАТА СОВЕЩАНИЯ, относительные сроки из "
+    "стенограммы ('завтра', 'в пятницу', 'до конца недели', 'на следующей неделе') "
+    "ВЫЧИСЛЯЙ от этой даты и записывай due РЕАЛЬНОЙ ДАТОЙ в формате DD.MM.YYYY; "
+    "если срок вообще не назван — null. В поле date всегда ставь дату встречи "
+    "из ДАТЫ СОВЕЩАНИЯ (если она указана). "
+    "Duration — длительность встречи в секундах целым числом (36 минут = 2160). "
+    "topic_summaries — ГЛАВНЫЙ, САМЫЙ ПОДРОБНЫЙ раздел протокола: по каждой теме повестки "
+    "напиши связный абзац 3-6 предложений. СОХРАНЯЙ в сводке ВСЁ содержание обсуждения: "
+    "числа, суммы (млн руб., тыс. руб., %, кратность), даты, названия проектов и контрагентов, "
+    "варианты и диапазоны оценок ('от плюс 20% до почти удвоения', 'март или ноябрь') — "
+    "НЕ склеивай варианты в один и НЕ выбирай за людей. Обязательно отмечай статус каждого "
+    "факта маркерами: 'не подтверждено', 'подтверждения нет', 'согласовано предварительно', "
+    "'ожидается, но пока не состоялось', 'это риск, а не гарантированная дата', "
+    "'оценка, финальной цены нет', 'эти расчёты нельзя смешивать'. Если в сводке есть "
+    "несколько несвязных расчётов/цифр — перечисли их отдельно с точными значениями. "
+    "В source_ts сводки — диапазон темы встречи 'CHCH:MM:SS-CHCH:MM:SS'. "
+    "decisions — только фактически принятые решения и запреты; если при решении назвали "
+    "условия, цифры или сроки — включи их в формулировку решения. "
+    "action_items: ОДНО поручение = ОДНА строка; поручения разным людям или разным "
+    "действиям НЕ объединяй в одну; в тексте каждой задачи СОХРАНЯЙ все подробности, "
+    "цифры, суммы и условия, произнесённые при поручении. "
+    "changes: ЕСЛИ в запросе приложен ПРОТОКОЛ ПРЕДЫДУЩЕГО СОВЕЩАНИЯ — сравни текущую "
+    "встречу с ним и заполни: continuing — продолжения (темы, что были в повестке и ещё не "
+    "закрыты), progress — продвижение (что сдвинулось с мёртвой точки), new — совсем новые темы, "
+    "unconfirmed — пункты из того протокола, исполнение которых на этой встрече НЕ подтверждено. "
+    "В relative_to — дата предыдущего совещания. Если предыдущего протокола нет — "
+    "списки в changes пусты, relative_to пустая строка. "
+    "СХЕМА: {\"topic\": str, \"date\": str, \"duration\": float, "
     "\"attendees\": [{\"name\",\"first_seen\",\"last_seen\"}], \"agenda\": [str], "
     "\"topic_summaries\": [{\"topic\",\"summary\",\"source_ts\"}], \"decisions\": [str], "
     "\"action_items\": [{\"task\",\"owner\",\"due\",\"source_ts\"}], "
@@ -86,9 +86,9 @@ def _meeting_date_block(meeting_date: str) -> str:
     meeting_date = (meeting_date or "").strip()
     if not meeting_date or meeting_date.lower() in ("null", "none"):
         return ""
-    return (f"DATA SOVESHCHEANIYA: {meeting_date} (DD.MM.YYYY). "
-            f"Otnositel'nye sroki iz stenogrammy ischislyay ot noy i stav v due "
-            f"kak real'nyye daty DD.MM.YYYY.\n\n")
+    return (f"ДАТА СОВЕЩАНИЯ: {meeting_date} (DD.MM.YYYY). "
+            f"Относительные сроки из стенограммы исчисляй от неё и ставь в due "
+            f"как реальные даты DD.MM.YYYY.\n\n")
 
 
 PROTOCOL_JSON_KEYS = {"topic", "date", "duration", "attendees", "agenda",
@@ -102,15 +102,15 @@ class LLMError(Exception):
 
 
 class LLMGateWaitError(LLMError):
-    """Ozhidanie ocheredi k LLM ischerpao LLM_LOCK_WAIT_TIMEOUT_S. Nerepetitno:
-    vtoraya popytka zanjala by ochered' snova, umnozhaya ozhidanie."""
+    """Ожидание очереди к LLM исчерпало LLM_LOCK_WAIT_TIMEOUT_S. Нерепетитивно:
+    вторая попытка заняла бы очередь снова, умножая ожидание."""
 
 
-_THINK_REJECTED = False  # server ne znaet parametr think — bolshe ne peredavat'
+_THINK_REJECTED = False  # сервер не знает параметр think — больше не передавать
 
 
 def _thinking_enabled() -> bool:
-    """razmyshleniya modeli: po umolchaniyu minimum (off)."""
+    """размышления модели: по умолчанию минимум (off)."""
     return os.environ.get("LLM_THINKING", "off").strip().lower() in (
         "on", "1", "true", "yes")
 
@@ -119,7 +119,7 @@ def llm_model() -> str:
     m = os.environ.get("LLM_MODEL", "").strip()
     allow = os.environ.get("LLM_MODEL_ALLOWLIST", "").strip()
     if allow and m not in [x.strip() for x in allow.split(",")]:
-        raise LLMError(f"LLM_MODEL {m} nie v ALLOWLIST")
+        raise LLMError(f"LLM_MODEL {m} не в ALLOWLIST")
     return m or "llama3-saiga:32b"
 
 
@@ -131,8 +131,8 @@ def _request_timeout_s() -> float:
 
 
 def _job_budget_s() -> float:
-    """Total'nyy byudzhet odnogo protokola (map-reduce okna + reduce + retri).
-    Derzhim nizhe RQ default_timeout (4 ch), chtoby job ne ubivalis' poseredine."""
+    """Тотальный бюджет одного протокола (map-reduce окна + reduce + retry).
+    Держим ниже RQ default_timeout (4 ч), чтобы job не убивались посередине."""
     try:
         return max(120.0, float(os.environ.get("LLM_JOB_BUDGET_S", "10800") or 10800))
     except ValueError:
@@ -140,27 +140,27 @@ def _job_budget_s() -> float:
 
 
 def _max_tokens() -> int:
-    """Potolok generacii: razvyornyy protokol (svodki po temam so vsemi tsiframi,
-    blok changes) ne pomeshaetsya v 6-8k tokenov iobrezaltsya posereine JSON;
-    bez polya model' vykladyvaet shtop-potolok (na medlennoy modeli >10 min —
-    HTTP-timeout rvyot zapros, retay nagromazhdaet zadayu na GPU po krugu)."""
+    """Потолок генерации: развёрнутый протокол (сводки по темам со всеми цифрами,
+    блок changes) не помещается в 6-8k токенов и обрезался посередине JSON;
+    без поля модель выкладывает штоп-потолок (на медленной модели >10 мин —
+    HTTP-timeout рвёт запрос, retry нагромождает задачу на GPU по кругу)."""
     try:
         return max(0, int(os.environ.get("LLM_MAX_TOKENS", "16000") or 0))
     except ValueError:
         return 16000
 
 
-_OLLAMA_NATIVE: bool | None = None  # None = eshche ne.proverili
+_OLLAMA_NATIVE: bool | None = None  # None = ещё не проверяли
 
 
 def _ollama_base() -> str | None:
-    """Koren' Ollama (bez /v1): esli /api/tags otvechayet — eto Ollama.
+    """Корень Ollama (без /v1): если /api/tags отвечает — это Ollama.
 
-    Rezul'tat keshiruetsya na process. Sootvetstvuyushchiy /v1 chat completions
-    na myslyashchikh modelyakh ne otdayot flag think kak nalozhienny na shablon:
-    razmyshleniya kushayut max_tokens i protocolla prihodit pustym/obrezzannym
-    (izmereno: /v1 think=false -> 8000 tokov razmyshleniy, pusty content;
-    rodnoy /api/chat think=false -> chisty JSON bez mysley, ~6x bystree)."""
+    Результат кешируется на процесс. Соответствующий /v1 chat completions
+    на мыслящих моделях не отдаёт flag think как наложенный на шаблон:
+    размышления кушают max_tokens и протокол приходит пустым/обрезанным
+    (измерено: /v1 think=false -> 8000 токов размышлений, пустой content;
+    родной /api/chat think=false -> чистый JSON без мыслей, ~6x быстрее)."""
     global _OLLAMA_NATIVE
     base = os.environ.get("LLM_BASE_URL", "").rstrip("/")
     if not base:
@@ -179,11 +179,11 @@ def _ollama_base() -> str | None:
 
 
 def _post_chat(payload: dict):
-    """Odin POST /chat/completions v exklyuzivnom LLM-zamke (odin analiz za
-    raz; ozhidanie — FIFO-ochered'yu). Bez redis zamyok — no-op.
+    """Один POST /chat/completions в эксклюзивном LLM-замке (один анализ за
+    раз; ожидание — FIFO-очередью). Без redis замок — no-op.
 
-    Dlya Ollama payload perekladyvaetsya v rodnoy /api/chat (sm. _ollama_base)
-    i otvet unwrappaetsya v form OpenAI, chto by vyzvashchiye kody ne menyalis'.
+    Для Ollama payload перекладывается в родной /api/chat (см. _ollama_base)
+    и ответ оборачивается в форму OpenAI, чтобы вызывающие коды не менялись.
     """
     from .llm_gate import LLMGateTimeout, llm_turn
     base = os.environ.get("LLM_BASE_URL", "").rstrip("/")
@@ -200,23 +200,23 @@ def _post_chat(payload: dict):
                     if src in p:
                         options[dst] = p.pop(src)
                 p.pop("num_predict", None)
-                p.pop("thinking", None)  # rodnomu /api/chat enough `think` bool
+                p.pop("thinking", None)  # родному /api/chat достаточно `think` bool
                 p["options"] = options
                 p.setdefault("stream", False)
-                # myslitepol'zovatelskiy format: think=False uzhe v payload
+                # мыслительный формат: think=False уже в payload
                 return _native_to_openai(httpx.post(
                     f"{native}/api/chat", headers=headers, json=p,
                     timeout=_request_timeout_s()))
             return httpx.post(f"{base}/chat/completions", headers=headers,
                               json=payload, timeout=_request_timeout_s())
     except LLMGateTimeout as e:
-        # zhdali ocheredi slishkom dolgo: nerepetitno (LLMGateWaitError),
-        # chtoby retries ne umnozhali chasovoe ozhidanie na kazhday popytke
+        # ждали очереди слишком долго: нерепетитивно (LLMGateWaitError),
+        # чтобы retries не умножали часовое ожидание на каждой попытке
         raise LLMGateWaitError(str(e)) from e
 
 
 class _NativeResp:
-    """Oborotka otveta /api/chat v interface otveta OpenAI (status_code/json/text)."""
+    """Обёртка ответа /api/chat в интерфейс ответа OpenAI (status_code/json/text)."""
 
     def __init__(self, r: httpx.Response):
         self.status_code = r.status_code
@@ -241,24 +241,24 @@ def _chat(messages: list[dict], retries: int = 2) -> str:
     mt = _max_tokens()
     if mt:
         payload["max_tokens"] = mt
-        payload["num_predict"] = mt  # ollama-native alias; neznakomye poly ignoryatsya
+        payload["num_predict"] = mt  # ollama-native alias; незнакомые поля игнорируются
     if not _THINK_REJECTED:
-        # dva formata odnovremenno: ollama (`think`) i OpenAI-style
-        # (`thinking.type`); neznakomye poly servery ignoriiruyut, a strogiy
-        # 400 s «think» otlavlivaeetsya nizhe i flag bolshe ne peredaetsya
+        # два формата одновременно: ollama (`think`) и OpenAI-style
+        # (`thinking.type`); незнакомые поля серверы игнорируют, а строгий
+        # 400 с «think» отлавливается ниже и flag больше не передаётся
         payload["think"] = thinking_on
         payload["thinking"] = {"type": "enabled" if thinking_on else "disabled"}
     last_err = None
     for attempt in range(retries + 1):
         if _budget_exceeded():
-            raise LLMError(f"byudzhet LLM ischerpan (job deadline)")
+            raise LLMError(f"бюджет LLM исчерпан (job deadline)")
         try:
             r = _post_chat(payload)
             if r.status_code >= 400:
                 if ("think" in payload and r.status_code == 400
                         and "think" in r.text):
-                    # server (ne ollama) ne priemaet flag mysley — prodolzhaem
-                    # bez nego, chtoby ne lomayut'sya na kazhdom zaprase
+                    # сервер (не ollama) не принимает flag мыслей — продолжаем
+                    # без него, чтобы не ломаться на каждом запросе
                     _THINK_REJECTED = True
                     payload.pop("think")
                     payload.pop("thinking")
@@ -267,16 +267,16 @@ def _chat(messages: list[dict], retries: int = 2) -> str:
                 raise LLMError(f"LLM HTTP {r.status_code}: {r.text[:200]}")
             return r.json()["choices"][0]["message"]["content"]
         except LLMGateWaitError:
-            raise  # ozhidanie zamka — ne retribaem (umnozhayet chasovoe ozhidanie)
+            raise  # ожидание замка — не ретраим (умножает часовое ожидание)
         except (LLMError, httpx.HTTPError) as e:
             last_err = e
-            if attempt < retries:  # ne spyat' posle posledney popytki
+            if attempt < retries:  # не спать после последней попытки
                 time.sleep(min(2 ** attempt, 8))
     raise LLMError(str(last_err))
 
 
 def _extract_json(text: str) -> dict:
-    """Vyznut' pervy JSON-obiekt iz otveta (LLM mozhem obrambivat' markdown)."""
+    """Вынуть первый JSON-объект из ответа (LLM может обрамлять markdown)."""
     text = text.strip()
     if text.startswith("```"):
         text = text.strip("`")
@@ -285,19 +285,19 @@ def _extract_json(text: str) -> dict:
     start = text.find("{")
     end = text.rfind("}")
     if start == -1 or end == -1:
-        raise LLMError("otvet nie soderzhit JSON")
+        raise LLMError("ответ не содержит JSON")
     try:
         return json.loads(text[start:end + 1])
     except json.JSONDecodeError as e:
-        raise LLMError(f"nevalidny JSON: {e}") from e
+        raise LLMError(f"невалидный JSON: {e}") from e
 
 
 def validate_protocol(data: dict) -> dict:
     if not isinstance(data, dict):
-        raise LLMError("JSON nie objiekt")
+        raise LLMError("JSON не объект")
     missing = PROTOCOL_JSON_KEYS - set(data)
     if missing:
-        raise LLMError(f"v JSON niet klyuchey: {missing}")
+        raise LLMError(f"в JSON нет ключей: {missing}")
     if not isinstance(data.get("topic_summaries"), list):
         data["topic_summaries"] = []
     ch = data.get("changes")
@@ -315,19 +315,19 @@ def _prev_block(prev_digest: str) -> str:
     prev_digest = (prev_digest or "").strip()
     if not prev_digest:
         return ""
-    return (f"PROTOKOL PREDYDUSHCHEGO SOVESHCHEANIYA (dlya sravneniya v pole "
-            f"changes, ego soderzhanie v svodki ne perenosy):\n{prev_digest}\n\n")
+    return (f"ПРОТОКОЛ ПРЕДЫДУЩЕГО СОВЕЩАНИЯ (для сравнения в поле "
+            f"changes, его содержание в сводки не переноси):\n{prev_digest}\n\n")
 
 
 def structure_transcript(transcript: str, topic: str = "", roster: str = "",
                          meeting_date: str = "",
                          prev_digest: str = "") -> dict:
-    """Polnaya stenogramma -> protocol JSON. Kosol'sl'zye okna esli > konteksta.
+    """Полная стенограмма -> protocol JSON. Кососкользящие окна если > контекста.
 
-    roster — spravka 'FIО — dolzhnost' uchastnikov (dlya disambiguacii, v
-    protokole ne otrazhaetsya). meeting_date — data sovieshchaniya DD.MM.YYYY
-    (ot noy LLM ischislyayet otnositel'nyye sroki porucheniy). prev_digest —
-    kratkoe soderzhanie protokola predydushchey vstrechi (dlya bloka changes)."""
+    roster — справка 'ФИО — должность' участников (для дизамбигуации, в
+    протоколе не отражается). meeting_date — дата совещания DD.MM.YYYY
+    (от неё LLM исчисляет относительные сроки поручений). prev_digest —
+    краткое содержание протокола предыдущей встречи (для блока changes)."""
     roster = (roster or "").strip()
     with llm_budget(_job_budget_s()):
         return _structure_transcript_inner(transcript, topic, roster, meeting_date,
@@ -339,11 +339,11 @@ def _structure_transcript_inner(transcript, topic, roster, meeting_date,
     date_block = _meeting_date_block(meeting_date)
     max_chars = int(os.environ.get("LLM_WINDOW_CHARS", "24000"))
     if len(transcript) <= max_chars:
-        user = (f"{date_block}TEMA: {topic}\n\nSTENOGRAMMA:\n{transcript}")
+        user = (f"{date_block}ТЕМА: {topic}\n\nСТЕНОГРАММА:\n{transcript}")
         if roster:
-            user += (f"\n\nSPRAVOCHNIK UCHASTNIKOV (FIО — dolzhnost, dlya poni"
-                     f"maniya, kto chto skazal; v protokole dolzhnosti ne "
-                     f"ukazyvai):\n{roster}")
+            user += (f"\n\nСПРАВОЧНИК УЧАСТНИКОВ (ФИО — должность, для пони"
+                     f"мания, кто что сказал; в протоколе должности не "
+                     f"указывай):\n{roster}")
         user += f"\n\n{_prev_block(prev_digest)}" if prev_digest else ""
         reply = _chat([{"role": "system", "content": SYSTEM_PROMPT},
                        {"role": "user", "content": user}])
@@ -356,9 +356,9 @@ def _structure_transcript_inner(transcript, topic, roster, meeting_date,
 
 
 def _bounded_json(data: dict, max_chars: int) -> str:
-    """JSON ne dolszhen uryvats' poseredine elementa: syroy `[:max_chars]`
-    rezh' item i LLM poluchal polomanny vkhod. Udalyaem tseliye elementy
-    samykh dlinykh spiskov, poka serializaciya ne uleditsya."""
+    """JSON не должен урываться посередине элемента: сырой `[:max_chars]`
+    резал item и LLM получал поломанный вход. Удаляем целые элементы
+    самых длинных списков, пока сериализация не уложится."""
     s = json.dumps(data, ensure_ascii=False)
     if len(s) <= max_chars:
         return s
@@ -373,14 +373,14 @@ def _bounded_json(data: dict, max_chars: int) -> str:
             items.pop()
         if len(json.dumps(data, ensure_ascii=False)) <= max_chars:
             return json.dumps(data, ensure_ascii=False)
-    return json.dumps(data, ensure_ascii=False)  # minimal'nyy — ostal'noye ne rezhem
+    return json.dumps(data, ensure_ascii=False)  # минимальный — остальное не режем
 
 
 def _map_reduce(transcript: str, topic: str, max_chars: int, roster: str = "",
                 meeting_date: str = "", prev_digest: str = "") -> dict:
     date_block = _meeting_date_block(meeting_date)
     windows = []
-    roster_block = (f"\n\nSPRAVOCHNIK UCHASTNIKOV (FIО — dolzhnost):\n{roster}"
+    roster_block = (f"\n\nСПРАВОЧНИК УЧАСТНИКОВ (ФИО — должность):\n{roster}"
                     if roster else "")
     step = int(max_chars * 0.8)
     i = 0
@@ -388,26 +388,26 @@ def _map_reduce(transcript: str, topic: str, max_chars: int, roster: str = "",
         windows.append(transcript[i:i + max_chars])
         i += step
     partials: list[dict] = []
-    failed_windows: list[int] = []  # M2: tiho propushchennoe okno = teryannaya chast' protokola
+    failed_windows: list[int] = []  # M2: тихо пропущенное окно = терянная часть протокола
     for idx, w in enumerate(windows):
         if _budget_exceeded():
             failed_windows.extend(range(idx, len(windows)))
             break
-        user = (f"{date_block}OKNO {idx + 1} iz {len(windows)}. Vytashi iz eta fragmanta "
-                f"po skHEME (chastichno): podrobnye svodki po temam (topic_summaries, "
-                f"se so vsemi tsiframi i markeramy), resheniya, zadachi, otkrytye voprosy, "
-                f"upomyanutykh lyudey.\n\n{w}" + roster_block)
+        user = (f"{date_block}ОКНО {idx + 1} из {len(windows)}. Вытащи из этого фрагмента "
+                f"по СХЕМЕ (частично): подробные сводки по темам (topic_summaries, "
+                f"со всеми цифрами и маркерами), решения, задачи, открытые вопросы, "
+                f"упомянутых людей.\n\n{w}" + roster_block)
         try:
             reply = _chat([{"role": "system", "content": SYSTEM_PROMPT},
                            {"role": "user", "content": user}])
             partials.append(validate_protocol(_extract_json(reply)))
         except LLMGateWaitError:
-            raise  # zamyok: ne tonkaya oshibka okna, a sistemnaya — podnyimaem
+            raise  # замок: не тонкая ошибка окна, а системная — поднимаем
         except LLMError:
             failed_windows.append(idx)
             continue
     if not partials:
-        raise LLMError("map-reduce: ni odno okno nie dalo valid JSON")
+        raise LLMError("map-reduce: ни одно окно не дало валидный JSON")
     merged = {"topic": topic, "date": "", "duration": 0, "attendees": [],
               "agenda": [], "topic_summaries": [], "decisions": [],
               "action_items": [], "open_questions": [],
@@ -430,19 +430,19 @@ def _map_reduce(transcript: str, topic: str, max_chars: int, roster: str = "",
             merged["action_items"].append(ai)
     reduce_input = _bounded_json(merged, max_chars)
     if failed_windows:
-        log.warning("map-reduce: %d/%d okon davali oshibku (soderzhanie vyshlo "
-                    "iza protokola): %s", len(failed_windows), len(windows),
+        log.warning("map-reduce: %d/%d окон давали ошибку (содержание вышло "
+                    "из протокола): %s", len(failed_windows), len(windows),
                     failed_windows[:20])
     reply = _chat([
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": (date_block
                                      + _prev_block(prev_digest)
-                                     + "Soberi EDINY protokola po skHEME iz etih "
-                                       "chastichnyh rezultatov. Dedup ciranykh. Bez vydumok:\n\n"
+                                     + "Собери ЕДИНЫЙ протокол по СХЕМЕ из этих "
+                                       "частичных результатов. Дедуп цитат. Без выдумок:\n\n"
                                      + reduce_input)}])
     data = validate_protocol(_extract_json(reply))
     if not data.get("topic_summaries"):
-        # reduce zatrubil svodki — brat' to, chto sobralos iz okon
+        # reduce зарубил сводки — брать то, что собралось из окон
         data["topic_summaries"] = merged["topic_summaries"]
     if meeting_date.strip() and not (data.get("date") or "").strip():
         data["date"] = meeting_date.strip()
@@ -450,47 +450,47 @@ def _map_reduce(transcript: str, topic: str, max_chars: int, roster: str = "",
 
 
 SPLIT_SYSTEM_PROMPT = (
-    "Ty analysiruesh stenogramu ONE audiozapisi s neskol'kimi vstrechami podrjad. "
-    "V stenograme metki [ТИШИНА HH:MM:SS — HH:MM:SS (N c)] — dl'nye pauzy mezhdu "
-    "replikami: Granada vstrechi chashche vse-go v konce ili sleza za takoy metkoy. "
-    "Naydi GRANICY mezhdu raznymi sovieshchaniyami: cmera, sogovorniki, "
-    "poviestka ili privetstvie osnovy. Vozvrashi ISTORIMO validny JSON bez "
-    "poyasneniy: {\"boundaries\": [{\"start_ts\": \"CHCH:MM:SS\", "
-    "\"confidence\": 0..1, \"topic_after\": \"tema vstrechi posle granicy\"}]}. "
-    "Esli v zapisi ODNA vstrecha — Verni {\"boundaries\": []}. "
-    "start_ts — vremya pervoy repliki NOVOY vstrechi iz stenogrammy. "
-    "Ne vydumyivay granicy: esli uspehen nie uveren — ne vklyuchay yeye."
+    "Ты анализируешь стенограмму ОДНОЙ аудиозаписи с несколькими встречами подряд. "
+    "В стенограмме метки [ТИШИНА HH:MM:SS — HH:MM:SS (N c)] — длинные паузы между "
+    "репликами: граница встречи чаще всего в конце или следом за такой меткой. "
+    "Найди ГРАНИЦЫ между разными совещаниями: смена, собеседники, "
+    "повестка или приветствие основы. Возвращай СТРОГО валидный JSON без "
+    "пояснений: {\"boundaries\": [{\"start_ts\": \"CHCH:MM:SS\", "
+    "\"confidence\": 0..1, \"topic_after\": \"тема встречи после границы\"}]}. "
+    "Если в записи ОДНА встреча — верни {\"boundaries\": []}. "
+    "start_ts — время первой реплики НОВОЙ встречи из стенограммы. "
+    "Не выдумывай границы: если недостаточно уверен — не включай её."
 )
 
 
 def parse_ts(value: object) -> float:
-    """CHCH:MM:SS (MM/SS dopuskeny dvuznachnymi, s — desyatichnaya) -> sekundy.
+    """ЧЧ:ММ:СС (ММ/СС допущены двузначными, с — десятичная) -> секунды.
 
     LLM often writes 'M:SS' or 'HH:MM:SS,m'. Raises LLMError on unparsable."""
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         if value < 0:
-            raise LLMError(f"otricatel'noye vremya: {value}")
+            raise LLMError(f"отрицательное время: {value}")
         return float(value)
     if not isinstance(value, str) or not value.strip():
-        raise LLMError(f"vremya nie stroka: {value!r}")
+        raise LLMError(f"время не строка: {value!r}")
     text = value.strip().replace(",", ".")
     parts = [p for p in text.split(":")]
     if not 1 <= len(parts) <= 3 or any(not p.strip() for p in parts):
-        raise LLMError(f"nie format vremeni: {value!r}")
+        raise LLMError(f"не формат времени: {value!r}")
     try:
         nums = [float(p) for p in parts]
     except ValueError as e:
-        raise LLMError(f"nie format vremeni: {value!r}") from e
+        raise LLMError(f"не формат времени: {value!r}") from e
     if any(n < 0 for n in nums):
-        raise LLMError(f"otricatel'noye vremya: {value!r}")
+        raise LLMError(f"отрицательное время: {value!r}")
     for n in nums[1:]:
         if n >= 6000:
-            raise LLMError(f"nie format vremeni: {value!r}")
+            raise LLMError(f"не формат времени: {value!r}")
     secs = 0.0
     for n in nums:
         secs = secs * 60 + n
     if secs > 30 * 3600:
-        raise LLMError(f"vremya vnye zdravogo diapazona: {value!r}")
+        raise LLMError(f"время вне здорового диапазона: {value!r}")
     return secs
 
 
@@ -510,7 +510,7 @@ def _compress_line(line: str, limit: int = 120) -> str:
 
 def boundaries_windows(transcript: str, window_chars: int | None = None
                        ) -> list[tuple[int, int]]:
-    """Okna [start_offset, end_offset) s perekrytiyem 10% dlya skol'zyashchego poiska."""
+    """Окна [start_offset, end_offset) с перекрытием 10% для скользящего поиска."""
     n = len(transcript)
     if window_chars is None:
         window_chars = int(os.environ.get("SPLIT_WINDOW_CHARS", "40000") or 40000)
@@ -530,12 +530,12 @@ def boundaries_windows(transcript: str, window_chars: int | None = None
 
 def detect_meeting_boundaries(transcript: str, topic: str = "",
                               duration_s: float = 0.0) -> list[dict]:
-    """Odna zapis' -> spisanok granicy mezhdu vstrechami (LLM po stenogramme).
+    """Одна запись -> список границ между встречами (LLM по стенограмме).
 
-    Vozvrashaet [] esli granicy nie naydeny. Kazhdaya granica:
-    {t: sek, confidence: 0..1, topic_after: str}. Pri stenograme she
-    SPLIT_WINDOW_CHARS — skol'zyashchiye okna s perekrytiyem, kandidaty
-    meryatsya po blizosti (<60 c — berotsya s bol'shey confidence)."""
+    Возвращает [] если границы не найдены. Каждая граница:
+    {t: сек, confidence: 0..1, topic_after: str}. При стенограмме же
+    SPLIT_WINDOW_CHARS — скользящие окна с перекрытием, кандидаты
+    мерятся по близости (<60 с — берётся с большей confidence)."""
     max_chars = int(os.environ.get("SPLIT_WINDOW_CHARS", "40000") or 40000)
     lines = [_compress_line(ln) for ln in transcript.splitlines() if ln.strip()]
     body = "\n".join(lines) or (transcript or "")
@@ -545,9 +545,9 @@ def detect_meeting_boundaries(transcript: str, topic: str = "",
     last_err: LLMError | None = None
     for lo, hi in windows:
         chunk = body[lo:hi]
-        user = (f"TEMA PREDPOLOZhitel'no: {topic or '(neizvestna)'}\n"
-                f"DLITEL'NOST' ZAPISI: {duration_s:.0f} s\n\n"
-                f"STENOGRAMMA (fragment):\n{chunk}")
+        user = (f"ТЕМА ПРЕДПОЛОЖИТЕЛЬНО: {topic or '(неизвестна)'}\n"
+                f"ДЛИТЕЛЬНОСТЬ ЗАПИСИ: {duration_s:.0f} s\n\n"
+                f"СТЕНОГРАММА (фрагмент):\n{chunk}")
         try:
             reply = _chat([{"role": "system", "content": SPLIT_SYSTEM_PROMPT},
                            {"role": "user", "content": user}])
@@ -567,7 +567,7 @@ def detect_meeting_boundaries(transcript: str, topic: str = "",
                                "confidence": _confidence(b.get("confidence")),
                                "topic_after": str(b.get("topic_after") or "").strip()})
     if windows and ok_windows == 0 and last_err is not None:
-        # vse okna padeni — ete nie "granicy ne naydeny", a sbay detekcii
+        # все окна упали — это не "границы не найдены", а сбой детекции
         raise last_err
     merged = merge_boundary_candidates(candidates)
     if duration_s > 0:
@@ -578,8 +578,8 @@ def detect_meeting_boundaries(transcript: str, topic: str = "",
 
 def merge_boundary_candidates(cands: list[dict], min_gap_s: float = 60.0
                               ) -> list[dict]:
-    """Kandidaty iz perekryvayushchikhsya okon: blizkie (<min_gap_s) sliyayutsya,
-    peryodayetsya bolshej confidence. Rezultat — monotonno vozrastayushchiy."""
+    """Кандидаты из перекрывающихся окон: близкие (<min_gap_s) сливаются,
+    переносится большей confidence. Результат — монотонно возрастающий."""
     out: list[dict] = []
     for c in sorted(cands, key=lambda c: c["t"]):
         if out and c["t"] - out[-1]["t"] < min_gap_s:

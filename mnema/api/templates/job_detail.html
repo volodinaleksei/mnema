@@ -278,7 +278,7 @@ function leaveMeeting(jid) {
       const j = await r.json();
       st.textContent = j.stop_queued
         ? 'Сигнал отправлен — бот выходит, запись завершится автоматически…'
-        : 'Ошибка: web-bot nie dostupen (redis niedostupen)';
+        : 'Ошибка: web-bot недоступен (redis недоступен)';
       if (j.stop_queued) setTimeout(() => location.reload(), 8000);
     })
     .catch((e) => { st.textContent = 'Oshibka: ' + e.message; btn.disabled = false; });

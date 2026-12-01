@@ -57,7 +57,7 @@ def test_map_reduce_merges_partials(monkeypatch):
                   '"open_questions":["?1"]}')
 
     def router(messages, retries=0):
-        if "EDINY" in messages[1]["content"]:
+        if "ЕДИНЫЙ" in messages[1]["content"]:
             return VALID
         return part_valid
     monkeypatch.setattr(lc, "_chat", router)

@@ -2,37 +2,37 @@
 
 COMPOSE_GPU = docker compose -f docker-compose.yml -f docker-compose.gpu.yml
 
-up:            ## podnyat' ves' stack (dev)
+up:            ## поднять весь stack (dev)
 	docker compose up -d --build
 
-down:          ## ostanovit'
+down:          ## остановить
 	docker compose down
 
 build:
 	docker compose build
 
-test:          ## pytest v local'nom venv
+test:          ## pytest в локальном venv
 	./venv/bin/python -m pytest
 
-example:       ## peresobrat' .env.example iz reestra (FT-37)
+example:       ## пересобрать .env.example из реестра (FT-37)
 	./venv/bin/python -m mnema.core.registry > .env.example
 
-login:         ## headful perelogin Zoom-sessii (porty 8080-8100 dolzhny byt' svobodny)
+login:         ## headful перелогин Zoom-сессии (порты 8080-8100 должны быть свободны)
 	HEADFUL=1 docker compose run --rm --service-ports web-bot
 
-migrate:       ## primenit' alembic-migracii (v konteynere api; na servere - s tremya -f)
+migrate:       ## применить alembic-миграции (в контейнере api; на сервере — с тремя -f)
 	docker compose build api
 	docker compose run --rm --no-deps api python -m alembic upgrade head
 
-# --- GPU-versiya (worker s CUDA; nuzhen nvidia-container-toolkit) --------------
-gpu-build:     ## sobrat' GPU-obraz workera
+# --- GPU-версия (worker с CUDA; нужен nvidia-container-toolkit) ----------------
+gpu-build:     ## собрать GPU-образ worker'а
 	$(COMPOSE_GPU) build worker
 
-gpu-up:        ## podnyat' stack, worker na GPU
+gpu-up:        ## поднять stack, worker на GPU
 	$(COMPOSE_GPU) up -d --build
 
-gpu-down:      ## ostanovit' GPU-stack
+gpu-down:      ## остановить GPU-stack
 	$(COMPOSE_GPU) down
 
-gpu-logs:      ## logi GPU-workera
+gpu-logs:      ## логи GPU-worker'а
 	$(COMPOSE_GPU) logs -f worker

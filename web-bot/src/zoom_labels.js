@@ -1,28 +1,28 @@
-// Chiistyye predikaty i regex-stroki metok knopok Zoom vebl-klienta.
-// Strokovyye istochniki peredayutsya v page.evaluate, predikaty — dlya testov
+// Чистые предикаты и regex-строки меток кнопок Zoom веб-клиента.
+// Строковые источники передаются в page.evaluate, предикаты — для тестов
 // (node --test web-bot/test/).
 //
-// Vazhno: v personal'noy komnate (PMN, /my/...) krasnaya knopka zvetsya
-// "End" / "End meeting", a NE "Leave" (vstrecha 39: "knopka Leave nie naydena").
+// Важно: в персональной комнате (PMN, /my/...) красная кнопка зовётся
+// "End" / "End meeting", а НЕ "Leave" (встреча 39: "кнопка Leave не найдена").
 
 const norm = (t) => String(t || "").trim().toLowerCase();
 const re = (src) => new RegExp(src, "i");
 
-// --- knopka mikrofona -------------------------------------------------------
+// --- кнопка микрофона -------------------------------------------------------
 export const MIC_CANDIDATE_SRC = "microphone|unmute|\\bmic\\b|микрофон|audio";
-// Nadpisi, oznachayushchiy "klik — vklyuchim", t.ye. mikrofon UZHE vyklyuchen.
+// Надписи, означающие "клик — включим", т.е. микрофон УЖЕ выключен.
 export const MIC_MUTED_SRC = "unmute|start audio|включить микрофон|подключить микрофон";
-// Nadpisi aktivnogo mikrofona: klik po nikh vyklyuchaet.
+// Надписи активного микрофона: клик по ним выключает.
 export const MIC_ACTIVE_SRC = "\\bmute\\b|stop audio|выключить микрофон|отключить микрофон";
-// Ikonka s perekhyorstiem/outline = vyknuchennyy (microphone-muted i t.p.).
+// Иконка с перечёркиванием/outline = выключенный (microphone-muted и т.п.).
 export const MIC_MUTED_ICON_SRC = "muted|slash";
 
 export function isMicCandidate(label) {
   return re(MIC_CANDIDATE_SRC).test(norm(label));
 }
 
-// true = vyklyuchen, false = vklyuchen, null = sostoyaniye nie opredelyaetsya
-// po odnoy tol'ko nadpisi (chto-by nie klikat' vslepuyu).
+// true = выключен, false = включён, null = состояние не определяется
+// по одной только надписи (чтобы не кликать вслепую).
 export function micMutedFromLabel(label) {
   const t = norm(label);
   const muted = re(MIC_MUTED_SRC).test(t);
@@ -32,16 +32,16 @@ export function micMutedFromLabel(label) {
   return null;
 }
 
-// --- knopka vyhoda iz sozwona (Leave v obychnoy vstreche, End v PMN) --------
+// --- кнопка выхода из созвона (Leave в обычной встрече, End в PMN) --------
 export const LEAVE_SRCS = [
   "leave meeting", "leave this meeting", "выйти (с|из) (встречи|созвона)",
   "оставить встречу", "покинуть встречу",
-  "^leave$", "^выйти$", "^покинуть$", "^оставить$", // vstrecha 41: aria-label "Leave" golyakom
+  "^leave$", "^выйти$", "^покинуть$", "^оставить$", // встреча 41: aria-label "Leave" голяком
   "end meeting", "end for all", "end all meetings", "end call", "^end$",
   "завершить (встреч|созвон)", "закончить (встреч|созвон)",
 ];
 
-// Dialog podtverzhdeniya posle Leave/End.
+// Диалог подтверждения после Leave/End.
 export const LEAVE_DIALOG_SRCS = [
   "leave meeting", "leave this meeting", "выйти (с|из) (встречи|созвона)",
   "disconnect", "отцепиться",
@@ -49,7 +49,7 @@ export const LEAVE_DIALOG_SRCS = [
   "завершить (встреч|созвон)", "закончить (встреч|созвон)",
 ];
 
-// Odin rezhim dlya klassifikatora stranitsy: priznak "ya v zale".
+// Один режим для классификатора страницы: признак "я в зале".
 export const END_CONTROL_SRC = LEAVE_SRCS.join("|");
 
 function matchesAny(label, srcs) {
@@ -65,8 +65,8 @@ export function isLeaveMeetingLabel(label) {
   ]);
 }
 
-// "End", "End meeting (for all)", "End all meetings…" — NO "recommend" "send":
-// varianty s golym "end" trebuyut granitsy slova.
+// "End", "End meeting (for all)", "End all meetings…" — НЕ "recommend" "send":
+// варианты с голым "end" требуют границы слова.
 export function isEndMeetingLabel(label) {
   return matchesAny(label, [
     "^end$", "^end\\s", "end meeting", "end for all", "end all meetings",
@@ -79,18 +79,18 @@ export function isJoinedControlLabel(label) {
   return isLeaveMeetingLabel(label) || isEndMeetingLabel(label);
 }
 
-// --- strukturnye priznaki DOM (vstrecha 40: tuslyar Zoom skryt bez myshi, ---
-// --- innerText pust, no knopka Leave yest' v DOM kak #leave_button) --------
+// --- структурные признаки DOM (встреча 40: тулбар Zoom скрыт без мыши, ---
+// --- innerText пуст, но кнопка Leave есть в DOM как #leave_button) --------
 export const JOINED_DOM_SEL =
   '#leave_button, [data-tid="leave_button"], [data-tid="leave_meeting"], ' +
   '#disconnect_call_button, #meetingControlBtnsLeave';
-// Banner "nety audia" (puskayetsya posle vhoda bez podklyucheniya zvuka).
+// Баннер "нет аудио" (пускается после входа без подключения звука).
 export const NO_AUDIO_SEL =
   '#join_with_audio_link, [data-tid="join_with_audio_link"]';
 
-// Priznak zala BEZ Leave-knopki (vstrecha 43: Leave ne sovpa ni s odnim
-// patternom, no aria-label "mute my microphone"/"unmute my microphone"
-// byvaet TOL'KO v zale — na pre-join preview tot nazivaetsya prosto "mute").
+// Признак зала БЕЗ Leave-кнопки (встреча 43: Leave не совпал ни с одним
+// паттерном, но aria-label "mute my microphone"/"unmute my microphone"
+// бывает ТОЛЬКО в зале — на pre-join preview тот называется просто "mute").
 export const IN_MEETING_LABELS = [
   "^mute my microphone$", "^unmute my microphone$",
   "^open the participants list",
@@ -104,13 +104,13 @@ export function isInMeetingLabel(label) {
 
 export const IN_MEETING_SRC = IN_MEETING_LABELS.join("|");
 
-// --- vstrecha zavershena hostom (job 17) ------------------------------------
-// Zoom pokazyvayet modaliku "This meeting has been ended by host" — NE "the
-// meeting has ended". Pri etom (screenshot job 17) nizhniy tuslyar s Leave
-// ostayetsya v DOM, tak chto obychonyy poryadok leaveBtn>ended ne srabatyvaet:
-// dlya modaly vveden otdel'nyy signal endedDialog, idushchiy pered leaveBtn.
-// Chtoby ne lozhnykh srabatyvaniy po textContent vsogo freyma (chat kogo ugodno),
-// dialog-teksty v evaluate ogranicheny korotkimi uzlami-dialogami.
+// --- встреча завершена хостом (job 17) ------------------------------------
+// Zoom показывает модалку "This meeting has been ended by host" — НЕ "the
+// meeting has ended". При этом (screenshot job 17) нижний тулбар с Leave
+// остаётся в DOM, так что обычный порядок leaveBtn>ended не срабатывает:
+// для модалки введён отдельный сигнал endedDialog, идущий перед leaveBtn.
+// Чтобы не ложных срабатываний по textContent всего фрейма (чат кого угодно),
+// dialog-тексты в evaluate ограничены короткими узлами-диалогами.
 export const ENDED_MEETING_SRC =
   "meeting has\\s+(been\\s+)?ended" +
   "|встреча (завершена|окончена)" +
@@ -120,11 +120,11 @@ export function meetingEndedInText(text) {
   return re(ENDED_MEETING_SRC).test(String(text || ""));
 }
 
-// --- vynesenie uchastnika hostom (job 40) --------------------------------------
-// Modal' "You have been removed / You have been removed from this meeting by
-// the host." s knopkoy Exit. Tuslyar s Leave pri etom ostayetsya v DOM, a
-// ENDED_MEETING_SRC frazu "removed" ne lovit — bez otdel'nogo signala bot
-// zhivet do tajmera tishiny (job 40: ~8.5 min posle udaleniya).
+// --- вынесение участника хостом (job 40) --------------------------------------
+// Модаль "You have been removed / You have been removed from this meeting by
+// the host." с кнопкой Exit. Тулбар с Leave при этом остаётся в DOM, а
+// ENDED_MEETING_SRC фразу "removed" не ловит — без отдельного сигнала бот
+// живёт до таймера тишины (job 40: ~8.5 min после удаления).
 export const REMOVED_SRC =
   "you have\\s+been\\s+removed|removed\\s+from\\s+this\\s+meeting" +
   "|вас\\s+удалили|вы\\s+были\\s+удалены";
@@ -133,17 +133,17 @@ export function removedInText(text) {
   return re(REMOVED_SRC).test(String(text || ""));
 }
 
-// Knopka v dialoge udaleniya.
+// Кнопка в диалоге удаления.
 export const EXIT_DIALOG_SRCS = ["^exit$", "^выйти$", "^выход$"];
 
-// Chisty verdict po agregirovannym po signalam (dlya testov).
-// Poryadok vazhen (vstrecha 45/46): structural'nyy priznak zala (leaveBtn)
-// idu PIERED bot_wall — na zhivoy zapisi tekst vstroeannyh freymov (team-chat,
-// whiteboard) sluchayno soderzhal frazy antybot-steny, a knopki zala pri etom
-// byli na meste. Na nastoyashchey stene knopok zala NET, tak chto poryadok
-// bezopasen.
-// Poryadok changed (job 17): endedDialog (modal' "has been ended by host")
-// idu PIERED leaveBtn — pri takoy moderate tuslyar s Leave eshcho v DOM.
+// Чистый verdict по агрегированным сигналам (для тестов).
+// Порядок важен (встреча 45/46): структурный признак зала (leaveBtn)
+// идёт ПЕРЕД bot_wall — на живой записи текст встроенных фреймов (team-chat,
+// whiteboard) случайно содержал фразы антибот-стены, а кнопки зала при этом
+// были на месте. На настоящей стене кнопок зала НЕТ, так что порядок
+// безопасен.
+// Порядок изменён (job 17): endedDialog (модаль "has been ended by host")
+// идёт ПЕРЕД leaveBtn — при такой модалке тулбар с Leave ещё в DOM.
 export function verdictFromSignals(s) {
   if (s.signRequired) return "login_required";
   if (s.endedDialog) return "meeting_ended";

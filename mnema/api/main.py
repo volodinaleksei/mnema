@@ -1,6 +1,6 @@
-"""Mnema api: REST (FT-21) + vec-interfeys (FT-22) + APScheduler (6.4).
+"""Mnema api: REST (FT-21) + веб-интерфейс (FT-22) + APScheduler (6.4).
 
-Zapusk: python -m mnema.api.main
+Запуск: python -m mnema.api.main
 """
 from __future__ import annotations
 
@@ -43,12 +43,12 @@ log = setup_logging("api")
 
 
 def _alembic_upgrade_head() -> None:
-    """P2-7: migratsii pri zapuske api, a ne tol'ko v deploy-heredoc: `compose
-    up` na svyom meste ranshe ostavlyal schyolku v starey skheme ("no such
-    column" pri pervom zhe chtenii). Vkluchaetsya peremennoy
-    ALEMBIC_UPGRADE_ON_START=1 (stoit v compose dlya api; v testah vyklyucheno,
-    chtoby ne tyanut subprocess × 600 testov). Oshibka ne lonit start:
-    create_all i legacy-poryadok rabotayut kak ran'she."""
+    """P2-7: миграции при запуске api, а не только в deploy-heredoc: `compose
+    up` на своём месте раньше оставлял щёлку в старой схеме ("no such
+    column" при первом же чтении). Включается переменной
+    ALEMBIC_UPGRADE_ON_START=1 (стоит в compose для api; в тестах выключено,
+    чтобы не тянуть subprocess × 600 тестов). Ошибка не роняет start:
+    create_all и legacy-порядок работают как раньше."""
     import subprocess
     import sys
     if os.environ.get("ALEMBIC_UPGRADE_ON_START", "0").strip() != "1":
@@ -65,8 +65,8 @@ def _alembic_upgrade_head() -> None:
         else:
             log.error("alembic upgrade head rc=%s: %s",
                       r.returncode, (r.stderr or r.stdout or "")[-500:])
-    except Exception:  # noqa: BLE001 — migratsii ne lonyat api (sm. vyche)
-        log.exception("alembic upgrade ne vypolnilsya")
+    except Exception:  # noqa: BLE001 — миграции не роняют api (см. выше)
+        log.exception("alembic upgrade не выполнился")
 
 
 @asynccontextmanager
@@ -78,7 +78,7 @@ async def _lifespan(_app: FastAPI):
         raise SystemExit(1)
     _alembic_upgrade_head()
     engine = get_engine()
-    Base.metadata.create_all(engine)  # dlya SQLite-starta; dalneye Alembic
+    Base.metadata.create_all(engine)  # для SQLite-старта; дальше Alembic
     try:
         start_default_jobs()
     except Exception as e:  # noqa: BLE001
@@ -107,9 +107,9 @@ templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 
 def _sidebar_counts() -> dict[str, int]:
-    """Schetchiki dlya bokuovogo menю: ozhidayushchie utochneniya i aktivnye zapisi.
+    """Счётчики для бокового меню: ожидающие уточнения и активные записи.
 
-    Menю ne dolzhno padat' iz-za BDD: lyubaya oshibka -> nuli (badge ne pokazyvaetsya).
+    Меню не должно падать из-за БД: любая ошибка -> нули (badge не показывается).
     """
     counts = {"reviews": 0, "active": 0}
     try:
@@ -129,10 +129,10 @@ templates.env.globals["sidebar_counts"] = _sidebar_counts
 
 
 def _custom_openapi():
-    """P1-4: security scheme v OpenAPI — bez nego Swagger/ReDoc ne pokazuyut,
-    chto pri zadannom API_TOKEN marshruty trebuyut klyuch (middleware nesmyot
-    specifikatsiyu). Trebovanie opt-in: klyuch nuzhen tol'ko kogda API_TOKEN
-    nepust; iz'yatiya — AUTH_EXEMPT_PREFIXES."""
+    """P1-4: security scheme в OpenAPI — без него Swagger/ReDoc не показывают,
+    что при заданном API_TOKEN маршруты требуют ключ (middleware несёт
+    спецификацию). Требование opt-in: ключ нужен только когда API_TOKEN
+    непуст; изъятия — AUTH_EXEMPT_PREFIXES."""
     if app.openapi_schema:
         return app.openapi_schema
     from fastapi.openapi.utils import get_openapi
@@ -140,17 +140,17 @@ def _custom_openapi():
     schema.setdefault("components", {})["securitySchemes"] = {
         "ApiKeyAuth": {
             "type": "apiKey", "in": "header", "name": "X-API-Key",
-            "description": "Znachenie API_TOKEN servera. Opt-in: trebuetsya, "
-                           "tol'ko kogda API_TOKEN ustanovlen; iz'yatiya: "
+            "description": "Значение API_TOKEN сервера. Opt-in: требуется, "
+                           "только когда API_TOKEN установлен; изъятия: "
                            "/health, /static/, /auth/, /confirm-end/.",
         },
         "BearerAuth": {
             "type": "http", "scheme": "bearer",
-            "description": "Tot zhe API_TOKEN kak Bearer-token.",
+            "description": "Тот же API_TOKEN как Bearer-token.",
         },
         "CookieAuth": {
             "type": "apiKey", "in": "cookie", "name": "mnema_token",
-            "description": "Stavit GET /auth/login?token=<API_TOKEN> (30 dney).",
+            "description": "Ставит GET /auth/login?token=<API_TOKEN> (30 дней).",
         },
     }
     schema["security"] = [{"ApiKeyAuth": []}, {"BearerAuth": []},
@@ -162,11 +162,11 @@ def _custom_openapi():
 app.openapi = _custom_openapi
 
 
-# ---------------------------------------------------------- P1-4: perimetr auth
-# API_TOKEN pust (default) — auth vykluchen. Kak tol'ko postavlen — vse marsh-
-# ruty trebuyut X-API-Key (ali Bearer, ali cookie mnema_token iz /auth/login).
-# Iz'yatiya: /health (compose-healthcheck ne znaet token), /static, /auth/
-# (sam vkhod), /confirm-end/ (samodostatochnyy unikal'nyy token v ssylke pis'ma).
+# ---------------------------------------------------------- P1-4: периметр auth
+# API_TOKEN пуст (default) — auth выключен. Как только поставлен — все марш-
+# руты требуют X-API-Key (или Bearer, или cookie mnema_token из /auth/login).
+# Изъятия: /health (compose-healthcheck не знает token), /static, /auth/
+# (сам вход), /confirm-end/ (самодостаточный уникальный token в ссылке письма).
 AUTH_EXEMPT_PREFIXES = ("/health", "/static/", "/auth/", "/confirm-end/")
 
 
@@ -189,30 +189,30 @@ async def api_token_middleware(request: Request, call_next):
     if token_set and not path.startswith(AUTH_EXEMPT_PREFIXES) \
             and not _token_ok(request):
         if path.startswith("/api/") or request.method != "GET":
-            return JSONResponse({"detail": "nedostupno: trebuetsya X-API-Key"},
+            return JSONResponse({"detail": "недоступно: требуется X-API-Key"},
                                 status_code=401)
-        # HTML-navigatsiya (GET) — na stranicu vhoda (stavit cookie odnim visitom)
+        # HTML-навигация (GET) — на страницу входа (ставит cookie одним визитом)
         return RedirectResponse("/auth/login", status_code=302)
     return await call_next(request)
 
 
 @app.get("/auth/login", response_class=HTMLResponse)
 def auth_login(request: Request, token: str = ""):
-    """Odnostranichnyy vkhod operatora: proveryayet token, stavit cookie,
-    perenapravlyayet na nachal'nuyu. Tol'ko pri vklyuchennom API_TOKEN."""
+    """Одностраничный вход оператора: проверяет token, ставит cookie,
+    перенаправляет на начальную. Только при включённом API_TOKEN."""
     if not os.environ.get("API_TOKEN", "").strip():
         return RedirectResponse("/", status_code=302)
     import secrets
     expected = os.environ["API_TOKEN"].strip()
     if not (token and secrets.compare_digest(token, expected)):
         return HTMLResponse(
-            "<h3>Mnema: vkhod</h3><form method=get>"
+            "<h3>Mnema: вход</h3><form method=get>"
             "<input name=token type=password placeholder=token> "
-            "<button>Voyti</button></form>", status_code=401)
+            "<button>Войти</button></form>", status_code=401)
     resp = RedirectResponse("/", status_code=302)
-    # Secure pri https (reverse-proxy s TLS): cookie ne utechet v plaintext;
-    # na chistom http (doverennaya set'/dev) flag gubit vkhod — vkluchaem
-    # tol'ko yesli sam vhod byl po TLS.
+    # Secure при https (reverse-proxy с TLS): cookie не утечёт в plaintext;
+    # на чистом http (доверенная сеть/dev) flag губит вход — включаем
+    # только если сам вход был по TLS.
     resp.set_cookie("mnema_token", expected, httponly=True, samesite="lax",
                     secure=(request.url.scheme == "https"),
                     max_age=30 * 24 * 3600)
@@ -251,7 +251,7 @@ templates.env.filters["dt_local"] = lambda v: (
 
 
 def stats_text(stats: dict | None) -> str:
-    """Match_stats profilya v cheloveko-chitayemom vide (vmesto syrovogo dict)."""
+    """Match_stats профиля в человеко-читаемом виде (вместо сырого dict)."""
     if not stats:
         return "—"
     labels = [("confirmed", "подтверждено"), ("auto_confirmed", "авто"),
@@ -339,8 +339,8 @@ def api_job(jid: int):
 
 @app.get("/api/jobs/{jid}/join-info")
 def api_join_info(jid: int):
-    """Vnutrenniy endpoint dlya web-bot: meeting_id + pwd (iz secrets store).
-    V setevom perimetre (HT-3); pwd tuda ne pishetsya v public API."""
+    """Внутренний endpoint для web-bot: meeting_id + pwd (из secrets store).
+    В сетевом периметре (HT-3); pwd туда не пишется в public API."""
     with get_session() as s:
         job = s.get(Job, jid)
         if job is None:
@@ -349,7 +349,7 @@ def api_join_info(jid: int):
                 "join_link": job.join_link, "end_at": job.end_at}
 
 
-# vnutrennie sobytiya ot web-bot (FT-9 event-log + statusy)
+# внутренние события от web-bot (FT-9 event-log + статусы)
 class EventIn(BaseModel):
     event: str
     detail: str | None = None
@@ -382,10 +382,10 @@ def api_job_status(jid: int, body: StatusIn):
                 raise HTTPException(404)
             j.join_attempts = body.attempts
             s.commit()
-    # ideal'nost' po status: retry posle сетевого таймаuta (web-bot uzhe
-    # dostavil) ne dolzhen davat' 409 — klient ne razlichaet 'uzhe primeneno'
-    # ot 'zapreshchennyy perekhod'. attempts primenen vyse tol'ko esli job
-    # sushchestvuyet; perekhod — nizhe.
+    # идемпотентность по status: retry после сетевого таймаута (web-bot уже
+    # доставил) не должен давать 409 — клиент не различает 'уже применено'
+    # от 'запрещённый переход'. attempts применён выше только если job
+    # существует; переход — ниже.
     with get_session() as s:
         j = s.get(Job, jid)
         if j is None:
@@ -423,7 +423,7 @@ def _job_dir(job_id: int) -> Path:
 
 
 def _path_in_job_dir(path: str | Path, job_id: int) -> bool:
-    """True esli put' (posle resolve) lezhit vnutri DATA_DIR/jobs/<id>."""
+    """True если путь (после resolve) лежит внутри DATA_DIR/jobs/<id>."""
     try:
         return Path(path).resolve().is_relative_to(_job_dir(job_id))
     except OSError:
@@ -431,22 +431,22 @@ def _path_in_job_dir(path: str | Path, job_id: int) -> bool:
 
 
 def _safe_job_audio_path(value: str | None, job_id: int) -> str | None:
-    """Prinimaem tol'ko puti vnutri kataloga etogo joba (zashchita ot chteniya
-    proizvol'nyh faylov cherez /finished -> /audio)."""
+    """Принимаем только пути внутри каталога этого job (защита от чтения
+    произвольных файлов через /finished -> /audio)."""
     if not value:
         return None
     if not _path_in_job_dir(value, job_id):
-        raise HTTPException(400, "audio path vne kataloga joba")
+        raise HTTPException(400, "audio path вне каталога job")
     return str(Path(value).resolve())
 
 
 @app.post("/api/jobs/{jid}/finished")
 def api_job_finished(jid: int, body: FinishedIn):
-    """web-bot soobschaet o zavershenii zapisi: audio_files + processing (FT-34).
-    Idempotenten: povtorny finished (retry po seti, salvage ubitogo web-bot)
-    ne davayet 409 — pishem fayly (dedup po kind). Iz failed (salvage
-    upavshey zdachi, dannye na diske) vozvraschaem zadachu v processing;
-    iz ostanal'nyh statusov (done/cancelled/...) — prosto ok bez transition."""
+    """web-bot сообщает о завершении записи: audio_files + processing (FT-34).
+    Идемпотентен: повторный finished (retry по сети, salvage убитого web-bot)
+    не даёт 409 — пишем файлы (dedup по kind). Из failed (salvage
+    упавшей задачи, данные на диске) возвращаем задачу в processing;
+    из остальных статусов (done/cancelled/...) — просто ok без transition."""
     from ..core.pipeline import register_recording_finished
     with get_session() as s:
         job = s.get(Job, jid)
@@ -480,9 +480,9 @@ def api_job_finished(jid: int, body: FinishedIn):
     try:
         transition(jid, "processing", event="recording_finished")
     except (TransitionRace, ValueError):
-        # paralel'nyy writer (cancel/finished retry) uzhe smenil status —
-        # eto ne 500, a shtatnoe "uzhe ne recording". ValueError — perehod
-        # stal nedopustimym mezhdu nashim chteniem i UPDATE (napr. cancel).
+        # параллельный writer (cancel/finished retry) уже сменил status —
+        # это не 500, а штатное "уже не recording". ValueError — переход
+        # стал недопустимым между нашим чтением и UPDATE (напр. cancel).
         return {"ok": True, "already": True}
     if recoverable:
         with get_session() as s:
@@ -497,9 +497,9 @@ def api_job_finished(jid: int, body: FinishedIn):
 
 @app.post("/api/jobs/{jid}/leave")
 def api_job_leave(jid: int):
-    """Ruchnoe zavershenie vstrechi: web-bot vyhodit iz sozwona (knopka v WEB).
-    Zapis' korrectno zavershaetsya i uhoit v processing (recording) /
-    otfmenyaetsya (launching, esli bot eshche ne vshe)."""
+    """Ручное завершение встречи: web-bot выходит из созвона (кнопка в WEB).
+    Запись корректно завершается и уходит в processing (recording) /
+    отменяется (launching, если бот ещё не вошёл)."""
     from ..core.jobs_launch import request_stop
     with get_session() as s:
         job = s.get(Job, jid)
@@ -552,8 +552,8 @@ def api_job_confirm_end(jid: int, body: ConfirmEndIn, request: Request):
         shot = req.screenshot_path
     ns = NotifyService()
     vnc = vnc_svc.get_for_job(jid)
-    # v pis'me ssylka dolzhna byt' vneshney (operator otkryvaet ne iz docker-seti):
-    # host bereimsya iz MNEMA_PUBLIC_URL, yesli on zadanyi
+    # в письме ссылка должна быть внешней (оператор открывает не из docker-сети):
+    # host берётся из MNEMA_PUBLIC_URL, если он задан
     vnc_url = _externalize_vnc_url(_vnc_payload(request, vnc), ns.base_url)
     ns.enqueue("confirm_end",
                f"[Mnema] Завершить запись? {topic or 'встреча без темы'}",
@@ -571,15 +571,15 @@ def api_job_confirm_end(jid: int, body: ConfirmEndIn, request: Request):
                      "vnc_url": vnc_url or "",
                      "job_url": f"{ns.base_url}/jobs/{jid}"},
                screenshot_path=shot)
-    ns.dispatch_pending_async(limit=5)  # P2-9: SMTP vne HTTP
+    ns.dispatch_pending_async(limit=5)  # P2-9: SMTP вне HTTP
     return {"ok": True, "request_id": rid}
 
 
 @app.get("/confirm-end/{token}", response_class=HTMLResponse)
 def confirm_end_page(token: str, request: Request):
-    """Ssylka iz pis'ma: GET tol'ko pokazyvaet podtverzhdenie. Prefetch
-    pochtovymi skanerami ne dolzhen ostanavlivat' zhivuyu zapis' — stop
-    delaet otdelnyy POST po knopke."""
+    """Ссылка из письма: GET только показывает подтверждение. Prefetch
+    почтовыми сканерами не должен останавливать живую запись — stop
+    делает отдельный POST по кнопке."""
     from ..core.models import ConfirmEndRequest
 
     def _page(title: str, text: str, tone: str = "ok",
@@ -619,8 +619,8 @@ def confirm_end_page(token: str, request: Request):
 
 @app.post("/confirm-end/{token}", response_class=HTMLResponse)
 def confirm_end_submit(token: str, request: Request):
-    """Knopka «Завершить запись»: stavitsya stop web-botu (kak ruchnoe
-    zavershenie v WEB), zapis' uhodit v processing. Odnorazovo."""
+    """Кнопка «Завершить запись»: ставится stop web-bot (как ручное
+    завершение в WEB), запись уходит в processing. Одноразово."""
     from ..core.jobs_launch import request_stop
     from ..core.models import ConfirmEndRequest
 
@@ -678,17 +678,17 @@ VNC_LIVE_STATUSES = ("ready", "running")
 
 
 def _vnc_payload(request: Request, sess: dict | None) -> str | None:
-    """Ssjylka noVNC dlya zhivoy sessii (inic — None). Eddinstvennyy tochka
-    postroeniya ssylki: statusy i public_port chitayutsya zdes', ne v shablonah."""
+    """Ссылка noVNC для живой сессии (инициализация — None). Единственная точка
+    построения ссылки: статусы и public_port читаются здесь, не в шаблонах."""
     if not sess or sess.get("status") not in VNC_LIVE_STATUSES:
         return None
     return _vnc_url(request, sess.get("public_port", vnc_svc.public_port_base()))
 
 
 def _externalize_vnc_url(vnc_url: str | None, base_url: str) -> str | None:
-    """Perepisyvaet host ssylki noVNC na vneshniy (iz MNEMA_PUBLIC_URL):
-    ssylka v pis'me otkryvaetsya operatorom ne iz docker-seti. Vnutrenniy
-    host (localhost/api) — ne pishem, pust' ostayotsya kak yest'."""
+    """Переписывает host ссылки noVNC на внешний (из MNEMA_PUBLIC_URL):
+    ссылка в письме открывается оператором не из docker-сети. Внутренний
+    host (localhost/api) — не пишем, пусть остаётся как есть."""
     if not vnc_url:
         return None
     public_host = base_url.split("//", 1)[-1].split(":", 1)[0]
@@ -700,14 +700,14 @@ def _externalize_vnc_url(vnc_url: str | None, base_url: str) -> str | None:
 
 @app.get("/api/vnc/sessions")
 def api_vnc_sessions():
-    """Sostoyaniye vseh VNC-sessiy (setup + job-<id>) — dlya UI i diagnostiki."""
+    """Состояние всех VNC-сессий (setup + job-<id>) — для UI и диагностики."""
     return vnc_svc.read_sessions()
 
 
 @app.post("/api/vnc/setup/open")
 def api_vnc_setup_open(request: Request):
-    """Sessiya nastroyki: otkryt'/podnyat' zhivoy brauzer s Zoom dlya vyezda
-    operatora (pechenki i otpechatki bazy). Vozvrassaet ssylku na noVNC."""
+    """Сессия настройки: открыть/поднять живой браузер с Zoom для въезда
+    оператора (печеньки и отпечатки базы). Возвращает ссылку на noVNC."""
     queued = vnc_svc.request_setup_open()
     s = vnc_svc.get_setup()
     return {"ok": True, "queued": queued, "session": s, "url": _vnc_payload(request, s)}
@@ -722,9 +722,9 @@ def api_vnc_setup_restart(request: Request):
 
 @app.post("/api/jobs/{jid}/vnc")
 def api_job_vnc(jid: int, request: Request):
-    """Ekran vstrechi: esli VNC-sessiya zhivaya (ready/running) — srazu
-    vozvrashchaet ssylku; inache stavit komandu sozdaniya i pishet sobytie.
-    URL tayetsya tol'ko dlya zhivoy sessii — na myortvyy pot UI ne vedём."""
+    """Экран встречи: если VNC-сессия живая (ready/running) — сразу
+    возвращает ссылку; иначе ставит команду создания и пишет событие.
+    URL даётся только для живой сессии — на мёртвый пот UI не ведём."""
     with get_session() as s:
         job = s.get(Job, jid)
         if job is None:
@@ -756,7 +756,7 @@ def api_protocol(pid: int, format: str = "md"):
     if format not in ("md", "docx", "json"):
         raise HTTPException(400, "format: md|docx|json")
     if format in ("md", "docx"):
-        refresh_protocol(pid)  # imena mogut utochnitsya posle publikacii
+        refresh_protocol(pid)  # имена могут уточниться после публикации
     with get_session() as s:
         p = s.get(Protocol, pid)
         if p is None:
@@ -773,7 +773,7 @@ def api_protocol(pid: int, format: str = "md"):
 
 @app.get("/api/protocols/{pid}/audio")
 def api_protocol_audio(pid: int, format: str = "mp3", request: Request = None):
-    """FT-41: mp3|wav|webm s podderzhkoy Range."""
+    """FT-41: mp3|wav|webm с поддержкой Range."""
     with get_session() as s:
         p = s.get(Protocol, pid)
         if p is None:
@@ -784,26 +784,26 @@ def api_protocol_audio(pid: int, format: str = "mp3", request: Request = None):
 
 @app.get("/api/jobs/{jid}/audio")
 def api_job_audio(jid: int, format: str = "webm", request: Request = None):
-    """Audio dlya Job (mp3 dostupen srazu posle okonchaniya zapisi — FT-41v)."""
+    """Аудио для Job (mp3 доступен сразу после окончания записи — FT-41v)."""
     return _serve_audio(jid, format, request)
 
 
 def _parse_range(header: str, size: int):
-    """RFC 7233 single-range -> (start, end) vklyuchitel'no, | 'unsatisfiable'
-    (416) | 'invalid' (ignoriuem, otdaem 200) | None (niet diapazona).
+    """RFC 7233 single-range -> (start, end) включительно, | 'unsatisfiable'
+    (416) | 'invalid' (игнорируем, отдаём 200) | None (нет диапазона).
 
-    Preduprezhdeniye: `bytes=-500` — ETO POSLEDNIE 500 baytov, a ne 0..500;
-    nechetkiy header ne dolzhen davat' 500; start>=size -> 416."""
+    Предупреждение: `bytes=-500` — ЭТО ПОСЛЕДНИЕ 500 байтов, а не 0..500;
+    нечёткий header не должен давать 500; start>=size -> 416."""
     if not header.startswith("bytes="):
         return None
     spec = header[6:]
-    if "," in spec:  # mnogodiapazonnyy zapros — prosto otdaem file celikom
+    if "," in spec:  # многодиапазонный запрос — просто отдаём file целиком
         return None
     start_s, _, end_s = spec.partition("-")
     try:
         if start_s == "" and end_s == "":
             return "invalid"
-        if start_s == "":  # suffix: poslednie N baytov
+        if start_s == "":  # suffix: последние N байтов
             suffix = int(end_s)
             if suffix <= 0 or size == 0:
                 return "unsatisfiable"
@@ -883,9 +883,9 @@ class AlertIn(BaseModel):
 
 @app.post("/api/alert")
 def api_alert(body: AlertIn, request: Request):
-    """Vnutrenniy signal ot web-bot (napr. reCAPTCHA, §12) -> e-mail.
-    S job_id pishem temu/ssylku na zadachu + klikabel'nuyu noVNC-ssylku,
-    yesli ekrannaya sessiya vstrechi eshche zhiva (nuzhno vmeshatel'stvo)."""
+    """Внутренний сигнал от web-bot (напр. reCAPTCHA, §12) -> e-mail.
+    С job_id пишем тему/ссылку на задачу + кликабельную noVNC-ссылку,
+    если экранная сессия встречи ещё жива (нужно вмешательство)."""
     data: dict = {"message": body.body}
     ns = NotifyService()
     if body.job_id is not None:
@@ -903,29 +903,29 @@ def api_alert(body: AlertIn, request: Request):
                    f"[Mnema] {body.subject}", body.body,
                    dedup_key=body.dedup_key or "alert",
                    data=data)
-    ns.dispatch_pending_async(limit=5)  # P2-9: SMTP vne HTTP
+    ns.dispatch_pending_async(limit=5)  # P2-9: SMTP вне HTTP
     return {"queued": n.id if n else None}
 
 
-# ------------------------------------------------- Integraciya s portalom planerok
-# portal.example.ru/meetings sozdaet/izmenyaet/udalyaet vstrechi v odnoy iz tryoh
-# Zoom-komnat (Room Gold/Silver/Vip -> presets Gold/Silver/VIP). Referens vstrechi
-# pri izmenenii/udalenii — nazvanie (+data) ili job_id ot POST.
+# ------------------------------------------------- Интеграция с порталом планёрок
+# portal.example.ru/meetings создаёт/изменяет/удаляет встречи в одной из трёх
+# Zoom-комнат (Room Gold/Silver/Vip -> presets Gold/Silver/VIP). Референс встречи
+# при изменении/удалении — название (+дата) или job_id от POST.
 
 class PlanerMeetingIn(BaseModel):
     room: str                      # "Room Gold" | "Room Silver" | "Room Vip"
-    title: str                     # nazvanie sobeshchaniya
-    start_at: dt.datetime          # naivnoe = MSK
+    title: str                     # название совещания
+    start_at: dt.datetime          # наивное = MSK
     end_at: dt.datetime | None = None
 
 
 class PlanerMeetingPatch(BaseModel):
-    title: str                     # tekushchee nazvanie dlya poiska
-    start_at: dt.datetime          # novoe vremya nachala (naivnoe = MSK)
+    title: str                     # текущее название для поиска
+    start_at: dt.datetime          # новое время начала (наивное = MSK)
     end_at: dt.datetime | None = None
-    new_title: str | None = None   # pri переimenovanii
-    date: dt.date | None = None    # suzit' poisk po date (MSK)
-    job_id: int | None = None      # tochnaya ssylka vmesto poiska po nazvaniyu
+    new_title: str | None = None   # при переименовании
+    date: dt.date | None = None    # сузить поиск по date (MSK)
+    job_id: int | None = None      # точная ссылка вместо поиска по названию
 
 
 def _planer_payload(job) -> dict:
@@ -935,7 +935,7 @@ def _planer_payload(job) -> dict:
 
 @app.exception_handler(PlanerError)
 async def planer_error_handler(_request: Request, exc: PlanerError):
-    """Edinyy mapping oshibok integracii v HTTP-kod (formats kak u HTTPException)."""
+    """Единый mapping ошибок интеграции в HTTP-код (формат как у HTTPException)."""
     return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
 
 
@@ -994,7 +994,7 @@ class SegmentPatch(BaseModel):
 
 @app.patch("/api/protocols/{pid}/segments")
 def api_patch_segments(pid: int, body: SegmentPatch):
-    """FT-32: ispravlenie imen segmentov (i v opublikovannom protokole)."""
+    """FT-32: исправление имён сегментов (и в опубликованном протоколе)."""
     with get_session() as s:
         p = s.get(Protocol, pid)
         if p is None:
@@ -1003,10 +1003,10 @@ def api_patch_segments(pid: int, body: SegmentPatch):
         for item in body.segments:
             sid = item.get("id")
             if not isinstance(sid, int):
-                continue  # dict/list pk → ArgumentError → 500; prosto propuskaem
+                continue  # dict/list pk → ArgumentError → 500; просто пропускаем
             name = item.get("speaker_name")
             if not (isinstance(name, str) and name):
-                continue  # dict/list/number imeni → InterfaceError pri bindinge
+                continue  # dict/list/number имени → InterfaceError при bindinge
             seg = s.get(Segment, sid)
             if seg is None or seg.job_id != p.job_id:
                 continue
@@ -1017,7 +1017,7 @@ def api_patch_segments(pid: int, body: SegmentPatch):
         s.commit()
     if updated:
         from ..core.protocol_md import refresh_protocol
-        refresh_protocol(pid)  # imena v vygruzkah dolzhnybyt' aktual'nymi
+        refresh_protocol(pid)  # имена в выгрузках должны быть актуальными
     return {"updated": updated}
 
 
@@ -1045,7 +1045,7 @@ class ReviewAnswer(BaseModel):
 
 @app.post("/api/reviews/{rid}")
 def api_answer_review(rid: int, body: ReviewAnswer):
-    """FT-28: otvet operatora; primenyaetsya ko vsemu klasteryu."""
+    """FT-28: ответ оператора; применяется ко всему кластеру."""
     from ..core.speaker import apply_review_answer
     with get_session() as s:
         r = s.get(ReviewRequest, rid)
@@ -1062,21 +1062,21 @@ def api_answer_review(rid: int, body: ReviewAnswer):
 
 
 def _enqueue_voice_enroll(job_id: int, cluster_label: str) -> None:
-    """Reestr golosa: utocnenie operatora uluchshaet etalon — pereschitat'
-    embedding profila v workere (tam pyannote). V direct mode (testy/bez
-    redis) — noop: v api zhivyh embeddingov ne byvaet."""
+    """Реестр голоса: уточнение оператора улучшает эталон — пересчитать
+    embedding профиля в worker (там pyannote). В direct mode (тесты/без
+    redis) — noop: в api живых embedding не бывает."""
     from ..core.queue import enqueue_job
     try:
         enqueue_job("speaker", "mnema.worker.tasks.run_voice_enroll",
                     job_id, cluster_label)
-    except Exception:  # noqa: BLE001 — enroll ne lonit otvet operatora
+    except Exception:  # noqa: BLE001 — enroll не ронит ответ оператора
         pass
 
 
 @app.delete("/api/reviews/{rid}/segments/{seg_id}")
 def api_exclude_review_segment(rid: int, seg_id: int):
-    """Udalit' fragment iz klastera: segment perenositsya v sobstvennyy
-    podklaster i poluchaet shtuknyun pending review-request."""
+    """Удалить фрагмент из кластера: сегмент переносится в собственный
+    подкластер и получает штучную pending review-request."""
     from ..core.pipeline import resume_after_reviews
     with get_session() as s:
         r = s.get(ReviewRequest, rid)
@@ -1117,10 +1117,10 @@ def api_exclude_review_segment(rid: int, seg_id: int):
 
 @app.post("/api/reviews/{rid}/segments/{seg_id}/exclude")
 def api_exclude_segment_from_analysis(rid: int, seg_id: int):
-    """Isklyuchit' fragment iz analiza polnost'yu (dva golosa/postoronnaya
-    zvuki): segment otmechaetsya excluded i ne popadaet v steno/protokol.
-    Esli v klastere ne ostalos' neisklyuchennykh fragmentov — review-request
-    zakryvaetsya i analiz vozobnovlyaetsya."""
+    """Исключить фрагмент из анализа полностью (два голоса/посторонние
+    звуки): сегмент отмечается excluded и не попадает в стено/протокол.
+    Если в кластере не осталось неисключённых фрагментов — review-request
+    закрывается и анализ возобновляется."""
     from ..core.pipeline import resume_after_reviews
     with get_session() as s:
         r = s.get(ReviewRequest, rid)
@@ -1152,10 +1152,10 @@ def api_exclude_segment_from_analysis(rid: int, seg_id: int):
 @app.post("/api/reviews/{rid}/segments/{seg_id}/mix")
 def api_mark_segment_voice_mix(rid: int, seg_id: int):
     """Пометить фрагмент как микс двух голосов (перебивают друг друга):
-    segment ne raspoznaetsya kak otdel'nyy golos (v embedding i imena ne idyot),
-    no ostaetsya v steno/protokolle s pometskoy «dva golosa». Esli v klastere
-    ne ostalos' fragmentov, zhdayushchikh resheniya, — review zakryvaetsya
-    (status=mixed) i analiz vozobnovlyaetsya."""
+    сегмент не распознаётся как отдельный голос (в embedding и имена не идёт),
+    но остаётся в стено/протоколе с пометкой «два голоса». Если в кластере
+    не осталось фрагментов, ждущих решения, — review закрывается
+    (status=mixed) и анализ возобновляется."""
     from ..core.pipeline import resume_after_reviews
     with get_session() as s:
         r = s.get(ReviewRequest, rid)
@@ -1210,7 +1210,7 @@ class ProfileIn(BaseModel):
 
 @app.post("/api/voice-profiles")
 def api_create_profile(body: ProfileIn):
-    """FT-29: registratsiya golosa (embedding dosylayetsya cherez samples)."""
+    """FT-29: регистрация голоса (embedding досылается через samples)."""
     if not body.consent:
         raise HTTPException(400, "GT-31: без согласия профиль не создаётся")
     with get_session() as s:
@@ -1225,7 +1225,7 @@ def api_create_profile(body: ProfileIn):
 
 @app.delete("/api/voice-profiles/{vid}")
 def api_delete_profile(vid: int):
-    """FT-31: udalenie profilya + etalonov i embeddingov."""
+    """FT-31: удаление профиля + эталонов и embedding."""
     with get_session() as s:
         v = s.get(VoiceProfile, vid)
         if v is None:
@@ -1235,9 +1235,9 @@ def api_delete_profile(vid: int):
                 Path(p).unlink(missing_ok=True)
             except OSError:
                 pass
-        # ReviewRequest.candidate_profile_id — FK bez ON DELETE: na Postgres
-        # udalenie profilya s istoriey sravneniy upalo by. Istoriyu ostavlyaem,
-        # ssylku na udalennyy profil' — obnulyaem.
+        # ReviewRequest.candidate_profile_id — FK без ON DELETE: на Postgres
+        # удаление профиля с историей сравнений упало бы. Историю оставляем,
+        # ссылку на удалённый профиль — обнуляем.
         for r in s.scalars(select(ReviewRequest).where(
                 ReviewRequest.candidate_profile_id == vid)).all():
             r.candidate_profile_id = None
@@ -1247,9 +1247,9 @@ def api_delete_profile(vid: int):
 
 
 def _stream_upload_to(file: UploadFile, dest: Path, max_bytes: int) -> int:
-    """Perepisyvaet upload chunkami s potolkom: `write_bytes(await file.read())`
-    derzhal vsey file v RAM (10 GB POST = 10 GB RSS) i puskal quality_gate
-    lish' posle polnoy zapisi."""
+    """Переписывает upload чанками с потолком: `write_bytes(await file.read())`
+    держал весь file в RAM (10 GB POST = 10 GB RSS) и пускал quality_gate
+    лишь после полной записи."""
     written = 0
     with open(dest, "wb") as out:
         while True:
@@ -1260,7 +1260,7 @@ def _stream_upload_to(file: UploadFile, dest: Path, max_bytes: int) -> int:
             if written > max_bytes:
                 out.close()
                 dest.unlink(missing_ok=True)
-                raise HTTPException(413, f"File bolshe {max_bytes // 1024 // 1024} MB")
+                raise HTTPException(413, f"Файл больше {max_bytes // 1024 // 1024} MB")
             out.write(chunk)
     return written
 
@@ -1270,15 +1270,15 @@ SAMPLE_MAX_BYTES = int(float(os.environ.get("SAMPLE_MAX_MB", "64") or 64) * 1024
 
 @app.post("/api/voice-profiles/{vid}/sample")
 async def api_upload_sample(vid: int, file: UploadFile = File(...)):
-    """FT-29a: zapis' s mikrofona (MediaRecorder webm). Embedding schitaet
-    WORKER (tam pyannote + GPU): v api-bez-ASR ranshe zapisyvalsya 32-D
-    hash-zaglushka, kotoryy bezvoz vratno portil profil' (cosine k 512-D
-    etalonam ~0). Esli API sobran s ASR — schitaem inline, inache v ochered'.
+    """FT-29a: запись с микрофона (MediaRecorder webm). Embedding считает
+    WORKER (там pyannote + GPU): в api-без-ASR раньше записывался 32-D
+    hash-заглушка, который безвозвратно портил профиль (cosine к 512-D
+    эталонам ~0). Если API собран с ASR — считаем inline, иначе в очередь.
 
-    Udalennyy rezhim kacheira: kachestvo proveryaetsya zdes' (ffmpeg est'
-    v oboih obraze), embedding — v workere. Tyazhyolye shagi (ffprobe v
-    quality_gate, inferens pyannote) ukhodyat v threadpool, chtoby ne veshat'
-    event loop (htmx-optrosy, statusy ot web-bot) na desyatki sekund."""
+    Удалённый режим кэширует: качество проверяется здесь (ffmpeg есть
+    в обоих образах), embedding — в worker. Тяжёлые шаги (ffprobe в
+    quality_gate, инференс pyannote) уходят в threadpool, чтобы не вешать
+    event loop (htmx-опросы, статусы от web-bot) на десятки секунд."""
     with get_session() as s:
         if s.get(VoiceProfile, vid) is None:
             raise HTTPException(404)
@@ -1300,7 +1300,7 @@ async def api_upload_sample(vid: int, file: UploadFile = File(...)):
         if not emb:
             dest.unlink(missing_ok=True)
             return {"ok": False,
-                    "reason": "ne udalos' postroit' embedding (srabrable?)"}
+                    "reason": "не удалось построить embedding (сработало?)"}
         with get_session() as s:
             v = s.get(VoiceProfile, vid)
             if v is None:
@@ -1309,8 +1309,8 @@ async def api_upload_sample(vid: int, file: UploadFile = File(...)):
             _append_sample_ref(s, v, emb)
             s.commit()
         return {"ok": True}
-    # api bez pyannote: etalon dobazhaetsya (DATA_DIR — obshiy volume s worker),
-    # embedding postavit worker
+    # api без pyannote: эталон добавляется (DATA_DIR — общий volume с worker),
+    # embedding поставит worker
     with get_session() as s:
         v = s.get(VoiceProfile, vid)
         if v is None:
@@ -1324,7 +1324,7 @@ async def api_upload_sample(vid: int, file: UploadFile = File(...)):
 
 
 def _append_sample_ref(s, v: VoiceProfile, emb: list[float]) -> None:
-    """Dobavit' etalon zapisi v set' ref_embeddings (idempotentnost' po puti)."""
+    """Добавить эталон записи в сеть ref_embeddings (идемпотентность по пути)."""
     from ..core.speaker_backfill import append_ref
     append_ref(v, emb, f"path:{v.sample_paths[-1] if v.sample_paths else 'ref'}")
 
@@ -1347,7 +1347,7 @@ def _profile_sample_paths(vid: int) -> list[str]:
 
 @app.get("/api/voice-profiles/{vid}/samples")
 def api_profile_samples(vid: int):
-    """Spisok etalonov profilya: kazhdyiy dostupen dlya proslushivaniya po url."""
+    """Список эталонов профиля: каждый доступен для прослушивания по url."""
     out = []
     for i, p in enumerate(_profile_sample_paths(vid)):
         path = Path(p)
@@ -1359,7 +1359,7 @@ def api_profile_samples(vid: int):
 
 @app.get("/api/voice-profiles/{vid}/samples/{idx}")
 def api_profile_sample_file(vid: int, idx: int, request: Request = None):
-    """Proslushivat' / skalchat' odin etalon (Range podderzhivaetsya)."""
+    """Прослушивать / скачивать один эталон (Range поддерживается)."""
     paths = _profile_sample_paths(vid)
     if idx < 0 or idx >= len(paths) or not Path(paths[idx]).is_file():
         raise HTTPException(404, "Эталон отсутствует")
@@ -1370,8 +1370,8 @@ def api_profile_sample_file(vid: int, idx: int, request: Request = None):
 
 @app.delete("/api/voice-profiles/{vid}/samples/{idx}")
 def api_delete_profile_sample(vid: int, idx: int):
-    """Udalit' odin etalon; embedding profila pereschitaetsya v workere po
-    ostavshimsya etalonam/klasteryam."""
+    """Удалить один эталон; embedding профиля пересчитывается в worker по
+    оставшимся эталонам/кластерам."""
     with get_session() as s:
         v = s.get(VoiceProfile, vid)
         if v is None:
@@ -1389,7 +1389,7 @@ def api_delete_profile_sample(vid: int, idx: int):
     try:
         from ..core.queue import enqueue_job
         enqueue_job("speaker", "mnema.worker.tasks.run_profile_reembed", vid)
-    except Exception:  # noqa: BLE001 — udalenie ne lonitsya ochered'yu
+    except Exception:  # noqa: BLE001 — удаление не роняется очередью
         pass
     return {"ok": True, "samples": len(paths)}
 
@@ -1402,8 +1402,8 @@ class ProfilePatch(BaseModel):
 
 @app.patch("/api/voice-profiles/{vid}")
 def api_patch_profile(vid: int, body: ProfilePatch):
-    """Pravka reestra: FIO/dolzhnost'; peremeynovanie rezonya v segmentakh
-    podtverzhdennykh klasteov + osvezhenie vygruzhnykh protokolov."""
+    """Правка реестра: ФИО/должность; переименование резоня в сегментах
+    подтверждённых кластеров + освежение выгрузных протоколов."""
     if body.employee_name is not None and not body.employee_name.strip():
         raise HTTPException(400, "ФИО не может быть пустым")
     touched_protocol_ids: list[int] = []
@@ -1440,15 +1440,15 @@ def api_patch_profile(vid: int, body: ProfilePatch):
             from ..core.protocol_md import refresh_protocol
             for pid in touched_protocol_ids:
                 refresh_protocol(pid)
-        except Exception:  # noqa: BLE001 — vygruzki ne kritichny dlya pravki
+        except Exception:  # noqa: BLE001 — выгрузки не критичны для правки
             pass
     return {"ok": True, "employee_name": name}
 
 
 @app.get("/api/voice-profiles/{vid}/clusters")
 def api_profile_clusters(vid: int):
-    """Klastry cheloveka (podtverzhdennye + zhdushchie utochneniya) s fragmentami
-    dlya proslushivaniya: audio + #t= (kak v /reviews)."""
+    """Кластеры человека (подтверждённые + ждущие уточнения) с фрагментами
+    для прослушивания: audio + #t= (как в /reviews)."""
     with get_session() as s:
         if s.get(VoiceProfile, vid) is None:
             raise HTTPException(404)
@@ -1483,20 +1483,20 @@ def api_profile_clusters(vid: int):
 
 @app.post("/api/voice-profiles/{vid}/reverify")
 def api_reverify_profile(vid: int):
-    """Ruchnoy перезапуск raspoznavaniya dlya cheloveka: peresobrat' etalon iz
-    podtverzhdennykh klasteov i zanovo opoznat' vse egо vstrechi (vrabotaet
-    v workere, tam pyannote)."""
+    """Ручной перезапуск распознавания для человека: пересобрать эталон из
+    подтверждённых кластеров и заново опознать все его встречи (отработает
+    в worker, там pyannote)."""
     if _profile_or_404(vid) is None:
         raise HTTPException(404)
     from ..core.queue import enqueue_job
     try:
         rq = enqueue_job("speaker", "mnema.worker.tasks.run_reverify_profile", vid)
-    except Exception:  # noqa: BLE001 — esli redis lez, otkazyvaem s Chestnо otvetom
+    except Exception:  # noqa: BLE001 — если redis лёг, отказываем с честным ответом
         rq = None
     return {"ok": True, "queued": rq is not None}
 
 
-# ------------------------------------------------- upload arhivnyh zapisey (FT-upload)
+# ------------------------------------------------- upload архивных записей (FT-upload)
 class UploadInit(BaseModel):
     filename: str
     bytes_total: int | None = None
@@ -1533,9 +1533,9 @@ def api_upload_offset(uid: int):
 
 
 def _chunk_body_cap() -> int:
-    # odin POST chunka ne dolzhen byt' bolshe shtatnogo chanka s zapasom.
-    # Bez potolka ogromnyy POST = OOM API. (Summyaranyy razmer filya proveryaet
-    # uzhe append_chunk po UPLOAD_MAX_GB — zdes' imenno POTOLK NA ZAPROS.)
+    # один POST чанка не должен быть больше штатного чанка с запасом.
+    # Без потолка огромный POST = OOM API. (Суммарный размер файла проверяет
+    # уже append_chunk по UPLOAD_MAX_GB — здесь именно ПОТОЛОК НА ЗАПРОС.)
     return (uploads_svc.chunk_mb() * 2 + 8) * 1024 * 1024
 
 
@@ -1544,14 +1544,14 @@ async def api_upload_chunk(uid: int, request: Request, offset: int | None = None
     cap = _chunk_body_cap()
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > cap:
-        raise HTTPException(413, f"Fragmient bolshe {cap // 1024 // 1024} MB")
-    # chitaem s potolkom, chtoby klent s obmanutym/neizvestnym length ne sobral
-    # ves' potok v RAM prezhde chem my ego otvergnem
+        raise HTTPException(413, f"Фрагмент больше {cap // 1024 // 1024} MB")
+    # читаем с потолком, чтобы клиент с обманутым/неизвестным length не собрал
+    # весь поток в RAM прежде чем мы его отвергнем
     buf = bytearray()
     async for piece in request.stream():
         buf += piece
         if len(buf) > cap:
-            raise HTTPException(413, f"Fragmient bolshe {cap // 1024 // 1024} MB")
+            raise HTTPException(413, f"Фрагмент больше {cap // 1024 // 1024} MB")
     data = bytes(buf)
     try:
         up = await run_in_threadpool(uploads_svc.append_chunk, uid, data, offset=offset)
@@ -1586,7 +1586,7 @@ def api_upload_cancel(uid: int):
 
 @app.get("/api/jobs/{jid}/uploads/active")
 def api_upload_active(jid: int):
-    """Akturnaya (nedokonchennaya) zagruzka vstrechi dlya vozobnovleniya."""
+    """Актуальная (недоконченная) загрузка встречи для возобновления."""
     with get_session() as s:
         if s.get(Job, jid) is None:
             raise HTTPException(404)
@@ -1604,7 +1604,7 @@ def api_upload_active(jid: int):
 
 @app.get("/api/jobs/{jid}/source")
 def api_job_source(jid: int, request: Request = None):
-    """Razdacha ishodnogo arhivnogo video/audio (Range) dlya ob'yav source=upload."""
+    """Раздача исходного архивного видео/audio (Range) для объектов source=upload."""
     with get_session() as s:
         if s.get(Job, jid) is None:
             raise HTTPException(404)
@@ -1620,10 +1620,10 @@ def api_job_source(jid: int, request: Request = None):
 
 @app.get("/health")
 def health():
-    """P2-5: ran'she vsegda vozvrashal 200/"ok", daie kogda redis lezhal i
-    ochered' mertva — defekt byl nevidim monitoringu. Teper pri queue_ok=false
-    — 503 "degraded" (compose-healthcheck i monitoring vidyat). Vozmozhnosti
-    (llm/asr) v status ne vhodyat: oni capability, ne zavisimost zapuska."""
+    """P2-5: раньше всегда возвращал 200/"ok", даже когда redis лежал и
+    очередь мертва — дефект был невидим мониторингу. Теперь при queue_ok=false
+    — 503 "degraded" (compose-healthcheck и мониторинг видят). Возможности
+    (llm/asr/mail) в status не входят: они capability, не зависимость запуска."""
     caps = capability_status()
     session_ok = None
     with get_session() as s:
@@ -1750,7 +1750,7 @@ async def web_preset_delete(pid: int):
 class WebJobForm(BaseModel):
     meeting_link: str
     topic: str | None = None
-    start_at: str | None = None  # ISO ili pustoy=dlya necentral'nogo
+    start_at: str | None = None  # ISO или пустой=для нецентрального
 
 
 @app.post("/jobs/create")
@@ -1763,7 +1763,7 @@ async def web_job_create(request: Request):
         # applyPreset() заполняет meeting_link ссылкой пресета (readonly), а
         # пароль в полях формы нет: пресет важнее скопированной ссылки.
         # Условие "and not link" раньше его пропускало -> job без pwd_ref,
-        # бот упирался в экран пинкода (vstrecha 56).
+        # бот упирался в экран пинкода (встреча 56).
         try:
             preset = get_preset_join(int(preset_id))
         except ValueError:
@@ -1822,7 +1822,7 @@ async def web_job_rename(jid: int, request: Request):
 
 @app.post("/jobs/{jid}/update")
 async def web_job_update(jid: int, request: Request):
-    """Redaktirovanie vseyh parametrov eshchyo ne nachatoy vstrechi."""
+    """Редактирование всех параметров ещё не начатой встречи."""
     form = await request.form()
     start_raw = str(form.get("start_at", "")).strip()
     end_raw = str(form.get("end_at", "")).strip()
@@ -1874,7 +1874,7 @@ async def web_job_vnc(jid: int, request: Request):
 
 @app.post("/jobs/{jid}/rerun-llm")
 def web_job_rerun_llm(jid: int):
-    """Ruchnoy perezapusk LLM-analiza posle utochneniya spikero (knopka v WEB)."""
+    """Ручной перезапуск LLM-анализа после уточнения спикеров (кнопка в WEB)."""
     from ..core.pipeline import rerun_llm_analysis
     try:
         started = rerun_llm_analysis(jid)
@@ -1891,12 +1891,12 @@ async def web_import_ics(file: UploadFile = File(...)):
     if len(raw) > 64 * 1024 * 1024:
         raise HTTPException(413, "Слишком большой .ics (макс. 64 МБ)")
     text = raw.decode("utf-8", errors="replace")
-    # parse + N*(create_job+scheduler add) — tyazhelyy sinkhronnyy kod: vnesh',
-    # chtoby ne blokirovat' event loop na vse htmx-optrosy
+    # parse + N*(create_job+scheduler add) — тяжёлый синхронный код: внешний,
+    # чтобы не блокировать event loop на все htmx-опросы
     from ..core.scheduler import parse_ics
     try:
         await run_in_threadpool(parse_ics, text)
-    except Exception:  # noqa: BLE001 — bityy kalendar' = 400, a ne 500
+    except Exception:  # noqa: BLE001 — битый календарь = 400, а не 500
         raise HTTPException(400, "Некорректный файл .ics") from None
     n = await run_in_threadpool(import_ics, text)
     return {"imported": n}
@@ -1973,8 +1973,8 @@ def web_job_stages(request: Request, jid: int):
 def web_protocols(request: Request):
     with get_session() as s:
         protos = s.scalars(select(Protocol).order_by(Protocol.created_ts.desc()).limit(200)).all()
-        # tol'ko svyazannye vstrechi: `select(Job)` bez filtra gruzil vsyu
-        # tablitsu kazhdyy raz (sotyazhi zapisey pri vyklyuchennom retention)
+        # только связанные встречи: `select(Job)` без фильтра грузил всю
+        # таблицу каждый раз (сотни записей при выключенном retention)
         job_ids = {p.job_id for p in protos}
         jobs = ({j.id: j for j in s.scalars(select(Job).where(
             Job.id.in_(job_ids))).all()} if job_ids else {})
@@ -2012,11 +2012,11 @@ def web_reviews(request: Request, job_id: int | None = None):
                             .order_by(ReviewRequest.id.desc())).all()
         profiles = sorted(s.scalars(select(VoiceProfile)).all(),
                           key=lambda v: (v.employee_name or "").lower())
-        # sm. web_protocols: temy tol'ko dlya svyazannyh vstrech
+        # см. web_protocols: темы только для связанных встреч
         review_job_ids = {r.job_id for r in pending}
         jobs = ({j.id: j for j in s.scalars(select(Job).where(
             Job.id.in_(review_job_ids))).all()} if review_job_ids else {})
-        # etalonnie fragmenty: po segmentu na klastery
+        # эталонные фрагменты: по сегменту на кластеры
         refsegs = {}
         for r in pending:
             seg = s.scalars(select(Segment).where(

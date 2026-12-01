@@ -53,22 +53,22 @@ def test_meeting_date_in_user_prompt(replies):
     structure_transcript("0:00 Ivanov: sdelat' do pyatnicy", topic="Plan",
                          meeting_date="23.10.2026")
     user = replies[0][1]["content"]
-    assert "DATA SOVESHCHEANIYA: 23.10.2026" in user
-    assert user.index("DATA SOVESHCHEANIYA") < user.index("TEMA: Plan")
+    assert "ДАТА СОВЕЩАНИЯ: 23.10.2026" in user
+    assert user.index("ДАТА СОВЕЩАНИЯ") < user.index("ТЕМА: Plan")
 
 
 def test_no_meeting_date_prompt_unchanged(replies):
     from mnema.core.llm_client import structure_transcript
     structure_transcript("0:00 Ivanov: privet", topic="Plan")
     user = replies[0][1]["content"]
-    assert "DATA SOVESHCHEANIYA" not in user
-    assert user.startswith("TEMA: Plan")
+    assert "ДАТА СОВЕЩАНИЯ" not in user
+    assert user.startswith("ТЕМА: Plan")
 
 
 def test_system_prompt_requires_real_dates():
     from mnema.core.llm_client import SYSTEM_PROMPT
     assert "DD.MM.YYYY" in SYSTEM_PROMPT
-    assert "DATA SOVESHCHEANIYA" in SYSTEM_PROMPT
+    assert "ДАТА СОВЕЩАНИЯ" in SYSTEM_PROMPT
 
 
 def test_meeting_date_in_map_reduce_windows_and_reduce(replies, monkeypatch):
@@ -78,7 +78,7 @@ def test_meeting_date_in_map_reduce_windows_and_reduce(replies, monkeypatch):
     structure_transcript(text, topic="T", meeting_date="23.10.2026")
     assert len(replies) >= 3  # neskol'ko okon + reduce
     for msgs in replies:
-        assert "DATA SOVESHCHEANIYA: 23.10.2026" in msgs[1]["content"]
+        assert "ДАТА СОВЕЩАНИЯ: 23.10.2026" in msgs[1]["content"]
 
 
 def test_empty_date_backfilled_from_meeting_date(replies):

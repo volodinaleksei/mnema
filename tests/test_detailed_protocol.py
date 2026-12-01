@@ -94,9 +94,9 @@ def test_validate_garbage_changes_coerced():
 def test_prompt_requires_summaries_and_changes_markers(replies):
     from mnema.core.llm_client import SYSTEM_PROMPT
     assert "topic_summaries" in SYSTEM_PROMPT
-    assert "ne podtverzhdeno" in SYSTEM_PROMPT
-    assert "PREDYDUSHCHEGO SOVESHCHEANIYA" in SYSTEM_PROMPT
-    assert "ODNO poruchenie = ODNA stroka" in SYSTEM_PROMPT
+    assert "не подтверждено" in SYSTEM_PROMPT
+    assert "ПРЕДЫДУЩЕГО СОВЕЩАНИЯ" in SYSTEM_PROMPT
+    assert "ОДНО поручение = ОДНА строка" in SYSTEM_PROMPT
 
 
 def test_prev_digest_in_user_prompt(replies):
@@ -104,7 +104,7 @@ def test_prev_digest_in_user_prompt(replies):
     structure_transcript("0:00 Ivanov: privet", topic="Plan",
                          prev_digest="RESHENO: zapolnit zalog")
     user = replies[0][1]["content"]
-    assert "PROTOKOL PREDYDUSHCHEGO SOVESHCHEANIYA" in user
+    assert "ПРОТОКОЛ ПРЕДЫДУЩЕГО СОВЕЩАНИЯ" in user
     assert "RESHENO: zapolnit zalog" in user
 
 
@@ -112,7 +112,7 @@ def test_no_prev_digest_prompt_unchanged(replies):
     from mnema.core.llm_client import structure_transcript
     structure_transcript("0:00 Ivanov: privet", topic="Plan")
     user = replies[0][1]["content"]
-    assert "PROTOKOL PREDYDUSHCHEGO" not in user
+    assert "ПРОТОКОЛ ПРЕДЫДУЩЕГО" not in user
 
 
 def test_prev_digest_in_map_reduce_windows(replies, monkeypatch):

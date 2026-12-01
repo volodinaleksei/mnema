@@ -2,7 +2,7 @@
 
 Канал: SMTP. Очередь писем переживает рестарт (таблица notifications
 в БД — это SSOT; redis используется как триггер воркера).
-Dedupликация: одинаковый сбой (один job + одна причина) — одно письмо;
+Дедупликация: одинаковый сбой (один job + одна причина) — одно письмо;
 повторный сбой категории — cooldown ALERT_COOLDOWN_MIN, остальное в digest.
 Escalate: auth_session_missing — сразу, вне digest, копия NOTIFY_EMAIL_ADMIN.
 
@@ -138,8 +138,8 @@ class NotifyService:
         cooldown_min = int(env("ALERT_COOLDOWN_MIN", "60") or 60)
         job_url = f"{self.base_url}/jobs/{job_id}"
         vnc_url = vnc_svc.email_link(job_id, self.base_url)
-        # FT: nuzhno vmeshatel'stvo cheloveka — ssylka na zhivoy ekrannyy slot;
-        # pri protuhshem vkhode (sessiya vstrechi uzhe osvobozhdena) — na setup-ekran
+        # FT: нужно вмешательство человека — ссылка на живой экранный слот;
+        # при протухшем входе (сессия встречи уже освобождена) — на setup-экран
         if not vnc_url and fail_reason == "auth_session_missing":
             vnc_url = vnc_svc.setup_email_link(self.base_url)
         data = job_failed_data(job_id=job_id, topic=topic, meeting_id=meeting_id,
@@ -252,17 +252,17 @@ class NotifyService:
         return msg
 
     def dispatch_pending(self, limit: int = 20) -> int:
-        """Serializuet dispatch vnutri processa: maintenance i async-potok
-        inache mogut vybrat' odnu pending-stroku i otpravit' pis'mo dvazhdy."""
+        """Сериализует dispatch внутри процесса: maintenance и async-поток
+        иначе могут выбрать одну pending-строку и отправить письмо дважды."""
         with _DISPATCH_LOCK:
             return self._dispatch_pending(limit)
 
     def _dispatch_pending(self, limit: int) -> int:
         """Отдаёт письма-pending с retry/backoff (повторный вызов отлагает).
 
-        P2-9: limит popytok nastroyaem (NOTIFY_MAX_ATTEMPTS); posle nego pismo
-        v status='error' no ne «навсегда» — operator mozhet verdict' v pending
-        (obnovlenie) i maintenance povtorit."""
+        P2-9: лимит попыток настраиваем (NOTIFY_MAX_ATTEMPTS); после него письмо
+        в status='error' но не «навсегда» — оператор может вернуть в pending
+        (обновление) и maintenance повторит."""
         max_attempts = int(os.environ.get("NOTIFY_MAX_ATTEMPTS", "5") or 5)
         sent = 0
         with get_session() as s:
@@ -291,10 +291,10 @@ class NotifyService:
         return sent
 
     def dispatch_pending_async(self, limit: int = 5) -> None:
-        """P2-9: SMTP v otdel'nom potoke, a ne vnutri HTTP-zaprosa. Ran'she
-        otkaz relay (тайmaut 30-60 s) derzhal worker uveta pri kazhdom
-        /api/alert i /confirm-end. Vozvrat srazu; pismo prioydet kogda prioydet
-        (maintenance_job vsyo ravno doshljuschet pending kazhdye 5 minut)."""
+        """P2-9: SMTP в отдельном потоке, а не внутри HTTP-запроса. Раньше
+        отказ relay (таймаут 30-60 s) держал worker занятым при каждом
+        /api/alert и /confirm-end. Возврат сразу; письмо придёт когда придёт
+        (maintenance_job всё равно дошлёт pending каждые 5 минут)."""
         import threading
         t = threading.Thread(target=self._safe_dispatch, args=(limit,),
                              name="notify-dispatch", daemon=True)
@@ -304,7 +304,7 @@ class NotifyService:
         import logging
         try:
             self.dispatch_pending(limit=limit)
-        except Exception:  # noqa: BLE001 — fon ne lonitsa, no pishetsya
+        except Exception:  # noqa: BLE001 — фон не ронится, но пишется
             logging.getLogger("mnema.notify").exception("async dispatch failed")
 
     def build_digest(self) -> Notification | None:

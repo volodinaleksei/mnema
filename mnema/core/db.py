@@ -1,4 +1,4 @@
-"""Podklyuchenie k BDD (SQLAlchemy). SQLite na starthe / Postgres pri roste (6.4)."""
+"""Подключение к БД (SQLAlchemy). SQLite на старте / Postgres при росте (6.4)."""
 from __future__ import annotations
 
 import os
@@ -38,7 +38,7 @@ def get_engine():
 
 
 def _init_sqlite_pragmas(engine) -> None:
-    """WAL + busy_timeout: parallel'nyye vetki (asr/speaker) pishut odnovremenno."""
+    """WAL + busy_timeout: параллельные ветки (asr/speaker) пишут одновременно."""
     from sqlalchemy import event
 
     @event.listens_for(engine, "connect")

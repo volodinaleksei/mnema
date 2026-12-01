@@ -60,8 +60,8 @@ CANCEL_STATUSES = ("scheduled", "launching", "recording", "uploading")
 # может прийти уже после того, как планировщик поднял запуск)
 ACTIVE_STATUSES = ("scheduled", "launching", "recording")
 
-_create_lock = threading.Lock()  # api — один процесс (uvicorn): SELECT dedupa +
-                                 # INSERT vstrechi serialize vnutri nego
+_create_lock = threading.Lock()  # api — один процесс (uvicorn): SELECT дедупа +
+                                 # INSERT встречи serialize внутри него
 
 
 class PlanerError(Exception):
@@ -248,8 +248,8 @@ def create_meeting(*, room: str, title: str,
         raise PlanerError("Название встречи не может быть пустым", 422)
     link, pwd = _room_join_info(room)
     start_utc, end_utc = _msk(start_at), _msk(end_at)
-    # SELECT dedupa + INSERT pod odnim lokom: parallel'nyye retry portala ne
-    # dolzhny proyti proverku dedupa odnovremenno i sozdat' dvukh bliznetsov
+    # SELECT дедупа + INSERT под одним локом: параллельные retry портала не
+    # должны пройти проверку дедупа одновременно и создать двух близнецов
     with _create_lock:
         with get_session() as s:
             dup = s.scalars(select(Job).where(

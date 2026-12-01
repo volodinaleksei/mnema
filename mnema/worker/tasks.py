@@ -1,7 +1,7 @@
-"""Zadachi konveyera (FT-34) dlya RQ-workera (roli: asr/speaker/structure/archive).
+"""Задачи конвейера (FT-34) для RQ-worker (роли: asr/speaker/structure/archive).
 
-Kazhdaya zadacha idempotentna (HT-2): povtornyy zabeg peresozdayet rezultat s
-nulya. Vne-zavisimosti (gigastt/ollama) — capability, FT-39.
+Каждая задача идемпотентна (HT-2): повторный забег пересоздаёт результат с
+нуля. Вне-зависимости (gigastt/ollama) — capability, FT-39.
 """
 from __future__ import annotations
 
@@ -34,12 +34,12 @@ def _job_paths(job_id: int) -> dict[str, Path]:
 
 # ---------------------------------------------------------------- ASR (FT-11..15)
 def run_orchestrate(job_id: int) -> None:
-    """Tochka vhoda konveyera: prep+VAD, zatem parallel'nyye vetki asr/speaker,
-    zatem join (steno+structure). V direct-rezhime (bez redis) — posledovatel'no.
+    """Точка входа конвейера: prep+VAD, затем параллельные ветки asr/speaker,
+    затем join (steno+structure). В direct-режиме (без redis) — последовательно.
 
-    Vetki pisayut v raznye kolonki odnih i tekh zhe segmтов: asr — text/lang/
+    Ветки пишут в разные колонки одних и тех же сегментов: asr — text/lang/
     engine/confidence, speaker — speaker_*/diar_label/needs_review. Join
-    zapuskayetsya cherez RQ depends_on posle oboikh vetok (wait-all)."""
+    запускается через RQ depends_on после обоих веток (wait-all)."""
     try:
         run_prep(job_id)
         from ..core.queue import get_queue
@@ -63,7 +63,7 @@ def run_orchestrate(job_id: int) -> None:
 
 
 def run_prep(job_id: int) -> list[dict]:
-    """Raspadovka (wav/mp3) + VAD + sozdanie rows segmentov (idempotentno)."""
+    """Распаковка (wav/mp3) + VAD + создание rows сегментов (идемпотентно)."""
     p = _job_paths(job_id)
     _prepare_wav(job_id, p)
     _maybe_drop_raw_source(job_id, p)
@@ -83,7 +83,7 @@ def run_prep(job_id: int) -> list[dict]:
                            detail=f"сегментов: {len(raw_segs)}"))
         s.commit()
     from ..core import export
-    export.export_recording(job_id)  # zerkalo samba: vnutri try/except, ne lonit' konveyer
+    export.export_recording(job_id)  # зеркало samba: внутри try/except, не ронить конвейер
     return raw_segs
 
 
@@ -100,13 +100,13 @@ def _fail_branch(job_id: int, e: Exception, event: str) -> None:
         job = s.get(Job, job_id)
         if job is None or job.status in ("failed", "done", "cancelled") \
                 or "failed" not in ALLOWED_TRANSITIONS.get(job.status, set()):
-            return  # uzhe zahvachennoy drugoy vetkoy — ne prevrashchat' v failed->failed
+            return  # уже захваченной другой веткой — не превращать в failed->failed
     transition(job_id, "failed", fail_reason=_classify(e),
                error=str(e)[:1000], event=event)
 
 
 def run_asr_text(job_id: int) -> None:
-    """Vetka transkribirovaniya: VAD-segmenty -> text (gigastt/faster-whisper)."""
+    """Ветка транскрибирования: VAD-сегменты -> text (gigastt/faster-whisper)."""
     try:
         p = _job_paths(job_id)
         wav = p["wav"]
@@ -139,7 +139,7 @@ def run_asr_text(job_id: int) -> None:
 
 
 def run_speaker_id(job_id: int) -> None:
-    """Vetka govoraschih: diarizaciya (kak govoril) + voiceprint-matsching (kto)."""
+    """Ветка говорящих: диаризация (как говорил) + voiceprint-матчинг (кто)."""
     try:
         p = _job_paths(job_id)
         wav = p["wav"]
@@ -163,16 +163,16 @@ def run_speaker_id(job_id: int) -> None:
             for i, row in enumerate(rows):
                 label = labels[i] if i < len(labels) else "SPEAKER_UNKNOWN"
                 if row.speaker_source == "voice_mix":
-                    # operatorskaya pometka miksa: perezapisyvat' ee na
-                    # multi_voice/ne-ozvuchennyy pri povtornoy diarizacii nel'zya
+                    # операторская пометка микса: перезаписывать её на
+                    # multi_voice/не-озвученный при повторной диаризации нельзя
                     continue
                 row.speaker_id = label
                 row.diar_label = label
                 ratio = ratios[i] if (ratios and i < len(ratios)) else None
                 if turns and ratio is not None and ratio < _overlap_ratio_min():
-                    # v segmente dva golosa: embedding iz nego nyat' nel'zya,
-                    # imya ne prisvaivaem — tol'ko review. Bez turns (CPU/diari
-                    # otsutstvuet) coverage ne izvesen — ne kleit.
+                    # в сегменте два голоса: embedding из него взять нельзя,
+                    # имя не присваиваем — только review. Без turns (CPU/диари
+                    # отсутствует) coverage не известен — не клеим.
                     row.speaker_source = "multi_voice"
                     row.needs_review = True
             job = s.get(Job, job_id)
@@ -181,13 +181,13 @@ def run_speaker_id(job_id: int) -> None:
             s.add(SessionEvent(job_id=job_id, event="diar_done",
                                detail=f"кластеров: {len(set(labels))}"))
             s.commit()
-        # H3 (izvestnoye ogranichenie): _run_speaker zdes' chitaet seg.asr_json,
-        # kotoryy kommitit PARALLEL'naya asr-vetka; esli matsching starsheje
-        # zapishi asr — _phrase_resort molcha stayetsya no-opom. Polnogo
-        # perenosa v run_join etot test-suit ne douskayet (split+review-routing
-        # idet v join do razresheniya klasterov); reshenie trebuyet remonta
-        # orkestracii. Skhodyashchiy variant: PHRASE_VERIFY=0 i postoronniy
-        # rerun `_run_speaker` (backfill) posle asr_done.
+        # H3 (известное ограничение): _run_speaker здесь читает seg.asr_json,
+        # который коммитит ПАРАЛЛЕЛЬНАЯ asr-ветка; если матчинг старше
+        # записи asr — _phrase_resort молча остаётся no-op. Полного
+        # переноса в run_join этот test-suit не допускает (split+review-routing
+        # идёт в join до разрешения кластеров); решение требует ремонта
+        # оркестрации. Сходящий вариант: PHRASE_VERIFY=0 и посторонний
+        # rerun `_run_speaker` (backfill) после asr_done.
         _run_speaker(job_id)
     except Exception as e:  # noqa: BLE001
         _fail_branch(job_id, e, "speaker_error")
@@ -195,7 +195,7 @@ def run_speaker_id(job_id: int) -> None:
 
 
 def _overlap_ratio_min() -> float:
-    """Dolya dominantnogo govoryashchego, priseyusha segm smeshannym (overlap)."""
+    """Доля доминантного говорящего, помечающая сегм смешанным (overlap)."""
     try:
         return float(os.environ.get("OVERLAP_MIN_COVERAGE", "0.7") or 0.7)
     except ValueError:
@@ -203,12 +203,12 @@ def _overlap_ratio_min() -> float:
 
 
 def run_join(job_id: int) -> None:
-    """Sliyaniye vetok posle oboikh: steno.md, zatem split+LLM — tol'ko kogda vse
-    govoryashchiye opredeleny. Pri neraspznannyh golosakh stop v awaiting_review
-    (analiz LLM idet POSLE utochneniya lyudey, a ne do nego).
+    """Слияние веток после обоих: steno.md, затем split+LLM — только когда все
+    говорящие определены. При нераспознанных голосах stop в awaiting_review
+    (анализ LLM идёт ПОСЛЕ уточнения людей, а не до него).
 
-    Voiceprint-matsching (_run_speaker) idet v speaker-vetke (sm. run_speaker_id),
-    a NE zdes': RQ zapuskaet etot join cherez depends_on posle oboikh vetok."""
+    Voiceprint-матчинг (_run_speaker) идёт в speaker-ветке (см. run_speaker_id),
+    а НЕ здесь: RQ запускает этот join через depends_on после обоих веток."""
     try:
         p = _job_paths(job_id)
         _write_steno(job_id, p)
@@ -221,7 +221,7 @@ def run_join(job_id: int) -> None:
 
 
 def _route_awaiting_review_if_unresolved(job_id: int) -> bool:
-    """True esli est' pending review-request: status -> awaiting_review s deadlaynom."""
+    """True если есть pending review-request: status -> awaiting_review с дедлайном."""
     from ..core.pipeline import review_requests_resolved, transition
     if review_requests_resolved(job_id):
         return False
@@ -237,7 +237,7 @@ def _route_awaiting_review_if_unresolved(job_id: int) -> bool:
 
 
 def run_asr_pipeline(job_id: int) -> None:
-    """Posledovatel'nyy rezhim (dev/tests/bez redis): vetsi vot poryadke."""
+    """Последовательный режим (dev/tests/без redis): ветки в таком порядке."""
     try:
         run_prep(job_id)
         run_asr_text(job_id)
@@ -258,10 +258,10 @@ def _classify(e: Exception) -> str:
 
 
 def _maybe_drop_raw_source(job_id: int, p: dict) -> None:
-    """KEEP_UPLOADED_SOURCE=0: udalit' ishodnyy arhiv (i ego AudioFile-row)
-    posle uspechnogo izvlecheniya meeting.wav/mp3. Tol'ko dlya source=upload.
+    """KEEP_UPLOADED_SOURCE=0: удалить исходный архив (и его AudioFile-row)
+    после успешного извлечения meeting.wav/mp3. Только для source=upload.
 
-    Udalenie po puti (ne po kind), chtoby ne zadet' distributivnye rowy
+    Удаление по пути (не по kind), чтобы не задеть дистрибутивные row
     meeting.wav/meeting.mp3."""
     from sqlalchemy import select as _select
     from ..core.models import Upload
@@ -274,7 +274,7 @@ def _maybe_drop_raw_source(job_id: int, p: dict) -> None:
     if raw is None:
         return
     if str(raw) == str(p["wav"]) or str(raw) == str(p["mp3"]):
-        return  # raw i est' distributiv — ne udalyaem
+        return  # raw и есть дистрибутив — не удаляем
     with get_session() as s:
         job = s.get(Job, job_id)
         if job is None or job.source != "upload":
@@ -289,8 +289,8 @@ def _maybe_drop_raw_source(job_id: int, p: dict) -> None:
 
 
 def _link_or_copy(src: Path, dst: Path) -> None:
-    """Hardlink vmesto kopii (obychno tot zhe volume /data): ekonomiya v GB.
-    Pri nevozmozhnosti hardlinka (raznye FS) — copyfile."""
+    """Hardlink вместо копии (обычно тот же volume /data): экономия в GB.
+    При невозможности hardlink'а (разные FS) — copyfile."""
     if dst.exists():
         dst.unlink()
     try:
@@ -300,10 +300,10 @@ def _link_or_copy(src: Path, dst: Path) -> None:
 
 
 def _find_raw(job_dir: Path) -> Path | None:
-    """Nayti ishodnyy fayl konveyera: raw.webm (zapis') ili raw.<ext> (arhiv-zagruzka).
+    """Найти исходный файл конвейера: raw.webm (запись) или raw.<ext> (архив-загрузка).
 
-    Proizvodnye fayly konveyera nazyvayutsya meeting.*, togda kak raw.* sozdayet
-    tol'ko finalize zagruzki (ili web-bot) — lyuboy raw.<ext> eto istoch."""
+    Производные файлы конвейера называются meeting.*, тогда как raw.* создаёт
+    только finalize загрузки (или web-bot) — любой raw.<ext> это источник."""
     from ..core.audio import MEDIA_EXTENSIONS
     cand = job_dir / "raw.webm"
     if cand.exists():
@@ -315,28 +315,28 @@ def _find_raw(job_dir: Path) -> Path | None:
 
 
 def _wav_looks_complete(wav: Path, raw_dur_s: float) -> bool:
-    """H4: wav ot ubitogo proshla (RQ SIGKILL / deploy --force-recreate / OOM)
-    byvaet obrizannyim i prohodit proverku `size>44` vechno, posle chego VAD/ASR
-    molcha obrabatyvayut golovu, a hvost teryaetsya. Sravnivaem dlitel'nost'
-    wav s istochnikom; bol'shoy deficit — chitaem nepolnym."""
+    """H4: wav от убитого процесса (RQ SIGKILL / deploy --force-recreate / OOM)
+    бывает обрезанным и проходит проверку `size>44` вечно, после чего VAD/ASR
+    молча обрабатывают голову, а хвост теряется. Сравниваем длительность
+    wav с источником; большой дефицит — читаем неполным."""
     from ..core.audio import wav_duration_s
     if not wav.exists() or wav.stat().st_size <= 44:
         return False
     if raw_dur_s <= 0:
-        return True  # istochnik ne izmerim — ne peresobirayem vslepuu
+        return True  # источник не измерим — не пересобираем вслепую
     got = wav_duration_s(wav)
     if got <= 0:
         return False
-    # dopusk 20%: differenty metadannyh/decoding, no ne polovinnaya zapis'
+    # допуск 20%: дифференты метаданных/decoding, но не половинная запись
     return got >= raw_dur_s * 0.8
 
 
 def _prepare_wav(job_id: int, p: dict) -> None:
-    """Ishodnik (webm-zapis' ili arhivnyy video/audio) -> wav/mp3 (FT-6 + FT-41).
+    """Исходник (webm-запись или архивный видео/audio) -> wav/mp3 (FT-6 + FT-41).
 
-    wav pishetsya v .part i peremeshchaetsya atomarno (os.replace): esli
-    proshel ubili poseredine ffmpeg, na meste ne ostaetsya vyglyadyashchiy
-    polnym obrezannyi fayl (H4)."""
+    wav пишется в .part и перемещается атомарно (os.replace): если
+    процесс убили посередине ffmpeg, на месте не остаётся выглядящий
+    полным обрезанный файл (H4)."""
     from ..core.audio import webm_to_wav16k, webm_to_mp3, repair_webm, wav_duration_s
     from ..core.audio import media_to_wav16k, media_to_mp3
     raw = _find_raw(p["dir"])
@@ -348,7 +348,7 @@ def _prepare_wav(job_id: int, p: dict) -> None:
                    else decoded_duration_s(raw))
         if _wav_looks_complete(p["wav"], raw_dur):
             return
-        log.warning("job %s: wav obrizann (%.0f s proshiv ~%.0f s) — peresobirayem",
+        log.warning("job %s: wav обрезан (%.0f s против ~%.0f s) — пересобираем",
                     job_id, wav_duration_s(p["wav"]), raw_dur)
         p["wav"].unlink(missing_ok=True)
     is_webm = raw.suffix.lower() == ".webm"
@@ -363,9 +363,9 @@ def _prepare_wav(job_id: int, p: dict) -> None:
             if not p["mp3"].exists():
                 ok = webm_to_mp3(raw, p["mp3"]) or _wav_to_mp3(p)
                 if not ok:
-                    pass  # mp3 enc niedostupen — vydayem wav kak distributiv (FT-41a)
+                    pass  # mp3 enc недоступен — выдаём wav как дистрибутив (FT-41a)
         elif raw.suffix.lower() == ".wav":
-            # arhivnyy wav lyubogo formata: peresampleiruem v canonical'nyy 16k mono
+            # архивный wav любого формата: пересэмплируем в canonical 16k mono
             media_to_wav16k(raw, tmp_wav)
             dur = wav_duration_s(tmp_wav)
             if not p["mp3"].exists():
@@ -373,16 +373,16 @@ def _prepare_wav(job_id: int, p: dict) -> None:
         elif raw.suffix.lower() == ".mp3":
             from ..core.audio import ffprobe_duration
             if raw != p["mp3"]:
-                _link_or_copy(raw, p["mp3"])  # gotovaya dorozhka dlya vydachi
+                _link_or_copy(raw, p["mp3"])  # готовая дорожка для выдачи
             dur = ffprobe_duration(raw)
             media_to_wav16k(raw, tmp_wav)
         else:
-            # video/konteyner: izvlekayem pervuyu audio-dorozhku
+            # video/контейнер: извлекаем первую audio-дорожку
             media_to_wav16k(raw, tmp_wav)
             dur = wav_duration_s(tmp_wav)
             if not p["mp3"].exists():
                 media_to_mp3(raw, p["mp3"])
-        os.replace(tmp_wav, p["wav"])  # tol'ko polnyy wav zanimayet final'nyy put'
+        os.replace(tmp_wav, p["wav"])  # только полный wav занимает финальный путь
     finally:
         tmp_wav.unlink(missing_ok=True)
     _register_audio_files(job_id, p, dur)
@@ -411,8 +411,8 @@ def _register_audio_files(job_id: int, p: dict, dur: float) -> None:
 
 
 def run_structure(job_id: int) -> None:
-    """Vozvrat posle utochneniya spikero: steno.md s itogovymi imenami + LLM.
-    Tot zhe put' dlya resume/review-timeout/rerun: popytka razdeleniya vnutri."""
+    """Возврат после уточнения спикеров: steno.md с итоговыми именами + LLM.
+    Тот же путь для resume/review-timeout/rerun: попытка разделения внутри."""
     try:
         _write_steno(job_id, _job_paths(job_id))
         _run_split_and_structure(job_id)
@@ -452,9 +452,9 @@ def _run_split_and_structure(job_id: int) -> None:
                 try:
                     run_structure(cid)  # direct-режим: inline
                 except Exception as ce:  # noqa: BLE001 — падение потомка не трогает родителя
-                    # run_structure uzhe provodit potomka v cherez _fail_branch;
-                    # no tishoy pass v etoy vetke teryal sled (napr. esli
-                    # _fail_branch sam upal). Fiksiruem v log.
+                    # run_structure уже проводит потомка через _fail_branch;
+                    # но тихий pass в этой ветке терял след (напр. если
+                    # _fail_branch сам упал). Фиксируем в log.
                     log.warning("split child %s structure failed: %r", cid, ce)
     if apply_failed:
         raise RuntimeError("split: применение границ не завершено, "
@@ -469,14 +469,14 @@ def _log_event(job_id: int, event: str, detail: str) -> None:
 
 
 def run_voice_enroll(job_id: int, cluster_label: str) -> None:
-    """Reestr golosa: utocnenie klastera operatorom (ili taym-autom) dokuchaet
-    profil' novym etalonom-embdom klastera. Tol'ko v workere (est' pyannote);
-    v api s backends=None vyhod bez hash-musora. Auto-otvety voiceprint
-    isklyucheny, chtoby ne usilivat' obratnyu svyazi.
+    """Реестр голоса: уточнение кластера оператором (или тайм-автом) докачивает
+    профиль новым эталоном-эмбом кластера. Только в worker (есть pyannote);
+    в api с backends=None выход без hash-мусора. Авто-ответы voiceprint
+    исключены, чтобы не усиливать обратную связи.
 
-    Ref-set vmesto EMA: kazhdy istochnik — otdel'nyy etalon (ref_embeddings),
-    matsching idyot po max cosine; srednee embedding — produsirovanno kesh.
-    EMA, peremeshivayushchiy vseh v odin vektor, razmyval pohozhie golosa."""
+    Ref-set вместо EMA: каждый источник — отдельный эталон (ref_embeddings),
+    матчинг идёт по max cosine; среднее embedding — продюсировано кеш.
+    EMA, перемешивающий всех в один вектор, размывал похожие голоса."""
     from ..core.speaker import _embedding_backend
     if _embedding_backend() != "pyannote":
         return
@@ -493,7 +493,7 @@ def run_voice_enroll(job_id: int, cluster_label: str) -> None:
     try:
         from ..core.speaker_backfill import cluster_embedding_for
         emb = cluster_embedding_for(job_id, cluster_label)
-    except Exception as e:  # noqa: BLE001 — enroll ne lonit utochnenie
+    except Exception as e:  # noqa: BLE001 — enroll не ронит уточнение
         log.warning("voice_enroll failed (job %s): %s", job_id, e)
         return
     if not emb:
@@ -528,9 +528,9 @@ def profile_absent(s, profile_id: int) -> bool:
 
 
 def run_profile_sample_enroll(profile_id: int, sample_path: str) -> None:
-    """Embedding novoy zapisi s mikrofona (K1): api bez ASR-skada tol'ho fayl,
-    zhivoy vektor stroit worker i dokhlyaet v set' etalonov. Idempotentno po
-    puti v ref_sources."""
+    """Embedding новой записи с микрофона (K1): api без ASR-склада только файл,
+    живой вектор строит worker и докачивает в сеть эталонов. Идемпотентно по
+    пути в ref_sources."""
     from ..core.speaker import _embedding_backend, compute_embedding_for_file
     if _embedding_backend() != "pyannote":
         return
@@ -557,24 +557,24 @@ def run_profile_sample_enroll(profile_id: int, sample_path: str) -> None:
 
 
 def run_profile_reembed(profile_id: int) -> None:
-    """ Udalenie/ugolovnoe etalona: pereschitat' embedding profila po
-    ostavshimsya istochnikam. Tol'ko v workere (est' pyannote)."""
+    """ Удаление/обнуление эталона: пересчитать embedding профиля по
+    оставшимся источникам. Только в worker (есть pyannote)."""
     from ..core.speaker import _embedding_backend
     if _embedding_backend() != "pyannote":
         return
     try:
         from ..core.speaker_backfill import recompute_profile_embedding
         detail = recompute_profile_embedding(profile_id)
-    except Exception as e:  # noqa: BLE001 — reembed ne lonit udalenie etalona
+    except Exception as e:  # noqa: BLE001 — reembed не ронит удаление эталона
         log.warning("profile_reembed failed (profile %s): %s", profile_id, e)
         return
     _profile_event(profile_id, "profile_reembed", detail)
 
 
 def run_reverify_profile(profile_id: int) -> None:
-    """Ruchnaya pereproverka cheloveka: zanovo sobrat' etalon i pere-machnut'
-    vse vstrechi, gdye on podtverzhdён. Otkryvayut novyye utochneniya,
-    zakryvayutsya совпавшiye; trudnich vkladov v match_stats ne delaetsya."""
+    """Ручная перепроверка человека: заново собрать эталон и пере-матчнуть
+    все встречи, где он подтверждён. Открывают новые уточнения,
+    закрываются совпавшие; трудных вкладов в match_stats не делается."""
     from ..core.speaker import _embedding_backend
     if _embedding_backend() != "pyannote":
         return
@@ -593,15 +593,15 @@ def run_reverify_profile(profile_id: int) -> None:
         try:
             rematch_job(job_id)
             rematched += 1
-        except Exception as e:  # noqa: BLE001 — odin plotnoy job ne lonit pereproverku
+        except Exception as e:  # noqa: BLE001 — один плотный job не ронит перепроверку
             log.warning("reverify rematch failed (job %s): %s", job_id, e)
     _profile_event(profile_id, "reverify_done",
-                   f"{detail}; pere-macheno vstrech: {rematched}/{len(jobs)}")
+                   f"{detail}; пере-матчено встреч: {rematched}/{len(jobs)}")
 
 
 def _profile_event(profile_id: int, event: str, detail: str) -> None:
-    """Sobytie v match_stats profilya (poslednie statusy pereproverok dla UI):
-    SessionEvent privyazan k jobu, a protsess profile-level."""
+    """Событие в match_stats профиля (последние статусы перепроверок для UI):
+    SessionEvent привязан к job, а процесс profile-level."""
     with get_session() as s:
         v = s.get(VoiceProfile, profile_id)
         if v is None:
@@ -614,11 +614,11 @@ def _profile_event(profile_id: int, event: str, detail: str) -> None:
 
 
 def _run_speaker(job_id: int) -> None:
-    """FT-25..28: emgeddingi klasteov + matsching + review zapolnenie.
+    """FT-25..28: embedding кластеров + матчинг + review заполнение.
 
-    V5: klastery s otvetom operatora (confirmed ne avtomatom) — zamochony:
-    povtornyy matsching (rematch posle backfill) ne perekhodyaet v nih imena.
-    multi_voice segmenty (na lozhenie dvuh golosov) v embedding ne berutsya."""
+    V5: кластеры с ответом оператора (confirmed не автоматом) — замочены:
+    повторный матчинг (rematch после backfill) не переходит в них имена.
+    multi_voice сегменты (наложение двух голосов) в embedding не берутся."""
     from ..core.speaker import match_cluster
     p = _job_paths(job_id)
     wav = p["wav"]
@@ -660,16 +660,16 @@ def _run_speaker(job_id: int) -> None:
                 locked_labels.add(label)
             for seg in cl:
                 if operator_locked:
-                    continue  # otvet cheloveka vertnee lyubogo novogo verdicta
+                    continue  # ответ человека вернее любого нового вердикта
                 if seg.speaker_source == "voice_mix":
-                    # operator skazal: mikss dvuh golosov — imya ne prisvaivaem,
-                    # v embedding ne berem, na review bolshe ne vynosim
+                    # оператор сказал: микс двух голосов — имя не присваиваем,
+                    # в embedding не берём, на review больше не выносим
                     seg.needs_review = False
-                    seg.speaker_name = None  # hint-imya do pometski: dva golosa, nyudy
+                    seg.speaker_name = None  # hint-имя до пометки: два голоса, нюды
                     continue
                 if seg.speaker_source == "multi_voice":
-                    # v fragmente dva golosa: imya ne prisvaivaem, v embedding
-                    # on bez togo ne beretsya — tol'ko flag dlya stenogrammy
+                    # в фрагменте два голоса: имя не присваиваем, в embedding
+                    # он без того не берётся — только flag для стенограммы
                     seg.needs_review = True
                     continue
                 if verdict == "auto" and profile:
@@ -719,20 +719,20 @@ def _run_speaker(job_id: int) -> None:
             if n:
                 s.add(SessionEvent(job_id=job_id, event="phrase_resort",
                                    detail=f"фраз перенесено в другие кластеры: {n}"))
-                # klaster bez fragmentov (vse frazy utohli) ne dolzhen vechno
-                # derzhat' job v awaiting_review
+                # кластер без фрагментов (все фразы утохли) не должен вечно
+                # держать job в awaiting_review
                 _supersede_empty_reviews(s, job_id)
-        except Exception as e:  # noqa: BLE001 — resort ne lonit speaker-etap
+        except Exception as e:  # noqa: BLE001 — resort не ронит speaker-этап
             log.warning("phrase_resort failed (%r) — skip", e)
         s.add(SessionEvent(job_id=job_id, event="voiceprint_done"))
         s.commit()
 
 
 def _supersede_empty_reviews(s, job_id: int) -> int:
-    """Zakryvaet pending review-request klasterey bez segmentov (posle resort).
+    """Закрывает pending review-request кластеров без сегментов (после resort).
 
-    Tylko sinteticskie podklastera (metka s defizom: -x<id>/< -p<id>):
-    obychnye pyannote-metki ne dolzny ischezat' bez operatora."""
+    Только синтетические подкластеры (метка с дефисом: -x<id>/< -p<id>):
+    обычные pyannote-метки не должны исчезать без оператора."""
     n = 0
     for rv in s.scalars(select(ReviewRequest).where(
             ReviewRequest.job_id == job_id,
@@ -772,10 +772,10 @@ def _phrase_match_cos() -> float:
 
 
 def _apply_turn_edits(turns: list, edits: list[tuple[float, float, str, str]]) -> list:
-    """Frazy, perenesenyye resortom, otpechatayutsya v turns: v okne [w0,w1)
-    chast' turna s metkoy from_lbl zamenyaetsya na new_lbl, ostal'nyye turny i
-    chuzhiye (ne from_lbl) pereksrytiya ne trogayutsya. Vozvrat novyy spiso
-    [t0, t1, label] bez nul-evyh kuschkov."""
+    """Фразы, перенесённые resort, отпечатываются в turns: в окне [w0,w1)
+    часть turn'а с меткой from_lbl заменяется на new_lbl, остальные turns и
+    чужие (не from_lbl) перекрытия не трогаются. Возврат новый список
+    [t0, t1, label] без нулевых кусочков."""
     out: list = []
     for t in turns or []:
         try:
@@ -801,20 +801,20 @@ def _apply_turn_edits(turns: list, edits: list[tuple[float, float, str, str]]) -
 
 def _phrase_resort(s, job_id: int, wav: Path, segs: list,
                    centroids: dict, locked: set[str]) -> int:
-    """A: frazy (chasti asr_json), zvuchashchie ne kak govoryashchiy klastera,
-    perenodyatsya v sobstvennyy/podoshedshiy klaster.
+    """A: фразы (части asr_json), звучащие не как говорящий кластера,
+    переносятся в собственный/подошедший кластер.
 
-    Pyannote proteaet korotkie vstavki (1-2 c) vnlitri okna 10 s i cladet vsyu
-    VAD-stroku na odin klaster (job 22: '... Dobrogo dnya' vtorogo cheloveka
-    pod imenem dokladchika). Timeshampy ASR-chastey dayut vozmozhnost'
-    'doslushat' kazhduyu frazu otdel'no: emgedding frazy i sravnenie s
-    centrodamı vseh klasterev. Kosterly bez vstroennyh emedgeydzhov:
-    no-op pri otsutstvii pyannote (compute_embedding_for_file -> None).
+    Pyannote протягивает короткие вставки (1-2 c) внутри окна 10 s и кладет всю
+    VAD-строку на один кластер (job 22: '... Доброго дня' второго человека
+    под именем докладчика). Таймстампы ASR-частей дают возможность
+    'дослушать' каждую фразу отдельно: эмбеддинг фразы и сравнение с
+    центроидами всех кластеров. Костыли без встроенных эмбеддингов:
+    no-op при отсутствии pyannote (compute_embedding_for_file -> None).
 
-    Vozvraschaet chiso sozdannykh dopolnitel'nykh strok. Zamochennye
-    operatorom klastery (locked) i voice_mix ne trogaem. multi_voice stroki
-    obrabatyvayutsya: posle razbivki na odnogolosye kuski flag smesheniya
-    snimaetsya (esli pokrytie yakorya bol'she ne smeshannoe)."""
+    Возвращает число созданных дополнительных строк. Замоченные
+    оператором кластеры (locked) и voice_mix не трогаем. multi_voice строки
+    обрабатываются: после разбивки на одноголосые куски flag смешения
+    снимается (если покрытие якоря больше не смешанное)."""
     if os.environ.get("PHRASE_VERIFY", "1").strip() == "0":
         return 0
     import tempfile
@@ -839,8 +839,8 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
             return compute_embedding_for_file(Path(tf.name))
 
     def classify(part_emb: list[float], base: str) -> str | None:
-        """Klaster frazy: svoy pri cs>=keep; inache — podoshedshiy chuzhoy
-        (cs>=match_min i s otryvom ot svoego); None esli ni na kogo ne pohozha."""
+        """Кластер фразы: свой при cs>=keep; иначе — подошедший чужой
+        (cs>=match_min и с отрывом от своего); None если ни на кого не похожа."""
         cs = cosine(part_emb, centroids[base])
         if cs >= keep:
             return base
@@ -854,8 +854,8 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
         return best
 
     def name_for(label: str) -> tuple[str | None, str]:
-        """Imya klastera: uzhe prislvoennoe (matsching/main cikl/otvet operatora),
-        inache — matsching centroda novogo klastera."""
+        """Имя кластера: уже присвоенное (матчинг/main цикл/ответ оператора),
+        иначе — матчинг центроида нового кластера."""
         if label in name_map:
             return name_map[label]
         if centroids.get(label):
@@ -865,8 +865,8 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
         return None, "unresolved"
 
     def ensure_review(label: str) -> None:
-        """Review-request dla novogo klastera, kak dlya nraspoznannyh golosov;
-        klastery iz main cikla svoi uzhe poluchili."""
+        """Review-request для нового кластера, как для нераспознанных голосов;
+        кластеры из main цикла свои уже получили."""
         if label in known_labels:
             return
         dup = s.scalars(select(ReviewRequest).where(
@@ -911,8 +911,8 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
             parts = split_parts_by_turns(parts, tl, min_cov)
         if len(parts) < 2:
             continue
-        # klyuch — indeks chasti, ne id(p): CPython mojet перeисpol'zovat'
-        # address osvobodivshihsya dictov v drukh strokakh (hrupkiy kontrakt)
+        # ключ — индекс части, не id(p): CPython может переиспользовать
+        # адрес освободившихся dict'ов в двух строках (хрупкий контракт)
         emb_cache: dict[int, list[float] | None] = {}
         for i, p in enumerate(parts):
             if float(p["e"]) - float(p["s"]) >= min_s:
@@ -921,8 +921,8 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
         for i, p in enumerate(parts):
             e = emb_cache.get(i)
             if e is None:
-                # korotkuyu frazu ne doslushaem: verim diarizatsii, esli yeyo
-                # pokrytie uverennoye; inache ostaetsya baza (kak ran'she)
+                # короткую фразу не дослушиваем: верим диаризации, если её
+                # покрытие уверенное; иначе остаётся база (как раньше)
                 lbl = base
                 if tl is not None:
                     dl, dr = tl.dominant(float(p["s"]), float(p["e"]))
@@ -932,9 +932,9 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
                 continue
             lbl = classify(e, base)
             if lbl is None and tl is not None:
-                # dvukh raznykh neraspznannykh golosov v odnoy stroke nel'zya
-                # svodit' v odin sinteticheskiy klaster: diar uzhe razlichila
-                # ikh metki, sokhranyaem eyo vmesto obshchego base-p<id>
+                # двух разных нераспознанных голосов в одной строке нельзя
+                # сводить в один синтетический кластер: diar уже различила
+                # их метки, сохраняем её вместо общего base-p<id>
                 dl, dr = tl.dominant(float(p["s"]), float(p["e"]))
                 if dl and dl != base and dr >= min_cov:
                     lbl = dl
@@ -954,11 +954,11 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
                 cur_lbl, cur = lbl, [(i, p)]
         if cur:
             grouped.append((cur_lbl, cur))
-        # perenesennyye frazy: okno v turns, gde metka istochnika zamenyaetsya
-        # itogovoy — inache expand_segments pri rendere razrezebyu stroku
-        # po starey diagramme i vyvod rassoglasuetsya s resortom. Istochnik —
-        # dominantnyy turn nad frazoy (dlya poslovnovykh kuskov on mozhet
-        # otlichat'sya ot bazy stroke)
+        # перенесённые фразы: окно в turns, где метка источника заменяется
+        # итоговой — иначе expand_segments при рендере разрежет строку
+        # по старой диаграмме и вывод рассогласуется с resort. Источник —
+        # доминантный turn над фразой (для пословных кусков он может
+        # отличаться от базы строки)
         for i, (p, lbl) in enumerate(zip(parts, labels)):
             if not emb_cache.get(i):
                 continue
@@ -975,9 +975,9 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
                 if vecs:
                     centroids[lbl] = [sum(v[k] for v in vecs) / len(vecs)
                                       for k in range(len(vecs[0]))]
-        # segment sohanyaet pervuyu gruppirovku (nachalo stroke), ostal'nyye
-        # idut novymi segmenty; pri smene golosa v nachale i segment menyaet
-        # klaster na pervoy gruppy
+        # сегмент сохраняет первую группировку (начало строки), остальные
+        # идут новыми сегментами; при смене голоса в начале и сегмент меняет
+        # кластер на первой группы
         was_multi = seg.speaker_source == "multi_voice"
         anchor_lbl, anchor_grp = grouped[0]
         rest = grouped[1:]
@@ -990,8 +990,8 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
             seg.needs_review = (source != "voiceprint")
             ensure_review(anchor_lbl)
         elif was_multi and tl is not None:
-            # stroka byla smeshannoy, no posle razbivki yakor' stal odnogolosym:
-            # snimaem flag smesheniya, esli pokrytie bol'she ne mixed
+            # строка была смешанной, но после разбивки якорь стал одноголосым:
+            # снимаем flag смешения, если покрытие больше не mixed
             a0 = float(anchor_grp[0][1]["s"])
             a1 = float(anchor_grp[-1][1]["e"])
             _albl, aratio = tl.dominant(a0, a1)
@@ -1017,9 +1017,9 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
             created += 1
             ensure_review(lbl)
     if turn_edits:
-        # turns — obstvennost' job (shkaly vsey zapisi): pechatayem perenosy,
-        # chtoby stenogramma/protokol (expand_segments) reshli po utochnennoy
-        # diagramme, a ne po ishodnoy
+        # turns — собственность job (шкалы всей записи): печатаем переносы,
+        # чтобы стенограмма/протокол (expand_segments) резались по уточнённой
+        # диаграмме, а не по исходной
         job = s.get(Job, job_id)
         if job is not None and job.diar_turns:
             job.diar_turns = _apply_turn_edits(job.diar_turns, turn_edits)
@@ -1027,24 +1027,24 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
 
 
 def _embed_min_s() -> float:
-    """EMBED_MIN_S: minimal'naya dlitel'nost' fragmenta dlya embeddinga (s)."""
+    """EMBED_MIN_S: минимальная длительность фрагмента для embedding (s)."""
     try:
         return float(os.environ.get("EMBED_MIN_S", "1.5") or 1.5)
     except ValueError:
         return 1.5
 
 
-EMBED_MAX_SEGS = 10        # luchshih fragmentov na klaster (kachestvo > skorost')
+EMBED_MAX_SEGS = 10        # лучших фрагментов на кластер (качество > скорость)
 
 
 def _cluster_embedding(wav: Path, segs: list, turns: list | None = None
                        ) -> list[float] | None:
-    """Srednee po LUCHSHIM cistym fragmentam klastera.
+    """Среднее по ЛУЧШИМ чистым фрагментам кластера.
 
-    Ranshe bralis' pervye 5 segmetov >= 1.5 s — samye rannie, a ne samye
-    bogatye; teper' otbor po dlitel'nosti. Esli yest' turns diagramizatsii,
-    v embedding berezhetsya tol'ko chast' segmenta, pokrytaya turnom klastera
-    (chisty podinterval >= EMBED_MIN_S); segmenty s na lozheniem propuskayutsya."""
+    Раньше брались первые 5 сегментов >= 1.5 s — самые ранние, а не самые
+    богатые; теперь отбор по длительности. Если есть turns диаризации,
+    в embedding берётся только часть сегмента, покрытая turn кластера
+    (чистый подинтервал >= EMBED_MIN_S); сегменты с наложением пропускаются."""
     from ..core.vad import extract_wav_slice
     from ..core.diarize import label_at_turns
     import tempfile
@@ -1062,7 +1062,7 @@ def _cluster_embedding(wav: Path, segs: list, turns: list | None = None
                     continue
                 t0, t1 = clean
             else:
-                continue  # na lozhenie / metka ne yasna — v noysnye etalony ne idyot
+                continue  # наложение / метка не ясна — в шумные эталоны не идёт
         if t1 - t0 >= _embed_min_s():
             cands.append((t1 - t0, t0, t1))
     cands.sort(reverse=True)
@@ -1088,7 +1088,7 @@ def _cluster_embedding(wav: Path, segs: list, turns: list | None = None
 
 def _turn_subrange(turns: list, t0: float, t1: float, label: str
                    ) -> tuple[float, float] | None:
-    """Samyy dlinnyy podinterval [t0, t1], pokrytyy turnom `label`."""
+    """Самый длинный подинтервал [t0, t1], покрытый turn `label`."""
     best: tuple[float, float] | None = None
     for ts, te, spk in turns:
         if spk != label:
@@ -1107,8 +1107,8 @@ def _write_steno(job_id: int, p: dict) -> Path:
             Segment.job_id == job_id, Segment.excluded.is_(False)
         ).order_by(Segment.t_start)).all()
         job = s.get(Job, job_id)
-    if job is None:  # zadala udalena vo vremya obrabotki: pishet steno neskyda
-        raise LookupError(f"job {job_id} ne sushchestvuyet (udalen?)")
+    if job is None:  # задача удалена во время обработки: пишет steno некуда
+        raise LookupError(f"job {job_id} не существует (удалён?)")
     lines = [f"# Протокол (транскрипт): {job.topic}", ""]
     from ..core.coalesce import coalesce_segments, expand_segments, speaker_display
     for seg in coalesce_segments(expand_segments(list(segs),
@@ -1133,8 +1133,8 @@ def _fmt(sec: float) -> str:
 
 
 def _archive_day(date_value: dt.datetime | None) -> str:
-    """Katalog arhiva po dnyu lokal'nogo poyasa (FT-20): date iz BDB — naivnyy
-    UTC, vechernyaya vstrecha (23:xx MSK) inache popadayet v predydushchiy den'.
+    """Каталог архива по дню локального пояса (FT-20): date из БД — наивный
+    UTC, вечерняя встреча (23:xx MSK) иначе попадает в предыдущий день.
     """
     if date_value is None:
         return "unknown"
@@ -1143,7 +1143,7 @@ def _archive_day(date_value: dt.datetime | None) -> str:
 
 
 def _run_structure(job_id: int) -> None:
-    """FT-17: LLM protocol. Pri llm=not_configured/misconfigured -> awaiting_llm."""
+    """FT-17: LLM protocol. При llm=not_configured/misconfigured -> awaiting_llm."""
     from ..core.capabilities import capability_status
     from ..core.pipeline import transition
     p = _job_paths(job_id)
@@ -1164,8 +1164,8 @@ def _run_structure(job_id: int) -> None:
     try:
         _build_protocol(job_id)
     except Exception as e:  # noqa: BLE001
-        # LLMvernul neuralid Nson / otsvet ne doshol: stenogramma uzhe na
-        # diske — ne tonim job, a dosylаем v awaiting_llm (donastraivaemyj shut).
+        # LLM вернул невалидный JSON / ответ не дошёл: стенограмма уже на
+        # диске — не топим job, а досылаем в awaiting_llm (донастраиваемый shut).
         from ..core.llm_client import LLMError
         if not isinstance(e, LLMError):
             transition(job_id, "failed", fail_reason="llm_invalid_json",
@@ -1190,10 +1190,10 @@ def _get_job(job_id: int) -> Job:
 
 
 def _llm_roster(s, segs: list) -> str:
-    """Spravka 'FIО — dolzhnost' po uchastnikam vstrechi (dlya LLM-konteksta).
+    """Справка 'ФИО — должность' по участникам встречи (для LLM-контекста).
 
-    Tol'ko te, kogo opoznali v segmentakh i u kogo zapolnena dolzhnost'.
-    V protokole/otchete ne otrazhaetsya."""
+    Только те, кого опознали в сегментах и у кого заполнена должность.
+    В протоколе/отчете не отражается."""
     from ..core.models import VoiceProfile
     names = {seg.speaker_name for seg in segs if seg.speaker_name}
     if not names:
@@ -1206,11 +1206,11 @@ def _llm_roster(s, segs: list) -> str:
 
 
 def _prev_protocol_digest(s, job_id: int, topic: str) -> tuple[str, str]:
-    """Kratkoe soderzhanie protokola predydushchey vstrechi s tey zhe temoy.
+    """Краткое содержание протокола предыдущей встречи с той же темой.
 
-    Vozvraschaet (digest, data_ DD.MM.YYYY); ('', '') esli predka net.
-    Digest: data + reshenniya + zadachi + otkrytyye voprosy + temy svodok
-    predydushchego protokola — bazy LLM dlya bloka changes."""
+    Возвращает (digest, дата DD.MM.YYYY); ('', '') если предка нет.
+    Digest: дата + решения + задачи + открытые вопросы + темы сводок
+    предыдущего протокола — базы LLM для блока changes."""
     from ..core.models import Protocol
     from ..core.tz import to_local
     from sqlalchemy import func
@@ -1237,23 +1237,23 @@ def _prev_protocol_digest(s, job_id: int, topic: str) -> tuple[str, str]:
     prev_date = to_local(when).strftime("%d.%m.%Y") if when else (d.get("date") or "")
     parts: list[str] = []
     for x in (d.get("decisions") or [])[:20]:
-        parts.append(f"RESHENO: {x}")
+        parts.append(f"РЕШЕНО: {x}")
     for ai in (d.get("action_items") or [])[:30]:
         if isinstance(ai, dict):
             owner = ai.get("owner") or "—"
             due = ai.get("due") or "—"
-            parts.append(f"ZADACHA: {ai.get('task', '')} ({owner}, {due})")
+            parts.append(f"ЗАДАЧА: {ai.get('task', '')} ({owner}, {due})")
     for q in (d.get("open_questions") or [])[:20]:
-        parts.append(f"OTKRYTY VOPROS: {q}")
+        parts.append(f"ОТКРЫТЫЙ ВОПРОС: {q}")
     digest = "\n".join(parts)
     return digest[:6000], prev_date
 
 
 def _real_duration(segs: list) -> float:
-    """Dlitel'nost' po fakticheskim segmentam (konets posledney repliki).
+    """Длительность по фактическим сегментам (конец последней реплики).
 
-    LLM periodicheski vozvrashchaet duration v minutah ('36') vmesto sekund —
-    fakticheskie dannye stochnye."""
+    LLM периодически возвращает duration в минутах ('36') вместо секунд —
+    фактические данные точные."""
     if not segs:
         return 0.0
     return round(max(float(getattr(s, "t_end", 0) or 0) for s in segs))
@@ -1312,8 +1312,8 @@ def _build_protocol(job_id: int) -> None:
                            detail=f"модель: {llm_model()}"))
         s.commit()
     from ..core import export
-    export.export_protocol_files(job_id)  # zerkalo: vnutri try/except
-    # utochneniya (4.6) ili done
+    export.export_protocol_files(job_id)  # зеркало: внутри try/except
+    # уточнения (4.6) или done
     _route_after_structure(job_id)
 
 

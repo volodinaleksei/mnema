@@ -1,4 +1,4 @@
-"""Rabota so zvukom: ffmpeg/mkvmerge (FT-6/FT-41)."""
+"""Работа со звуком: ffmpeg/mkvmerge (FT-6/FT-41)."""
 from __future__ import annotations
 
 import json
@@ -16,15 +16,15 @@ FFMPEG_TIMEOUT_S = float(os.environ.get("FFMPEG_TIMEOUT_S", "7200"))
 
 def run(cmd: list[str], timeout: float | None = None,
         **kw) -> subprocess.CompletedProcess:
-    """subprocess.run s zashhitoy ot zavisaniya.
+    """subprocess.run с защитой от зависания.
 
-    Bez timeout zavishiy ffmpeg (pobityy konteyner, otval CIFS `/export`) derzhit
-    RQ-horse do 4-ch queue-taymauta, a SIGKILL ot RQ osirablyaet process.
-    start_new_session + uboystvo vershiny gropppy pri taymaute garantiuyet,
-    chto potomkov ne ostayotsya. Vzmesto isklyucheniya - returncode=124,
-    chtoby vse vyzyvayushchie, proveryayushchie returncode, obrabotali eto
-    shtatno."""
-    kw.setdefault("stdin", subprocess.DEVNULL)  # ffmpeg ne dolzhen zhdat stdin
+    Без timeout зависший ffmpeg (побитый контейнер, отвал CIFS `/export`) держит
+    RQ-воркер до 4-ч queue-таймаута, а SIGKILL от RQ осиротляет процесс.
+    start_new_session + убийство верхушки группы при таймауте гарантирует,
+    что потомков не остаётся. Вместо исключения - returncode=124,
+    чтобы все вызывающие, проверяющие returncode, обработали это
+    штатно."""
+    kw.setdefault("stdin", subprocess.DEVNULL)  # ffmpeg не должен ждать stdin
     try:
         return subprocess.run(cmd, capture_output=True, text=True,
                               start_new_session=True,
@@ -52,10 +52,10 @@ def _kill_group(pid: int) -> None:
 
 
 def decoded_duration_s(path: Path, timeout: float = 900.0) -> float:
-    """Dlitel'nost' PO POLNOMU DEKODU (ignore_err), ne po container-metadannym.
+    """Длительность ПО ПОЛНОМУ ДЕКОДУ (ignore_err), не по container-метаданным.
 
-    U obryvannogo MediaRecorder-webm net cues/Duration: ffprobe daet 0, no
-    ffmpeg schitaet vsey payload. 0.0 yesli fayl sovschem nie chiotsya."""
+    У обрыванного MediaRecorder-webm нет cues/Duration: ffprobe даёт 0, но
+    ffmpeg считает весь payload. 0.0 если файл совсем не читается."""
     if shutil.which("ffmpeg") is None:
         return 0.0
     try:
@@ -84,10 +84,10 @@ def mkvmerge_available() -> bool:
 
 
 def repaired_pick(cands: list[tuple], slack: float = 60.0):
-    """Iz variantov (put', polnyy_dekod_s, fixed=False/True) — luchshiy. Fiksiro-
-    vannyy variant poluchaet bonus slack na shkly perekodirovaniya, no proigryayet
-    pri deficitu boleye slack: mkvmerge, syedshiy 97% payload (3980 -> 72 s),
-    otvetdeny. decodedS<=0 ne uchityvaetsya. Vozvrat (p, decodedS) ili None."""
+    """Из вариантов (путь, полный_декод_с, fixed=False/True) — лучший. Фиксиро-
+    ванный вариант получает бонус slack на шкалы перекодирования, но проигрывает
+    при дефиците более slack: mkvmerge, съевший 97% payload (3980 -> 72 s),
+    отвергнут. decodedS<=0 не учитывается. Возврат (p, decodedS) или None."""
     living = [(p, d, f) for p, d, f in cands if d > 0]
     if not living:
         return None
@@ -96,12 +96,12 @@ def repaired_pick(cands: list[tuple], slack: float = 60.0):
 
 
 def repair_webm(webm: Path) -> bool:
-    """Pochinit' povrezhdennyy pri padenii webm (FT-6).
+    """Починить повреждённый при падении webm (FT-6).
 
-    Rezhim mkvmerge opasen na obryvanom bez cues: on pishet «ispravlennyy»
-    index, syedya payload (job 17: 34 MB -> 973 KB, 72 s iz 3980 s). Poetomu
-    varianty sravnivayutsya PO POLNOMU DEKODU, i peresobiraetsya tol'ko tot,
-    kotoryy chiotsya dalshe Syracuse."""
+    Режим mkvmerge опасен на обрыванном без cues: он пишет «исправленный»
+    index, съедая payload (job 17: 34 MB -> 973 KB, 72 s из 3980 s). Поэтому
+    варианты сравниваются ПО ПОЛНОМУ ДЕКОДУ, и пересобирается только тот,
+    который читается дольше."""
     src = webm.with_suffix(webm.suffix + ".src")
     shutil.copyfile(str(webm), str(src))
     try:
@@ -139,9 +139,9 @@ def repair_webm(webm: Path) -> bool:
 def webm_to_wav16k(webm: Path, wav: Path) -> None:
     """webm (opus 48k) -> PCM WAV 16 kHz 16-bit mono (FT-6).
 
-    `-f wav` yavno: vyzvayushchiye pishut v `.part` dlya atomarnoy zamenny,
-    a ffmpeg vyvodit muxer po rasshireniyu i na `meeting.wav.part` padal by
-    s 'Unable to choose an output format'."""
+    `-f wav` явно: вызывающие пишут в `.part` для атомарной замены,
+    а ffmpeg выводит muxer по расширению и на `meeting.wav.part` упал бы
+    с 'Unable to choose an output format'."""
     r = run(["ffmpeg", "-y", "-err_detect", "ignore_err", "-i", str(webm),
              "-ar", "16000", "-ac", "1", "-sample_fmt", "s16", "-f", "wav",
              str(wav)])
@@ -150,9 +150,9 @@ def webm_to_wav16k(webm: Path, wav: Path) -> None:
 
 
 def wav16k_to_mp3(wav: Path, mp3: Path, bitrate: str = "64k") -> bool:
-    """Rasprostorny mp3 dlyavygruzki (FT-41a): 44.1 kHz mono ~64 kbit/s.
+    """Распространённый mp3 для выгрузки (FT-41a): 44.1 kHz mono ~64 kbit/s.
 
-    Vozvraschaet False esli mp3-encoder niedostupen (togda vydayetsya webm).
+    Возвращает False если mp3-encoder недоступен (тогда выдаётся webm).
     """
     r = run(["ffmpeg", "-y", "-i", str(wav), "-ar", "44100", "-ac", "1",
              "-b:a", bitrate, str(mp3)])
@@ -163,7 +163,7 @@ def wav16k_to_mp3(wav: Path, mp3: Path, bitrate: str = "64k") -> bool:
 
 
 def webm_to_mp3(webm: Path, mp3: Path, bitrate: str = "64k") -> bool:
-    """Iz syrovogo webm srazu mp3 (ne zhdya ASR — FT-41a: mp3 poyavlyaetsya srazu)."""
+    """Из сырого webm сразу mp3 (не ждя ASR — FT-41a: mp3 появляется сразу)."""
     r = run(["ffmpeg", "-y", "-err_detect", "ignore_err", "-i", str(webm),
              "-ar", "44100", "-ac", "1", "-b:a", bitrate, str(mp3)])
     ok = r.returncode == 0 and mp3.exists() and mp3.stat().st_size > 0
@@ -182,10 +182,10 @@ def media_ext_ok(filename: str) -> bool:
 
 
 def probe_media(path: Path) -> dict:
-    """ffprobe: dlitelnost' i nalichie audio-dorozhki v lyubom konteyenerye.
+    """ffprobe: длительность и наличие аудиодорожки в любом контейнере.
 
-    Vozvraschaet {"ok": bool, "duration_s": float, "error": str|None};
-    ok=False esli fayl neprochitaem ili audio-stream otsutstvuet."""
+    Возвращает {"ok": bool, "duration_s": float, "error": str|None};
+    ok=False если файл нечитаем или audio-stream отсутствует."""
     if shutil.which("ffprobe") is None:
         return {"ok": False, "duration_s": 0.0, "error": "ffprobe отсутствует в системе"}
     try:
@@ -223,10 +223,10 @@ def probe_media(path: Path) -> dict:
 
 
 def media_to_wav16k(src: Path, wav: Path) -> None:
-    """Pervaya audio-dorozhka iz video/audio -> PCM WAV 16 kHz 16-bit mono.
+    """Первая аудиодорожка из video/audio -> PCM WAV 16 kHz 16-bit mono.
 
-    `-f wav` yavno (sm. webm_to_wav16k): zapis' idyot v `.part`, rasshireniye
-    kotorogo ffmpeg ne rasspoznaet kak WAV."""
+    `-f wav` явно (см. webm_to_wav16k): запись идёт в `.part`, расширение
+    которого ffmpeg не распознает как WAV."""
     r = run(["ffmpeg", "-y", "-i", str(src), "-vn", "-map", "0:a:0",
              "-ar", "16000", "-ac", "1", "-sample_fmt", "s16", "-f", "wav",
              str(wav)])
@@ -236,7 +236,7 @@ def media_to_wav16k(src: Path, wav: Path) -> None:
 
 
 def media_to_mp3(src: Path, mp3: Path, bitrate: str = "64k") -> bool:
-    """Pervaya audio-dorozhka -> mp3 44.1 kHz mono (vygruzka/pleer, kak u zapisey)."""
+    """Первая аудиодорожка -> mp3 44.1 kHz mono (выгрузка/плеер, как у записей)."""
     r = run(["ffmpeg", "-y", "-i", str(src), "-vn", "-map", "0:a:0",
              "-ar", "44100", "-ac", "1", "-b:a", bitrate, str(mp3)])
     ok = r.returncode == 0 and mp3.exists() and mp3.stat().st_size > 0
@@ -318,10 +318,10 @@ def trim_silence(src: Path, dst: Path, pad_s: float = 0.5,
 
 
 def media_slice(src: Path, t0: float, t1: float, dst: Path) -> None:
-    """Narezat' fragment lyubogo audio (wav/mp3) s perecodirovaniem v format dst.
+    """Нарезать фрагмент любого audio (wav/mp3) с перекодированием в формат dst.
 
-    v ot lichie ot extract_wav_slice: hodit i dlya mp3 (tochnye shkaly, -ss
-    pered -i dlya skorosti, perekodirovanie garantiryuet chisty start)."""
+    В отличие от extract_wav_slice: годится и для mp3 (точные шкалы, -ss
+    перед -i для скорости, перекодирование гарантирует чистый старт)."""
     dur = max(0.1, t1 - t0)
     out_args: list[str] = []
     if dst.suffix.lower() == ".wav":
@@ -358,7 +358,7 @@ def ffprobe_duration(path: Path) -> float:
 
 
 def rms_at(wav: Path, t: float, dur: float = 1.0) -> float:
-    """RMS signaliza v okne dlya provery tihi (FT-4)."""
+    """RMS сигнала в окне для проверки тишины (FT-4)."""
     try:
         with wave.open(str(wav), "rb") as w:
             fr = w.getframerate()
@@ -379,10 +379,10 @@ DECODE_GUARD_S = float(os.environ.get("DECODE_GUARD_S", "3600"))
 
 
 def decode_pcm16_16k(path: Path, max_s: float | None = None) -> bytes | None:
-    """Lyuboy audioformat -> PCM s16le mono 16 kГц baytami (None esli ne chinaetsya).
+    """Любой аудиоформат -> PCM s16le mono 16 кГц байтами (None если не читается).
 
-    max_s — zashhita ot RAM-vzryva: dlinnye faily nesmyeslivayutsya tselikom
-    (po defaultu DECODE_GUARD_S). Vozvraschaetsya tol'ko pervye max_s."""
+    max_s — защита от RAM-взрыва: длинные файлы не смешиваются целиком
+    (по умолчанию DECODE_GUARD_S). Возвращаются только первые max_s."""
     if shutil.which("ffmpeg") is None:
         return None
     limit = DECODE_GUARD_S if max_s is None else max_s
@@ -404,10 +404,10 @@ def decode_pcm16_16k(path: Path, max_s: float | None = None) -> bytes | None:
 
 
 def snr_db(path: Path) -> float:
-    """Ocenka SNR v dB: p90 (rotevoy uroven') / p10 (noys-floor) po 30-msok kadram.
+    """Оценка SNR в dB: p90 (речевой уровень) / p10 (noise-floor) по 30-мс кадрам.
 
-    -1.0 esli fayl ne chinaetsya. Shum-ot-noisy zapis' daet ~0-2 dB;
-    chistaya rech' — 10+ dB."""
+    -1.0 если файл не читается. Шумная запись даёт ~0-2 dB;
+    чистая речь — 10+ dB."""
     data = decode_pcm16_16k(path)
     if not data or len(data) < 4:
         return -1.0
@@ -431,7 +431,7 @@ def snr_db(path: Path) -> float:
 
 
 def speech_level(path: Path) -> float:
-    """RMS vseh 'gromkih' kadrov (p90): mrtvy mikrofon / tishina — pochti 0."""
+    """RMS всех 'громких' кадров (p90): мёртвый микрофон / тишина — почти 0."""
     data = decode_pcm16_16k(path)
     if not data or len(data) < 4:
         return 0.0

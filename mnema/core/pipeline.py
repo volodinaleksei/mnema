@@ -1,8 +1,8 @@
-"""Orkestraciya konveyera (FT-34) i validnye perekhody statusov (HT-2).
+"""Оркестрация конвейера (FT-34) и валидные переходы статусов (HT-2).
 
 scheduled -> launching -> recording -> processing -> awaiting_llm? ->
-awaiting_review? -> done | failed. Retry shagov s backoff; povtor processing
-idempotenten (HT-2): segm/protokol peresozydayutsya s nulya.
+awaiting_review? -> done | failed. Retry шагов с backoff; повтор processing
+идемпотентен (HT-2): сегм/протокол пересоздаются с нуля.
 """
 from __future__ import annotations
 
@@ -36,18 +36,18 @@ ALLOWED_TRANSITIONS: dict[str, set[str]] = {
 
 
 class TransitionRace(Exception):
-    """Status izmenilsya paralel'nym pisatelem mezhdu proveryushchim chteniem i
-    kazhom (uslovnyj UPDATE ne zatronul ni odnoy stroke)."""
+    """Статус изменился параллельным писателем между проверяющим чтением и
+    коммитом (условный UPDATE не затронул ни одной строки)."""
 
 
 def _check_transition(cur: str, new_status: str, attempt: int) -> None:
-    """Validatsiya perekhoda s uchetom gonki (P2-8). Perekhod v tot zhe status
-    (dva odnovremennyh /finished: odin vyigral mezhdu nashim chteniem i UPDATE,
-    ili my vidim ego rezultat pri pervom zhe perechtenii) — eto ne oshibka
-    logiki, a shtatnoe "uzhe tam": invarianten TransitionRace -> v api otvet
-    'already', a ne ValueError/500. Inye nedopustimye perekhody — ValueError."""
+    """Валидация перехода с учётом гонки (P2-8). Переход в тот же статус
+    (два одновременных /finished: один выиграл между нашим чтением и UPDATE,
+    или мы видим его результат при первом же перечтении) — это не ошибка
+    логики, а штатное "уже там": инвариантен TransitionRace -> в api ответ
+    'already', а не ValueError/500. Иные недопустимые переходы — ValueError."""
     if cur == new_status:
-        raise TransitionRace(f"uzhe v {new_status}")
+        raise TransitionRace(f"уже в {new_status}")
     if new_status not in ALLOWED_TRANSITIONS.get(cur, set()):
         raise ValueError(f"Недопустимый переход статуса: {cur} -> {new_status}")
 
@@ -57,10 +57,10 @@ def transition(job_id: int, new_status: str, *, error: str | None = None,
                notify: bool = True,
                screenshot_path: str | None = None) -> Job:
     from sqlalchemy import update
-    # TOCTOU-gonku (check-then-act v odnoy transaktcii viden snapshot, no
-    # vtoroy kommit pereterayet pervy) zakryvaem uslovnym UPDATE ... WHERE
-    # status = :cur: esli paralel'nyy writer smenil status ranshe nas, rowcount
-    # = 0 i my podnimaem TransitionRace vmesto tishogo perepryedeleniya.
+    # TOCTOU-гонку (check-then-act в одной транзакции виден snapshot, но
+    # второй коммит перетрёт первый) закрываем условным UPDATE ... WHERE
+    # status = :cur: если параллельный writer сменил статус раньше нас, rowcount
+    # = 0 и мы поднимаем TransitionRace вместо тихого переопределения.
     for attempt in range(3):
         with get_session() as s:
             job = s.get(Job, job_id)
@@ -83,7 +83,7 @@ def transition(job_id: int, new_status: str, *, error: str | None = None,
                 .values(**sets))
             if res.rowcount == 0:
                 s.rollback()
-                continue  # paralel'nyy writer vyigral — perychitat' i provit' snova
+                continue  # параллельный writer выиграл — перечитать и проверить снова
             if event:
                 s.add(SessionEvent(job_id=job_id, event=event,
                                    detail=f"статус: {new_status}"))
@@ -93,7 +93,7 @@ def transition(job_id: int, new_status: str, *, error: str | None = None,
                         attempts=job.join_attempts)
             break
     else:
-        raise TransitionRace(f"job {job_id}: status ne dal pereiti v {new_status}")
+        raise TransitionRace(f"job {job_id}: статус не дал перейти в {new_status}")
     if new_status == "failed" and fail_reason and notify:
         NotifyService().enqueue_job_failed(
             job_id=snap["id"], topic=snap["topic"], meeting_id=snap["mid"],
@@ -147,9 +147,9 @@ def _notify_protocol_ready(job_id: int) -> None:
 def register_recording_finished(job_id: int, *, webm_path: str | None,
                                 duration_s: float | None,
                                 events: list[dict] | None = None) -> None:
-    """vypolnyaetsya pered transition(recording->processing): pishi audio_files + event-log.
-    Idempotenten po kind (salvage mozhet povtorit' finished posle smerti mezhdu
-    finalize i otvetom api) — vklad webm pishetsya odin raz."""
+    """выполняется перед transition(recording->processing): пиши audio_files + event-log.
+    Идемпотентен по kind (salvage может повторить finished после смерти между
+    finalize и ответом api) — вклад webm пишется один раз."""
     with get_session() as s:
         if webm_path and s.scalars(select(AudioFile).where(
                 AudioFile.job_id == job_id, AudioFile.kind == "webm")).first() is None:
@@ -165,9 +165,9 @@ def register_recording_finished(job_id: int, *, webm_path: str | None,
 
 
 def resume_after_reviews(job_id: int) -> bool:
-    """Vse utochneniya zakryty (otvet operatora ili taym-aut) -> vozvrat v
-    processing i zapusk LLM-analiza. Vozvraschaet False, esli ostalis' pending
-    review-request ili status ne pozvolyayet vozvrat v processing."""
+    """Все уточнения закрыты (ответ оператора или тайм-аут) -> возврат в
+    processing и запуск LLM-анализа. Возвращает False, если остались pending
+    review-request или статус не позволяет возврат в processing."""
     if not review_requests_resolved(job_id):
         return False
     with get_session() as s:
@@ -182,7 +182,7 @@ def resume_after_reviews(job_id: int) -> bool:
 
 
 def confirm_end_ttl_hours() -> float | None:
-    """Srok zhizni ssylki «Завершить запись»; <=0 — bez ogranicheniya."""
+    """Срок жизни ссылки «Завершить запись»; <=0 — без ограничения."""
     try:
         hours = float(os.environ.get("CONFIRM_END_TTL_HOURS", "48") or 48)
     except ValueError:
@@ -203,8 +203,8 @@ def confirm_end_is_expired(req: ConfirmEndRequest,
 
 
 def expire_confirm_end_requests() -> int:
-    """Maintenance: pending-confirm starshe TTL -> expired, ctoby starye
-    ssylki iz pisem ne mogli ostanovit' zapis' spustya dni."""
+    """Maintenance: pending-confirm старше TTL -> expired, чтобы старые
+    ссылки из писем не могли остановить запись спустя дни."""
     now = dt.datetime.now(dt.timezone.utc)
     n = 0
     with get_session() as s:
@@ -223,7 +223,7 @@ def expire_confirm_end_requests() -> int:
 
 
 def review_timeout_check() -> int:
-    """FT-28: neta otvetov po REVIEW_TIMEOUT_HOURS — publikuem s 'Golos N'."""
+    """FT-28: нет ответов по REVIEW_TIMEOUT_HOURS — публикуем с 'Голос N'."""
     hours = int(os.environ.get("REVIEW_TIMEOUT_HOURS", "48") or 48)
     now = dt.datetime.now(dt.timezone.utc)
     done = 0
@@ -247,13 +247,13 @@ def review_timeout_check() -> int:
                 j.note = "уточнение по тайм-ауту (FT-28): публикуем как определено"
                 ids.append(j.id)
         s.commit()
-    # 5.1: posle taym-atau LLM-analiz vse ravno vypolnyaetsya (nezavershonnyy
-    # protokol — ne rezultat); pri utochnenii "Golos N" imena ostayutsya kak est'.
+    # 5.1: после тайм-аута LLM-анализ всё равно выполняется (незавершённый
+    # протокол — не результат); при уточнении "Голос N" имена остаются как есть.
     for jid in ids:
         try:
             if resume_after_reviews(jid):
                 done += 1
-        except Exception:  # noqa: BLE001 — ne lonim maintenance
+        except Exception:  # noqa: BLE001 — не роняем maintenance
             pass
     return done
 
@@ -267,7 +267,7 @@ def review_requests_resolved(job_id: int) -> bool:
 
 
 def _heartbeat_age_s() -> float | None:
-    """Vozrast molotka web-bot (fayl na obshchem /data); None — fayla net."""
+    """Возраст heartbeat web-bot (файл на общем /data); None — файла нет."""
     import os
     from pathlib import Path
     hb = os.environ.get("WEBBOT_HEARTBEAT_FILE", "/data/web-bot.heartbeat")
@@ -279,19 +279,19 @@ def _heartbeat_age_s() -> float | None:
 
 
 def stalled_recording_watch() -> int:
-    """Watchdog zalishchayushchikh v `recording`: job bez novykh sobytiy dolshe
-    STALLED_RECORDING_MIN — oznachayet, chto zapisi bol'she net ni v rekordere,
-    ni v API (web-bot umer mezhdu finalize i POST /finished, /finished ne
-    doshyel, ili recorder molchit pri zhivoj stranice). Syryye segmenty mogut
-    lezat v /data/jobs/<id> — stavim job v salvage-ochered' web-bot: tot
-    peresoberet ih v final'nye fayly i soobschit finished (akaktivnuyu v tom
-    zhe processe zadachu sam propustit).
+    """Watchdog залипших в `recording`: job без новых событий дольше
+    STALLED_RECORDING_MIN — означает, что записи больше нет ни в рекордере,
+    ни в API (web-bot умер между finalize и POST /finished, /finished не
+    дошёл, или recorder молчит при живой странице). Сырые сегменты могут
+    лежать в /data/jobs/<id> — ставим job в salvage-очередь web-bot: тот
+    пересоберёт их в финальные файлы и сообщит finished (активную в том
+    же процессе задачу сам пропустит).
 
-    Vklad 'salvage_requested' pisetsya v zhurnal tol'ko pri uspeshnom enqueue
-    (pri nedostupnom redis marku ne pishem — taymer tishiny ne sbrosyetsya,
-    sleduyushchiy protih maintenance poprovit snova) i peremelaya taymer
-    tishiny, poproskolu sleduyushchaya popitka vozmozhna ne ranye etogo zhe
-    poroga — bez spam-a kazhdye 5 minut. Vozvraschaet chislo postavlennyh
+    Вклад 'salvage_requested' пишется в журнал только при успешном enqueue
+    (при недоступном redis метку не пишем — таймер тишины не сбросится,
+    следующий тик maintenance попробует снова) и перезапуская таймер
+    тишины, поскольку следующая попытка возможна не раньше этого же
+    порога — без спама каждые 5 минут. Возвращает число поставленных
     salvage."""
     import os
     minutes = int(os.environ.get("STALLED_RECORDING_MIN", "20") or 20)
@@ -322,7 +322,7 @@ def stalled_recording_watch() -> int:
                 continue
             hb_age = _heartbeat_age_s()
             if not jobs_launch.request_salvage(jid, "stalled_recording"):
-                continue  # redis nedostupen — marku ne pishem, taymer ne sbros
+                continue  # redis недоступен — метку не пишем, таймер не сброс
             s.add(SessionEvent(
                 job_id=jid, event="salvage_requested",
                 detail=f"watchdog: событий нет {int(quiet_min)} мин; heartbeat "
@@ -333,9 +333,9 @@ def stalled_recording_watch() -> int:
 
 
 def rerun_llm_analysis(job_id: int) -> bool:
-    """Ruchnoy perezapusk LLM-analiza (knopka v WEB): steno.md s itogovymi
-    imenami spikero + LLM strukturirovanie. Dostupno iz done/awaiting_llm.
-    Vozvraschaet False, esli status ne pozvolyayet perezapusk."""
+    """Ручной перезапуск LLM-анализа (кнопка в WEB): steno.md с итоговыми
+    именами спикеров + LLM структурирование. Доступно из done/awaiting_llm.
+    Возвращает False, если статус не позволяет перезапуск."""
     with get_session() as s:
         job = s.get(Job, job_id)
         if job is None:
@@ -345,8 +345,8 @@ def rerun_llm_analysis(job_id: int) -> bool:
         return False
     transition(job_id, "processing", event="llm_rerun")
     from .queue import enqueue_job
-    # dedupe: pendaushchayasya staraya popytka tova zhe joba zhdyot swoey
-    # ocheredi k LLM — vtoraya tushhe stavit nelzya (derzhalaby zamyok dvoyne)
+    # dedupe: пендинговая старая попытка того же job'а ждёт своей
+    # очереди к LLM — вторую туда же ставить нельзя (держала бы замок дважды)
     enqueue_job("structure", "mnema.worker.tasks.run_structure", job_id,
                 dedupe=True)
     return True
@@ -354,7 +354,7 @@ def rerun_llm_analysis(job_id: int) -> bool:
 
 # ---------------------------------------------------------------- P1-1: sweeper
 CONVEYOR_QUEUES = ("prep", "asr", "speaker", "structure")
-# func, kotoryye derzhat job v konveyere (args[0] == job_id)
+# func, которые держат job в конвейере (args[0] == job_id)
 CONVEYOR_FUNCS = ("run_orchestrate", "run_asr_text", "run_speaker_id",
                   "run_join", "run_structure", "run_asr_pipeline")
 
@@ -368,8 +368,8 @@ def _rq_connection():
 
 
 def _job_task_running(r, job_id: int) -> bool:
-    """Est' li活vaya/ozhidayushchaya RQ-zadacha konveyera dlya etogo joba
-    (queued|deferred|started). Fail-open pri sboyakh redis."""
+    """Есть ли живая/ожидающая RQ-задача конвейера для этого job'а
+    (queued|deferred|started). Fail-open при сбоях redis."""
     from rq import Queue
     from rq.job import Job
     from rq.registry import StartedJobRegistry
@@ -396,10 +396,10 @@ def _job_task_running(r, job_id: int) -> bool:
 
 
 def _requeue_failed(r, job_id: int) -> int:
-    """P3-14: FailedJobRegistry nikto ne chital — upavshie RQ-zadachi lezhali
-    tam vечno, a job visel v processing. Nahodim failed-zadachu konveyera po
-    job_id i stavim v ochered' snova (odna popytka; povtornyy pad vnov'
-    popadet syuda, do limita pererekhud)."""
+    """P3-14: FailedJobRegistry никто не читал — упавшие RQ-задачи лежали
+    там вечно, а job висел в processing. Находим failed-задачу конвейера по
+    job_id и ставим в очередь снова (одна попытка; повторный пад вновь
+    попадёт сюда, до лимита перезапусков)."""
     from rq.job import Job
     from rq.registry import FailedJobRegistry
     requeued = 0
@@ -413,7 +413,7 @@ def _requeue_failed(r, job_id: int) -> int:
             try:
                 j = Job.fetch(jid, connection=r)
             except Exception:  # noqa: BLE001
-                reg.remove(jid)  # syrom no: zadacha ischezla — chistaem ref
+                reg.remove(jid)  # странно, но: задача исчезла — чистим ref
                 continue
             if any(f in (j.func_name or "") for f in CONVEYOR_FUNCS) \
                     and list(j.args or [])[:1] == [job_id]:
@@ -421,14 +421,14 @@ def _requeue_failed(r, job_id: int) -> int:
                     reg.requeue(jid)
                     requeued += 1
                 except Exception:  # noqa: BLE001
-                    log.exception("failed registry: ne udalos' requeue %s", jid)
+                    log.exception("failed registry: не удалось requeue %s", jid)
     return requeued
 
 
 def stalled_launching_watch() -> int:
-    """Watchdog dlya 'launching': web-bot mog upast' do POST recording —
-    job navsegda zavisaet v aktivnom statuse i blokiruet deploy-guard.
-    Po istechenii LAUNCHING_STALL_MIN (30) stavim stop i perevodim v failed."""
+    """Watchdog для 'launching': web-bot мог упасть до POST recording —
+    job навсегда зависает в активном статусе и блокирует deploy-guard.
+    По истечении LAUNCHING_STALL_MIN (30) ставим stop и переводим в failed."""
     try:
         minutes = float(os.environ.get("LAUNCHING_STALL_MIN", "30") or 30)
     except ValueError:
@@ -453,33 +453,33 @@ def stalled_launching_watch() -> int:
                 continue
         try:
             jobs_launch.request_stop(jid, reason="launch_timeout")
-        except Exception:  # noqa: BLE001 — stop ne kritichen dlya perevoda
+        except Exception:  # noqa: BLE001 — stop не критичен для перевода
             pass
         try:
             transition(jid, "failed", fail_reason="launch_timeout",
                        event="launch_stalled",
                        error=f"запуск не подтвердился за {int(minutes)} мин")
             n += 1
-        except Exception:  # noqa: BLE001 — status uzhe smenilsya
+        except Exception:  # noqa: BLE001 — статус уже сменился
             pass
     return n
 
 
 def stalled_processing_watch() -> dict:
-    """P1-1: zalishchie `processing`. V pute shod pered nim (web-bot umer —
-    sm. stalled_recording_watch), no esli ASR/Diar/LLM-jezhik umer vmeste s
-    worker-konteynerom (OOM, deploy poseredine obraabotki), job visel v
-    processing beskonechno: ochered' pustaya, nikto ego ne tronet.
+    """P1-1: залипшие `processing`. В пути шёл перед ним (web-bot умер —
+    см. stalled_recording_watch), но если ASR/Diar/LLM-ежик упал вместе с
+    worker-контейнером (OOM, deploy посередине обработки), job висел в
+    processing бесконечно: очередь пустая, никто его не тронет.
 
-    Algoritm (kazhdiy maintenance tick):
-      1. job v processing bez novykh sobytiy dolshe PROCESSING_STALL_MIN;
-      2. esli v FailedJobRegistry est' upavshaya zadacha etogo joba — requeue
-         (eto vozzhivyayet bez poteri progressa vetok);
-      3. inache, esli v ocheredyah/started nichego net — polnyy re-enqueue
-         run_orchestrate (prep/VAD/segm idempotentny, HT-2);
-      4. posle MAX_REQUEUES perekhudov — failed (stalled_processing), s
-         uedomleniem: bessmyslenno gonyat' konveyer, kotoryy padayet kazhdyy
-          raz. Vozvraschat dict s chislami deystviy."""
+    Алгоритм (каждый maintenance tick):
+      1. job в processing без новых событий дольше PROCESSING_STALL_MIN;
+      2. если в FailedJobRegistry есть упавшая задача этого job'а — requeue
+         (это воскрешает без потери прогресса веток);
+      3. иначе, если в очередях/started ничего нет — полный re-enqueue
+         run_orchestrate (prep/VAD/сегм идемпотентны, HT-2);
+      4. после MAX_REQUEUES перезапусков — failed (stalled_processing), с
+         уведомлением: бессмысленно гонять конвейер, который падает каждый
+          раз. Возвращать dict с числами действий."""
     minutes = int(os.environ.get("PROCESSING_STALL_MIN", "120") or 120)
     max_requeues = int(os.environ.get("PROCESSING_MAX_REQUEUES", "3") or 3)
     now = dt.datetime.now(dt.timezone.utc)
@@ -491,7 +491,7 @@ def stalled_processing_watch() -> dict:
         return out
     try:
         r = _rq_connection()
-    except Exception:  # noqa: BLE001 — redis net: proveryat' nechem, zhdem tik
+    except Exception:  # noqa: BLE001 — redis нет: проверять нечем, ждём тик
         return out
     from .queue import enqueue_job, get_queue
     _, mode = get_queue("prep")
@@ -517,7 +517,7 @@ def stalled_processing_watch() -> dict:
                 SessionEvent.event.in_(("processing_requeued_failed",
                                         "processing_requeued_full")))).all())
         if _job_task_running(r, jid):
-            continue  # konveyer zhiv (dolgiy ASR/LLM) — ne vmeshivaemsya
+            continue  # конвейер жив (долгий ASR/LLM) — не вмешиваемся
         if n_sweeps >= max_requeues:
             actions.append((jid, "fail"))
             continue
@@ -525,8 +525,8 @@ def stalled_processing_watch() -> dict:
             actions.append((jid, "failed"))
             continue
         actions.append((jid, "full"))
-    # deystviya s prirostochnymi perekhodami — vne chitaushchey sessii
-    # (transition otkryvaet svoyu; SQLite ne lyubit overlapping transaksii)
+    # действия с переходами — вне читающей сессии
+    # (transition открывает свою; SQLite не любит overlapping транзакции)
     for jid, kind in actions:
         if kind == "fail":
             try:
@@ -535,17 +535,17 @@ def stalled_processing_watch() -> dict:
                            event="processing_swept_out")
                 out["failed"] += 1
             except (ValueError, TransitionRace):
-                pass  # paralel'nyy writer uzhe zavyershil — otstupaem
+                pass  # параллельный writer уже завершил — отступаем
             continue
         if kind == "failed":
             event, detail = ("processing_requeued_failed",
-                             "sweeper: upavshaya RQ-zadacha ponyata v ochered'")
+                             "sweeper: упавшая RQ-задача поднята в очередь")
             out["requeued_failed"] += 1
         else:
             enqueue_job("prep", "mnema.worker.tasks.run_orchestrate", jid,
                         dedupe=True)
             event, detail = ("processing_requeued_full",
-                             "sweeper: konveyer pust, polnyy re-enqueue")
+                             "sweeper: конвейер пуст, полный re-enqueue")
             out["requeued_full"] += 1
         with get_session() as s:
             s.add(SessionEvent(job_id=jid, event=event, detail=detail))
@@ -554,10 +554,10 @@ def stalled_processing_watch() -> dict:
 
 
 def retention_purge() -> int:
-    """P2-6: RETENTION_DAYS — chistka terminal'nyh jobov starshe N dney
-    (done/failed/cancelled) BDD + faily /data/jobs/<id>. 0 = vyklucheno.
-    Pak 50 za tick, chtoby ne blokirovat' maintenance dolgoy transakciey.
-    Roditeli so соhranёnnymi det'mi-split propuskayutsya (FK whole)."""
+    """P2-6: RETENTION_DAYS — чистка терминальных job'ов старше N дней
+    (done/failed/cancelled) БД + файлы /data/jobs/<id>. 0 = выключено.
+    Пак 50 за tick, чтобы не блокировать maintenance долгой транзакцией.
+    Родители с сохранёнными детьми-split пропускаются (FK whole)."""
     import os
     import shutil
     from pathlib import Path
@@ -613,8 +613,8 @@ def retention_purge() -> int:
                 pass
             s.delete(j)
             purged += 1
-        # Ne tol'ko joby: zhurnal pisem, health-cron i fallback-komandy
-        # zhivut v otdel'nyh tablitsah i ranshe rosli vechno.
+        # Не только job'ы: журнал писем, health-cron и fallback-команды
+        # живут в отдельных таблицах и раньше росли вечно.
         for n in s.scalars(select(Notification).where(
                 Notification.created_ts < cutoff,
                 Notification.status.in_(("sent", "error", "suppressed",
@@ -634,5 +634,5 @@ def retention_purge() -> int:
             s.delete(ce)
         s.commit()
     if purged:
-        log.info("retention: udaleno jobov starshe %s dney: %s", days, purged)
+        log.info("retention: удалено job'ов старше %s дней: %s", days, purged)
     return purged

@@ -28,7 +28,7 @@
  <td>{{ p.sample_paths|length if p.sample_paths else 0 }}</td>
  <td>{{ 'Есть' if p.consent_ts else 'Нет' }}</td>
  <td class="muted" id="stats_{{ p.id }}">{{ stats_text(p.match_stats) }}</td>
- <td class="nowrap">
+ <td class="actions-cell">
    <button type="button" onclick="toggleDetails({{ p.id }})">Кластеры и эталоны</button>
    <button type="button" title="Пересобрать эталон и заново опознать все встречи человека (выполнит worker)"
            onclick="reverify({{ p.id }})">Перепроверить</button>

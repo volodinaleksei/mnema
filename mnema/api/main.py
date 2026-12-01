@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ..core import registry
 from ..core.capabilities import capability_status
@@ -104,6 +104,22 @@ async def _lifespan(_app: FastAPI):
 app = FastAPI(title="Mnema", version="0.1.0", lifespan=_lifespan)
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+
+def _pending_reviews_count() -> int:
+    """Chislo ozhidayushchih utochneniy — schetchik v bokevom menю (base.html).
+
+    Menю ne dolzhno padat' iz-za BDD: lyubaya oshibka -> 0 (badge ne pokazyvaetsya).
+    """
+    try:
+        with get_session() as s:
+            return int(s.scalar(select(func.count()).select_from(ReviewRequest)
+                                .where(ReviewRequest.status == "pending")) or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+templates.env.globals["pending_reviews_count"] = _pending_reviews_count
 
 
 def _custom_openapi():

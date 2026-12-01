@@ -66,14 +66,16 @@
   <p class="muted">Загрузите видео/аудио прошедшей встречи (можно несколько ГБ). Будет создана встреча, извлечена аудиодорожка и запущен полный анализ с распознаванием людей.</p>
   <a href="/jobs/upload"><button type="button" class="primary">Загрузить запись…</button></a>
 </div>
-<p class="muted">Фильтр по статусу:
-  <a href="/jobs">все</a> ·
-  <a href="/jobs?status=scheduled">запланированные</a> ·
-  <a href="/jobs?status=recording">идёт запись</a> ·
-  <a href="/jobs?status=done">завершённые</a> ·
-  <a href="/jobs?status=uploading">загрузка</a> ·
-  <a href="/jobs?status=failed">с ошибкой</a>
-</p>
+{% set f = request.query_params.get('status') or '' %}
+<div class="filters">
+  <span>Статус:</span>
+  <a href="/jobs" class="{{ 'active' if not f }}">все</a>
+  <a href="/jobs?status=scheduled" class="{{ 'active' if f == 'scheduled' }}">запланированные</a>
+  <a href="/jobs?status=recording" class="{{ 'active' if f == 'recording' }}">идёт запись</a>
+  <a href="/jobs?status=done" class="{{ 'active' if f == 'done' }}">завершённые</a>
+  <a href="/jobs?status=uploading" class="{{ 'active' if f == 'uploading' }}">загрузка</a>
+  <a href="/jobs?status=failed" class="{{ 'active' if f == 'failed' }}">с ошибкой</a>
+</div>
 <div class="table-wrap">
 <table>
 <tr><th>№</th><th>Тема</th><th>Встреча Zoom</th><th>Начало (МСК)</th><th>Статус</th><th></th></tr>
@@ -85,7 +87,7 @@
  <td>{% if j.status in ('scheduled','launching','recording','processing','uploading') %}
     <button hx-post="/jobs/{{ j.id }}/cancel" hx-on="click: location.reload()">Отменить</button>{% endif %}
  {% if j.status in ('launching','recording') %}
-    <button hx-post="/jobs/{{ j.id }}/leave" hx-confirm="Бот выйдет из созвона, запись будет обработана. Завершить встречу?" hx-on="click: location.reload()">Выйти из созвона</button>{% endif %}</td>
+    <button hx-post="/jobs/{{ j.id }}/leave" title="Выйти из созвона: запись будет обработана" hx-confirm="Бот выйдет из созвона, запись будет обработана. Завершить встречу?" hx-on="click: location.reload()">Выйти</button>{% endif %}</td>
 </tr>
 {% else %}
 <tr><td colspan="6" class="muted">Встреч пока нет</td></tr>

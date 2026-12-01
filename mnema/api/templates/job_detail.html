@@ -54,7 +54,7 @@
     {% elif job.source == 'split' %}
     <tr><th>Тип</th><td><a href="/jobs/{{ job.parent_job_id }}">Часть разделённой встречи #{{ job.parent_job_id }}</a></td></tr>
     {% else %}
-    <tr><th>Встреча Zoom</th><td>{{ job.zoom_meeting_id }}</td></tr>
+    <tr><th>Встреча Zoom</th><td>{{ job.zoom_meeting_id or '—' }}</td></tr>
     {% endif %}
     <tr><th>Статус</th><td>{{ badge(job.status) }}</td></tr>
     {% if job.source != 'upload' %}<tr><th>Пароль</th><td>{{ 'задан (скрыт)' if pwd_present else 'не задан' }}</td></tr>{% endif %}

@@ -45,19 +45,37 @@ body{margin:0;background:var(--bg);color:var(--text);
 a{color:var(--accent);text-decoration:none}
 a:hover{text-decoration:underline}
 
-.topbar{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:1.4rem;
-  padding:.7rem 1.4rem;background:var(--nav-bg);border-bottom:1px solid var(--border);flex-wrap:wrap}
+/* ---- каркас: левый сайдбар + контент ---- */
+.layout{display:grid;grid-template-columns:236px minmax(0,1fr);min-height:100vh}
+.sidebar{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:.2rem;
+  background:var(--nav-bg);border-right:1px solid var(--border);padding:1rem .7rem;
+  overflow-y:auto;scrollbar-width:thin;z-index:40}
 .brand{display:flex;align-items:center;gap:.55rem;color:#fff;font-weight:700;font-size:1.05rem;letter-spacing:.02em}
 .brand-mark{width:32px;height:32px;border-radius:50%;object-fit:cover;flex:0 0 auto}
-.topbar nav{display:flex;gap:.2rem;flex-wrap:wrap;flex:1}
-.topbar nav a{color:#c6cfdd;padding:.35rem .7rem;border-radius:.5rem;font-size:.92rem}
-.topbar nav a:hover{background:rgba(255,255,255,.08);color:#fff;text-decoration:none}
-.theme-toggle{display:inline-flex;align-items:center;gap:.45rem;background:rgba(255,255,255,.08);
-  border:1px solid rgba(255,255,255,.15);color:#dfe6f0;border-radius:2rem;padding:.3rem .8rem;
-  font-size:.85rem;cursor:pointer}
+.sidebar .brand{padding:.2rem .55rem 1.1rem}
+.sidebar nav{display:flex;flex-direction:column;gap:.12rem;flex:1}
+.nav-group{margin:.7rem 0 .15rem;padding:0 .6rem;font-size:.7rem;font-weight:600;
+  text-transform:uppercase;letter-spacing:.09em;color:var(--text-faint)}
+.sidebar nav a{display:flex;align-items:center;gap:.55rem;color:#c6cfdd;padding:.48rem .6rem;
+  border-radius:.5rem;font-size:.92rem;border-left:3px solid transparent;line-height:1.3}
+.sidebar nav a:hover{background:rgba(255,255,255,.08);color:#fff;text-decoration:none}
+.sidebar nav a.active{background:var(--accent-soft);color:#fff;border-left-color:var(--accent);font-weight:600}
+.sidebar nav a:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
+.nav-count{margin-left:auto;background:var(--warn-soft);color:var(--warn);border-radius:2rem;
+  font-size:.74rem;font-weight:700;padding:0 .45rem;line-height:1.35rem;min-width:1.35rem;text-align:center}
+.sidebar-foot{margin-top:auto;padding-top:.8rem;border-top:1px solid var(--border-soft);
+  display:flex;flex-direction:column;gap:.55rem}
+.sidebar-foot .muted{color:var(--text-faint);font-size:.75rem;padding:0 .55rem}
+.theme-toggle{display:inline-flex;align-items:center;justify-content:center;gap:.45rem;
+  background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.15);color:#dfe6f0;
+  border-radius:2rem;padding:.35rem .8rem;font-size:.85rem;cursor:pointer}
 .theme-toggle:hover{background:rgba(255,255,255,.15)}
+.nav-backdrop{display:none}
+.mobilebar{display:none}
+.nav-toggle{background:transparent;border:1px solid rgba(255,255,255,.15);color:#dfe6f0;
+  font-size:1.05rem;line-height:1;padding:.35rem .6rem;border-radius:.5rem}
 
-main{max-width:1150px;margin:1.4rem auto;padding:0 1.2rem}
+main{width:100%;max-width:1440px;margin:0 auto;padding:1.5rem 2rem 3rem}
 h2{font-size:1.45rem;font-weight:700;margin:0 0 1.1rem;letter-spacing:-.01em}
 h3{font-size:1.02rem;font-weight:650;margin:0 0 .8rem}
 
@@ -149,9 +167,40 @@ progress{width:100%;height:10px;accent-color:var(--accent)}
 .badge.stage-skipped{background:var(--neutral-soft);color:var(--text-faint)}
 .rerun-llm-btn{padding:.1rem .6rem;font-size:.75rem;border-radius:2rem}
 
+input[type="file"]{padding:.32rem .45rem;cursor:pointer;max-width:100%}
+input[type="file"]::file-selector-button{margin-right:.6rem;padding:.38rem .8rem;border-radius:.5rem;
+  border:1px solid var(--border);background:var(--bg-hover);color:var(--text);font:inherit;
+  font-size:.85rem;cursor:pointer}
+input[type="file"]::file-selector-button:hover{border-color:var(--accent);color:var(--accent)}
+
+.filters{display:flex;flex-wrap:wrap;gap:.35rem;align-items:center;margin:.2rem 0 1rem;font-size:.85rem}
+.filters>span{color:var(--text-muted)}
+.filters a{padding:.25rem .7rem;border-radius:2rem;border:1px solid var(--border-soft);
+  background:var(--bg-elev);color:var(--text-muted)}
+.filters a:hover{text-decoration:none;border-color:var(--accent);color:var(--text)}
+.filters a.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);font-weight:600}
+
+@media (max-width:900px){
+  .layout{grid-template-columns:minmax(0,1fr)}
+  .mobilebar{display:flex;align-items:center;gap:.6rem;position:sticky;top:0;z-index:30;
+    padding:.55rem .9rem;background:var(--nav-bg);border-bottom:1px solid var(--border)}
+  .mobilebar .brand{font-size:1rem}
+  .mobilebar .brand-mark{width:26px;height:26px}
+  .sidebar{position:fixed;top:0;bottom:0;left:0;width:min(82vw,290px);transform:translateX(-100%);
+    transition:transform .2s ease;border-right:1px solid var(--border);box-shadow:var(--shadow)}
+  body.nav-open .sidebar{transform:none}
+  .nav-backdrop{display:block;position:fixed;inset:0;z-index:35;background:rgba(0,0,0,.5);
+    opacity:0;pointer-events:none;transition:opacity .2s}
+  body.nav-open .nav-backdrop{opacity:1;pointer-events:auto}
+  body.nav-open{overflow:hidden}
+  main{padding:1rem .9rem 2.5rem;min-width:0;max-width:100%}
+  .card{min-width:0}
+  .table-wrap{max-width:100%}
+  input,select,textarea{max-width:100%}
+}
 @media (max-width:640px){
-  .topbar{gap:.6rem;padding:.6rem .8rem}
-  main{padding:0 .8rem}
+  main{padding:1rem .8rem 2.5rem}
+  td.nowrap{white-space:normal}
 }
 input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor:pointer}
 /* Группировка начала и конца встречи в один контрол диапазона */
@@ -204,6 +253,8 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor
 .mt-lg{margin-top:.7rem}
 .mt-xl{margin-top:.8rem}
 .nowrap{white-space:nowrap}
+.actions-cell{white-space:normal}
+.actions-cell button,.actions-cell .btn{margin:0 .3rem .3rem 0}
 .hidden{display:none!important}
 .form-row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
 .form-row+.form-row{margin-top:.7rem}
@@ -230,21 +281,37 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor
 </head>
 <body>
 <div class="toast-wrap" id="toasts" aria-live="polite"></div>
-<header class="topbar">
-  <div class="brand"><img class="brand-mark" src="/static/mnema-256.png" alt="Mnema">Mnema</div>
-  <nav>
-    <a href="/">Панель управления</a>
-    <a href="/jobs">Встречи</a>
-    <a href="/protocols">Протоколы</a>
-    <a href="/reviews">Уточнения</a>
-    <a href="/voices">Реестр голосов</a>
-    <a href="/health" target="_blank">Состояние системы</a>
-  </nav>
-  <button class="theme-toggle" id="themeToggle" type="button" title="Переключить тему">
-    <span id="themeIcon">☀️</span><span id="themeLabel">Светлая тема</span>
-  </button>
+{% set path = request.url.path if request else '/' %}
+{% set pending_n = pending_reviews_count() if pending_reviews_count is defined else 0 %}
+<div class="nav-backdrop" id="navBack"></div>
+<header class="mobilebar">
+  <button class="nav-toggle" id="navToggle" type="button" aria-label="Открыть меню"
+          aria-controls="sidebarNav" aria-expanded="false">☰</button>
+  <div class="brand"><img class="brand-mark" src="/static/mnema-256.png" alt="">Mnema</div>
 </header>
-<main>{% block content %}{% endblock %}</main>
+<div class="layout">
+  <aside class="sidebar" id="sidebarNav">
+    <div class="brand"><img class="brand-mark" src="/static/mnema-256.png" alt="Mnema">Mnema</div>
+    <nav aria-label="Основная навигация">
+      <div class="nav-group">Обзор</div>
+      <a href="/" class="{{ 'active' if path == '/' }}"{% if path == '/' %} aria-current="page"{% endif %}>Панель управления</a>
+      <div class="nav-group">Работа</div>
+      <a href="/jobs" class="{{ 'active' if path.startswith('/jobs') }}"{% if path.startswith('/jobs') %} aria-current="page"{% endif %}>Встречи</a>
+      <a href="/protocols" class="{{ 'active' if path.startswith('/protocols') }}"{% if path.startswith('/protocols') %} aria-current="page"{% endif %}>Протоколы</a>
+      <a href="/reviews" class="{{ 'active' if path.startswith('/reviews') }}"{% if path.startswith('/reviews') %} aria-current="page"{% endif %}>Уточнения{% if pending_n %}<span class="nav-count" title="Ожидают уточнения">{{ pending_n }}</span>{% endif %}</a>
+      <div class="nav-group">Настройка</div>
+      <a href="/voices" class="{{ 'active' if path.startswith('/voices') }}"{% if path.startswith('/voices') %} aria-current="page"{% endif %}>Реестр голосов</a>
+      <a href="/health" target="_blank" rel="noopener" class="{{ 'active' if path.startswith('/health') }}"{% if path.startswith('/health') %} aria-current="page"{% endif %}>Состояние системы</a>
+    </nav>
+    <div class="sidebar-foot">
+      <button class="theme-toggle" id="themeToggle" type="button" title="Переключить тему">
+        <span id="themeIcon">☀️</span><span id="themeLabel">Светлая тема</span>
+      </button>
+      <span class="muted">Mnema · <a href="/docs" target="_blank" rel="noopener">API /docs</a></span>
+    </div>
+  </aside>
+  <main>{% block content %}{% endblock %}</main>
+</div>
 <script>
 // Единый компонент сообщений: toast(text, kind) — success|warn|error (по умолчанию info-акцент).
 // Взаимодействия-подтверждения (удаление, перезапуск) остаются на confirm().
@@ -275,6 +342,24 @@ window.toast=function(text,kind){
     render();
   });
   render();
+})();
+</script>
+<script>
+// Mobil'nyy sadzhebar: gamburger otkryvaet men'yu-panel' pover konspekta.
+(function(){
+  var body=document.body, btn=document.getElementById('navToggle'),
+      back=document.getElementById('navBack');
+  if(!btn) return;
+  function setOpen(open){
+    body.classList.toggle('nav-open', open);
+    btn.setAttribute('aria-expanded', open?'true':'false');
+  }
+  btn.addEventListener('click',function(){ setOpen(!body.classList.contains('nav-open')); });
+  if(back) back.addEventListener('click',function(){ setOpen(false); });
+  document.addEventListener('keydown',function(e){ if(e.key==='Escape') setOpen(false); });
+  document.querySelectorAll('#sidebarNav nav a').forEach(function(a){
+    a.addEventListener('click',function(){ setOpen(false); });
+  });
 })();
 </script>
 <script>

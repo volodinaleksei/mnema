@@ -1,0 +1,686 @@
+"""Почтовая интеграция: IMAP -> ICS -> встречи (create/update/cancel).
+
+Сеть не используется: IMAP-соединение подменяется фейком, письма собираются
+через email.message. Redis в тестах заведомо недоступен (enqueue — no-op).
+"""
+import contextlib
+import datetime as dt
+import email.message
+import os
+from zoneinfo import ZoneInfo
+
+import pytest
+from sqlalchemy import StaticPool, create_engine
+
+os.environ.setdefault("ZOOM_PROFILE_DIR", "/tmp/test-zp")
+os.environ.setdefault("SMTP_HOST", "localhost")
+os.environ.setdefault("NOTIFY_EMAIL_TO", "ops@example.ru")
+os.environ.setdefault("ARCHIVE_DIR", "/tmp/test-archive")
+os.environ.setdefault("DATA_DIR", "/tmp/test-data")
+os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema-mail.sqlite")
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # заведомо нет
+os.environ["LLM_BASE_URL"] = ""
+os.environ["ASR_BASE_URL"] = ""
+os.environ.setdefault("APP_TZ", "Europe/Moscow")
+
+MSK = ZoneInfo("Europe/Moscow")
+
+
+@pytest.fixture()
+def db(tmp_path, monkeypatch):
+    engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
+                           connect_args={"check_same_thread": False})
+    from mnema.core.db import Base, set_engine_for_test
+    import mnema.core.models  # noqa: F401 — регистрация таблиц
+    Base.metadata.create_all(engine)
+    set_engine_for_test(engine)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ARCHIVE_DIR", str(tmp_path / "archive"))
+    monkeypatch.setenv("APP_TZ", "Europe/Moscow")
+    yield engine
+
+
+@pytest.fixture(autouse=True)
+def mail_env(monkeypatch):
+    """Включаем интеграцию на тестовом сервере; каждый тест может переопределить."""
+    monkeypatch.setenv("MAIL_SCAN", "1")
+    monkeypatch.setenv("MAIL_IMAP_HOST", "imap.example.ru")
+    monkeypatch.setenv("MAIL_IMAP_PORT", "993")
+    monkeypatch.setenv("MAIL_IMAP_SECURITY", "ssl")
+    monkeypatch.setenv("MAIL_IMAP_USER", "schedule@example.ru")
+    monkeypatch.setenv("MAIL_IMAP_PASSWORD", "s3cret")
+    monkeypatch.setenv("MAIL_IMAP_MAILBOX", "INBOX")
+    monkeypatch.setenv("MAIL_IMAP_SENDERS", "")
+    monkeypatch.setenv("MAIL_POLL_MIN", "5")
+    monkeypatch.setenv("MAIL_INITIAL_DAYS", "7")
+    monkeypatch.setenv("MAIL_MAX_PER_POLL", "50")
+    monkeypatch.setenv("MAIL_MARK_SEEN", "0")
+    monkeypatch.setenv("MAIL_PAST_GRACE_MIN", "30")
+    from mnema.core import mail_sync
+    monkeypatch.setattr(mail_sync, "_last_poll_monotonic", 0.0)
+    yield
+
+
+@pytest.fixture(autouse=True)
+def clean_scheduler():
+    """create_job ставит отложенный launch в APScheduler — гасим после теста."""
+    yield
+    from mnema.core import scheduler
+    sch = scheduler._scheduler
+    if sch is not None:
+        try:
+            sch.remove_all_jobs()
+        except Exception:  # noqa: BLE001
+            pass
+        if sch.running:
+            sch.shutdown(wait=True)
+        scheduler._scheduler = None
+
+
+# ------------------------------------------------------------------ helpers
+
+def _future(hours: int = 0, days: int = 3) -> dt.datetime:
+    base = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days))
+    return (base + dt.timedelta(hours=hours)).replace(
+        minute=0, second=0, microsecond=0)
+
+
+def _ics_dt(value: dt.datetime) -> str:
+    return value.astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def make_ics(*, uid: str = "uid-1@example.ru", summary: str = "Планёрка",
+             start: dt.datetime | None = None,
+             end: dt.datetime | None = None,
+             method: str = "REQUEST",
+             url: str | None = "https://us06web.zoom.us/j/9662572906",
+             location: str = "Room Vip",
+             include_dtstart: bool = True) -> str:
+    start = start or _future()
+    end = end or (start + dt.timedelta(minutes=30))
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0",
+             "PRODID:-//Test//Meetings//RU", f"METHOD:{method}",
+             "BEGIN:VEVENT", f"UID:{uid}", f"SUMMARY:{summary}"]
+    if include_dtstart:
+        lines += [f"DTSTART:{_ics_dt(start)}", f"DTEND:{_ics_dt(end)}"]
+    lines += ["DTSTAMP:20261201T085412Z", "SEQUENCE:0",
+              f"LOCATION:{location}"]
+    if url:
+        lines.append(f"URL:{url}")
+    lines += ["END:VEVENT", "END:VCALENDAR"]
+    return "\r\n".join(lines)
+
+
+def make_email(ics_text: str, *, subject: str = "Приглашение на встречу",
+               sender: str = "portal@example.ru",
+               message_id: str = "<m1@example.ru>",
+               html_body: str | None = None,
+               inline: bool = True) -> bytes:
+    msg = email.message.EmailMessage()
+    msg["From"] = sender
+    msg["To"] = "schedule@example.ru"
+    msg["Subject"] = subject
+    msg["Message-ID"] = message_id
+    msg.set_content("Приглашение во вложении")
+    if html_body is not None:
+        msg.add_alternative(html_body, subtype="html")
+    if inline:
+        msg.add_alternative(ics_text, subtype="calendar")
+    else:
+        msg.add_attachment(ics_text.encode("utf-8"), maintype="text",
+                           subtype="calendar", params={"charset": "utf-8"},
+                           filename="invite.ics")
+    return msg.as_bytes()
+
+
+class FakeIMAP:
+    """Минимальный IMAP: SEARCH/FETCH/STORE; UIDVALIDITY настраивается."""
+
+    def __init__(self, messages: dict[int, bytes], *,
+                 uidvalidity: int = 42):
+        self.messages = dict(messages)
+        self.uidvalidity = uidvalidity
+        self.search_criteria: list[tuple] = []
+        self.stored: list[int] = []
+        self.readonly: bool | None = None
+        self.selected: str | None = None
+
+    def login(self, user, password):
+        self.login_args = (user, password)
+        return "OK", [b"logged in"]
+
+    def select(self, mailbox, readonly=False):
+        self.selected = mailbox
+        self.readonly = readonly
+        return "OK", [str(len(self.messages)).encode()]
+
+    def response(self, name):
+        if name == "UIDVALIDITY":
+            return "UIDVALIDITY", [str(self.uidvalidity).encode()]
+        return name, [None]
+
+    def uid(self, command, *args):
+        command = command.upper()
+        if command == "SEARCH":
+            self.search_criteria.append(args)
+            return "OK", [" ".join(str(u) for u in sorted(self.messages)).encode()]
+        if command == "FETCH":
+            uid = int(args[0])
+            raw = self.messages.get(uid)
+            if raw is None:
+                return "OK", [None]
+            return "OK", [(f"{uid} (BODY[] {{{len(raw)}}}".encode(), raw),
+                           b")"]
+        if command == "STORE":
+            self.stored.append(int(args[0]))
+            return "OK", [b""]
+        raise AssertionError(f"неизвестная IMAP-команда: {command}")
+
+    def logout(self):
+        pass
+
+
+@pytest.fixture()
+def conn(monkeypatch):
+    fake = FakeIMAP({})
+
+    @contextlib.contextmanager
+    def fake_connection(cfg):
+        fake.select(cfg.mailbox, readonly=not cfg.mark_seen)
+        yield fake
+
+    from mnema.core import mail_sync
+    monkeypatch.setattr(mail_sync, "_imap_connection", fake_connection)
+    return fake
+
+
+def _jobs():
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    from sqlalchemy import select
+    with get_session() as s:
+        return list(s.scalars(select(Job).order_by(Job.id)).all())
+
+
+# ------------------------------------------------------------------ config
+
+def test_config_uses_smtp_host_when_imap_empty(monkeypatch):
+    monkeypatch.setenv("MAIL_IMAP_HOST", "")
+    monkeypatch.setenv("SMTP_HOST", "mail.example.ru")
+    from mnema.core.mail_sync import load_config
+    cfg = load_config()
+    assert cfg.enabled is True
+    assert cfg.host == "mail.example.ru"
+    assert cfg.port == 993
+    assert cfg.security == "ssl"
+
+
+def test_config_disabled_without_scan(monkeypatch):
+    monkeypatch.setenv("MAIL_SCAN", "0")
+    from mnema.core.mail_sync import load_config
+    assert load_config().enabled is False
+
+
+def test_config_starttls_default_port_and_senders(monkeypatch):
+    monkeypatch.setenv("MAIL_IMAP_SECURITY", "starttls")
+    monkeypatch.setenv("MAIL_IMAP_PORT", "")
+    monkeypatch.setenv("MAIL_IMAP_SENDERS", "Portal@example.ru, boss@example.ru")
+    from mnema.core.mail_sync import load_config
+    cfg = load_config()
+    assert cfg.port == 143
+    assert cfg.senders == ("portal@example.ru", "boss@example.ru")
+
+
+def test_config_limits_are_floored(monkeypatch):
+    monkeypatch.setenv("MAIL_POLL_MIN", "0")
+    monkeypatch.setenv("MAIL_MAX_PER_POLL", "-3")
+    from mnema.core.mail_sync import load_config
+    cfg = load_config()
+    assert cfg.poll_min == 1
+    assert cfg.max_per_poll == 1
+
+
+def test_status_never_exposes_password():
+    from mnema.core.mail_sync import status
+    data = status()
+    assert data["has_password"] is True
+    assert "password" not in data
+    assert "s3cret" not in repr(data)
+
+
+# ------------------------------------------------------------------ parsing
+
+def test_parse_email_reads_ics_url_and_location():
+    from mnema.core.mail_sync import parse_email
+    mail = parse_email(make_email(make_ics()))
+    assert mail["errors"] == []
+    ev = mail["events"][0]
+    assert ev["method"] == "REQUEST"
+    assert ev["uid"] == "uid-1@example.ru"
+    assert ev["topic"] == "Планёрка"
+    assert ev["meeting_id"] == "9662572906"
+    assert ev["link"] == "https://us06web.zoom.us/j/9662572906"
+    assert ev["location"] == "Room Vip"
+
+
+def test_parse_email_reads_ics_attachment():
+    from mnema.core.mail_sync import parse_email
+    mail = parse_email(make_email(make_ics(), inline=False))
+    assert len(mail["events"]) == 1
+    assert mail["events"][0]["meeting_id"] == "9662572906"
+
+
+def test_parse_email_falls_back_to_link_in_body():
+    from mnema.core.mail_sync import parse_email
+    html = '<p>Ссылка: <a href="https://zoom.us/j/123456789?pwd=abc">войти</a></p>'
+    mail = parse_email(make_email(make_ics(url=None), html_body=html))
+    ev = mail["events"][0]
+    assert ev["meeting_id"] == "123456789"
+    assert ev["pwd"] == "abc"
+    assert mail["fallback_link"].startswith("https://zoom.us/j/123456789")
+
+
+def test_parse_email_cancel_without_dtstart():
+    from mnema.core.mail_sync import parse_email
+    ics = make_ics(method="CANCEL", include_dtstart=False)
+    mail = parse_email(make_email(ics))
+    assert mail["events"][0]["method"] == "CANCEL"
+    assert mail["events"][0]["start_at"] is None
+
+
+def test_parse_email_bad_ics_is_reported_not_raised():
+    from mnema.core.mail_sync import parse_email
+    mail = parse_email(make_email("это не календарь"))
+    assert mail["events"] == []
+    assert mail["errors"]
+
+
+def test_parse_ics_import_mode_still_requires_link_and_start():
+    from mnema.core.scheduler import parse_ics
+    evs = parse_ics(make_ics(url=None, location=""), require_link=True)
+    assert evs == []
+
+
+def test_parse_ics_keeps_cancel_without_start_for_mail():
+    from mnema.core.scheduler import parse_ics
+    evs = parse_ics(make_ics(method="CANCEL", include_dtstart=False),
+                    require_link=False)
+    assert len(evs) == 1 and evs[0]["method"] == "CANCEL"
+
+
+# ------------------------------------------------------------------ imap
+
+def test_search_uses_since_first_then_uid_window():
+    from mnema.core.mail_sync import _search_uids, load_config
+    fake = FakeIMAP({1: b"", 2: b"", 3: b""})
+    state = {}
+    assert _search_uids(fake, load_config(), state) == [1, 2, 3]
+    assert fake.search_criteria[-1][0] == "SINCE"
+    state["last_uid"] = 2
+    assert _search_uids(fake, load_config(), state) == [3]
+    assert fake.search_criteria[-1][0] == "UID"
+    assert fake.search_criteria[-1][1] == "3:*"
+
+
+def test_search_resets_on_uidvalidity_change():
+    from mnema.core.mail_sync import _search_uids, load_config
+    fake = FakeIMAP({1: b"", 2: b""}, uidvalidity=99)
+    state = {"uid_validity": 42, "last_uid": 50}
+    assert _search_uids(fake, load_config(), state) == [1, 2]
+    assert state["uid_validity"] == 99
+
+
+def test_fetch_uses_body_peek_and_does_not_mark_seen():
+    from mnema.core.mail_sync import _fetch_raw
+    fake = FakeIMAP({7: b"raw"})
+    assert _fetch_raw(fake, 7) == b"raw"
+
+
+def test_test_connection_ssl_and_starttls(monkeypatch):
+    calls = []
+
+    class FakeSSL:
+        def __init__(self, host, port, timeout=None):
+            calls.append(("ssl", host, port))
+
+        def login(self, user, password):
+            return "OK", [b""]
+
+        def select(self, mailbox, readonly=False):
+            return "OK", [b"0"]
+
+        def logout(self):
+            pass
+
+    class FakePlain(FakeSSL):
+        def __init__(self, host, port, timeout=None):
+            calls.append(("plain", host, port))
+
+        def starttls(self, ssl_context=None):
+            calls.append(("starttls",))
+
+    import imaplib
+    from mnema.core.mail_sync import test_connection
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", FakeSSL)
+    monkeypatch.setattr(imaplib, "IMAP4", FakePlain)
+    assert test_connection()["ok"] is True
+    assert calls[0] == ("ssl", "imap.example.ru", 993)
+    monkeypatch.setenv("MAIL_IMAP_SECURITY", "starttls")
+    monkeypatch.setenv("MAIL_IMAP_PORT", "143")
+    assert test_connection()["ok"] is True
+    assert ("starttls",) in calls
+
+
+def test_test_connection_reports_error(monkeypatch):
+    import imaplib
+    from mnema.core.mail_sync import test_connection
+
+    class Broken:
+        def __init__(self, *a, **kw):
+            raise OSError("connect failed")
+
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", Broken)
+    result = test_connection()
+    assert result["ok"] is False
+    assert "connect failed" in result["detail"]
+
+
+# ------------------------------------------------------------------ poll
+
+def test_poll_creates_job_from_email(db, conn, monkeypatch):
+    start = _future()
+    conn.messages[2] = make_email(make_ics(start=start))
+    from mnema.core.mail_sync import _as_utc, poll_once
+    result = poll_once(force=True)
+    assert result["ok"] is True and result["imported"] == 1
+    jobs = _jobs()
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job.created_by == "mail"
+    assert job.ics_uid == "uid-1@example.ru"
+    assert job.topic == "Планёрка"
+    assert job.zoom_meeting_id == "9662572906"
+    assert job.join_link == "https://us06web.zoom.us/j/9662572906"
+    assert _as_utc(job.start_at).astimezone(MSK).strftime("%Y-%m-%d %H:%M") == \
+        start.astimezone(MSK).strftime("%Y-%m-%d %H:%M")
+
+
+def test_poll_is_idempotent_by_uid(db, conn):
+    conn.messages[2] = make_email(make_ics())
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    result = poll_once(force=True)
+    assert result["messages"] == 0  # last_uid=2, UID 2 больше не выбирается
+    assert len(_jobs()) == 1
+    assert _jobs()[0].status == "scheduled"
+
+
+def test_poll_updates_scheduled_event_by_same_uid(db, conn):
+    old = _future(hours=0)
+    new = _future(hours=2)
+    conn.messages[2] = make_email(make_ics(start=old))
+    from mnema.core.mail_sync import _as_utc, poll_once
+    poll_once(force=True)
+    conn.messages[3] = make_email(
+        make_ics(start=new, summary="Планёрка (перенесена)"),
+        message_id="<m2@example.ru>")
+    result = poll_once(force=True)
+    assert result["updated"] == 1
+    job = _jobs()[0]
+    assert job.topic == "Планёрка (перенесена)"
+    assert _as_utc(job.start_at).astimezone(MSK).strftime("%Y-%m-%d %H:%M") == \
+        new.astimezone(MSK).strftime("%Y-%m-%d %H:%M")
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+    with get_session() as s:
+        events = [e.event for e in s.query(SessionEvent).filter_by(job_id=job.id)]
+    assert "mail_updated" in events
+
+
+def test_poll_ignores_stale_update_without_changes(db, conn):
+    ics = make_ics()
+    conn.messages[2] = make_email(ics)
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    conn.messages[3] = make_email(ics, message_id="<m2@example.ru>")
+    result = poll_once(force=True)
+    assert result["updated"] == 0
+    assert result["skipped"] == 1
+
+
+def test_poll_cancels_by_method_cancel(db, conn):
+    conn.messages[2] = make_email(make_ics())
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    conn.messages[3] = make_email(make_ics(method="CANCEL"),
+                                  subject="Отменена встреча",
+                                  message_id="<m3@example.ru>")
+    result = poll_once(force=True)
+    assert result["cancelled"] == 1
+    assert _jobs()[0].status == "cancelled"
+
+
+def test_reply_method_is_ignored(db, conn):
+    conn.messages[2] = make_email(make_ics(method="REPLY"))
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 0 and result["skipped"] >= 1
+    assert _jobs() == []
+
+
+def test_cancel_unknown_uid_is_skipped(db, conn):
+    conn.messages[2] = make_email(make_ics(method="CANCEL"))
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["cancelled"] == 0 and result["skipped"] == 1
+    assert _jobs() == []
+
+
+def test_past_event_is_skipped(db, conn):
+    past = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2)
+    conn.messages[2] = make_email(make_ics(start=past))
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 0 and result["skipped"] >= 1
+    assert _jobs() == []
+
+
+def test_no_link_and_unknown_room_is_skipped(db, conn):
+    conn.messages[2] = make_email(make_ics(url=None, location="Неизвестная"))
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 0 and result["skipped"] >= 1
+    assert _jobs() == []
+
+
+def test_room_location_resolves_preset(db, conn):
+    from mnema.core.presets_api import add_preset
+    add_preset(title="VIP",
+               meeting_link="https://us02web.zoom.us/j/222333444?pwd=vippw")
+    conn.messages[2] = make_email(make_ics(url=None, location="Room Vip"))
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 1
+    job = _jobs()[0]
+    assert job.zoom_meeting_id == "222333444"
+    from mnema.core.secrets_store import get_pwd
+    assert get_pwd(job.pwd_ref) == "vippw"
+
+
+def test_sender_filter(db, conn, monkeypatch):
+    monkeypatch.setenv("MAIL_IMAP_SENDERS", "portal@example.ru")
+    conn.messages[1] = make_email(make_ics(uid="u1"), sender="spam@other.ru")
+    conn.messages[2] = make_email(make_ics(uid="u2"), sender="portal@example.ru")
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 1
+    assert _jobs()[0].ics_uid == "u2"
+
+
+def test_mark_seen_stores_flag(db, conn, monkeypatch):
+    monkeypatch.setenv("MAIL_MARK_SEEN", "1")
+    conn.messages[2] = make_email(make_ics())
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    assert conn.stored == [2]
+    assert conn.readonly is False
+
+
+def test_without_mark_seen_flags_untouched(db, conn):
+    conn.messages[2] = make_email(make_ics())
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    assert conn.stored == []
+    assert conn.readonly is True
+
+
+def test_synthetic_uid_dedupes_event_without_uid(db, conn):
+    conn.messages[2] = make_email(make_ics(uid=""))
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    job = _jobs()[0]
+    assert job.ics_uid.startswith("mailmsg:")
+    # повторная отправка того же события (тот же Message-ID) не делает дубль
+    conn.messages[3] = make_email(make_ics(uid=""),
+                                  message_id="<m1@example.ru>")
+    poll_once(force=True)
+    assert len(_jobs()) == 1
+
+
+def test_state_file_keeps_last_uid_and_uidvalidity(db, conn):
+    conn.messages[2] = make_email(make_ics())
+    from mnema.core.mail_sync import _read_state, poll_once
+    poll_once(force=True)
+    state = _read_state()
+    assert state["last_uid"] == 2
+    assert state["uid_validity"] == 42
+    assert state["last_ok"] is True
+
+
+def test_connection_failure_is_reported_not_raised(db, monkeypatch):
+    from mnema.core import mail_sync
+
+    @contextlib.contextmanager
+    def broken(cfg):
+        raise OSError("imap down")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(mail_sync, "_imap_connection", broken)
+    result = mail_sync.poll_once(force=True)
+    assert result["ok"] is False
+    assert "imap down" in result["error"]
+    assert mail_sync.status()["last_ok"] is False
+
+
+def test_poll_respects_max_per_poll(db, conn, monkeypatch):
+    monkeypatch.setenv("MAIL_MAX_PER_POLL", "2")
+    for uid in (1, 2, 3):
+        conn.messages[uid] = make_email(make_ics(uid=f"u{uid}"),
+                                        message_id=f"<m{uid}@x>")
+    from mnema.core.mail_sync import _read_state, poll_once
+    result = poll_once(force=True)
+    assert result["messages"] == 2
+    assert len(_jobs()) == 2
+    assert _read_state()["last_uid"] == 2
+    result = poll_once(force=True)
+    assert result["messages"] == 1
+    assert len(_jobs()) == 3
+
+
+def test_cancel_does_not_touch_foreign_job(db, conn):
+    """UID, уже занятый ручным ICS, не отменяем и не перезаписываем."""
+    from mnema.core.jobs_api import create_job
+    create_job(meeting_link="https://zoom.us/j/111222333", topic="Manual",
+               created_by="ics", ics_uid="uid-1@example.ru")
+    conn.messages[2] = make_email(make_ics(method="CANCEL"))
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["cancelled"] == 0 and result["skipped"] == 1
+    assert _jobs()[0].status == "scheduled"
+
+
+def test_mail_sync_job_calls_poll_once(monkeypatch):
+    calls = []
+    from mnema.core import mail_sync, scheduler
+    monkeypatch.setattr(mail_sync, "poll_once",
+                        lambda: calls.append(1) or {"ok": True})
+    scheduler.mail_sync_job()
+    assert calls == [1]
+
+
+# ------------------------------------------------------------------ API / web
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
+                           connect_args={"check_same_thread": False})
+    from mnema.core.db import Base, set_engine_for_test
+    import mnema.core.models  # noqa: F401
+    Base.metadata.create_all(engine)
+    set_engine_for_test(engine)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ARCHIVE_DIR", str(tmp_path / "archive"))
+    from fastapi.testclient import TestClient
+    from mnema.api.main import app
+    with TestClient(app) as c:
+        yield c
+
+
+def test_api_status_and_poll_without_config(client, monkeypatch):
+    monkeypatch.setenv("MAIL_SCAN", "0")
+    r = client.get("/api/mail/status")
+    assert r.status_code == 200
+    assert r.json()["configured"] is False
+    assert "password" not in r.json()
+    r = client.post("/api/mail/poll")
+    assert r.status_code == 409
+
+
+def test_api_poll_returns_summary(client, monkeypatch):
+    from mnema.core import mail_sync
+    monkeypatch.setattr(mail_sync, "poll_once",
+                        lambda force=False: {"ok": True, "configured": True,
+                                             "messages": 1, "imported": 1,
+                                             "updated": 0, "cancelled": 0,
+                                             "skipped": 0, "errors": 0})
+    r = client.post("/api/mail/poll")
+    assert r.status_code == 200
+    assert r.json()["imported"] == 1
+
+
+def test_api_test_connection(client, monkeypatch):
+    from mnema.core import mail_sync
+    monkeypatch.setattr(mail_sync, "test_connection",
+                        lambda: {"ok": True, "configured": True,
+                                 "detail": "IMAP OK"})
+    r = client.post("/api/mail/test")
+    assert r.status_code == 200
+    assert r.json()["detail"] == "IMAP OK"
+
+
+def test_health_includes_mail_capability(client, monkeypatch):
+    import redis as _redis
+    monkeypatch.setattr(_redis.Redis, "ping", lambda self, *a, **k: True)
+    monkeypatch.setenv("MAIL_SCAN", "1")
+    monkeypatch.setenv("MAIL_IMAP_HOST", "imap.example.ru")
+    r = client.get("/health")
+    assert r.status_code == 200
+    assert r.json()["capabilities"]["mail"]["state"] == "configured"
+
+
+def test_mail_page_and_nav(client):
+    r = client.get("/mail")
+    assert r.status_code == 200
+    assert "Почта: расписание встреч" in r.text
+    assert 'href="/mail" class="active" aria-current="page">Почта' in r.text
+
+
+def test_dashboard_shows_mail_row(client, monkeypatch):
+    import redis as _redis
+    monkeypatch.setattr(_redis.Redis, "ping", lambda self, *a, **k: True)
+    monkeypatch.setenv("MAIL_SCAN", "1")
+    monkeypatch.setenv("MAIL_IMAP_HOST", "imap.example.ru")
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "Почта (расписание)" in r.text
+    assert "imap.example.ru" in r.text

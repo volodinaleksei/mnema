@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% from "_macros.html" import badge, empty_state %}
+{% block content %}
+<div class="page-head"><h2>Почта: расписание встреч</h2></div>
+
+{% if not mail.configured %}
+<div class="card callout-warn">
+  <strong>Интеграция выключена.</strong>
+  Задайте в <code>.env</code> ключи <code>MAIL_SCAN=1</code>,
+  <code>MAIL_IMAP_USER</code>, <code>MAIL_IMAP_PASSWORD</code> (хост по умолчанию —
+  <code>SMTP_HOST</code>, папка — <code>INBOX</code>) и перезапустите api.
+  Полный список ключей — в <code>.env.example</code> и <code>docs/api.md</code>.
+</div>
+{% endif %}
+
+<div class="card">
+  <h3>Подключение</h3>
+  <div class="table-wrap">
+  <table>
+    <tr><th>Сервер</th><td>{{ mail.host or '—' }}:{{ mail.port }}</td></tr>
+    <tr><th>Шифрование</th><td>{{ mail.security }}</td></tr>
+    <tr><th>Учётка</th><td>{{ mail.user or '—' }} <span class="muted">(пароль {{ 'задан' if mail.has_password else 'не задан' }})</span></td></tr>
+    <tr><th>Папка</th><td>{{ mail.mailbox }}</td></tr>
+    <tr><th>Фильтр отправителей</th><td>{% if mail.senders %}{{ mail.senders|join(', ') }}{% else %}<span class="muted">любой отправитель</span>{% endif %}</td></tr>
+    <tr><th>Интервал опроса</th><td>{{ mail.poll_min }} мин <span class="muted">(проверка — раз в минуту)</span></td></tr>
+    <tr><th>Первый скан</th><td>{{ mail.initial_days }} дн. назад</td></tr>
+    <tr><th>Прошедшие встречи</th><td>не импортировать старше {{ mail.past_grace_min }} мин</td></tr>
+    <tr><th>Помечать прочитанным</th><td>{{ 'да' if mail.mark_seen else 'нет' }}</td></tr>
+  </table>
+  </div>
+  <p class="muted">Настройки живут только в <code>.env</code> (<code>MAIL_*</code>);
+    после правки перезапустите контейнер api. Здесь показано текущее состояние.</p>
+</div>
+
+<div class="card">
+  <h3>Проверка</h3>
+  <p>
+    {% if mail.last_check_local %}
+      Последний опрос: <b>{{ mail.last_check_local }}</b>
+      {% if mail.last_ok %}<span class="badge done">успешно</span>
+      {% else %}<span class="badge failed">с ошибкой</span>{% endif %}
+    {% else %}<span class="muted">опрос ещё не выполнялся</span>{% endif %}
+  </p>
+  {% if mail.last_error %}<p class="callout-err">Ошибка: {{ mail.last_error }}</p>{% endif %}
+  {% set r = mail.last_result %}
+  <p class="muted">
+    Писем: {{ r.get('messages', 0) }}, событий: {{ r.get('events', 0) }} ·
+    создано: {{ r.get('imported', 0) }}, обновлено: {{ r.get('updated', 0) }},
+    отменено: {{ r.get('cancelled', 0) }}, пропущено: {{ r.get('skipped', 0) }},
+    ошибок: {{ r.get('errors', 0) }}
+  </p>
+  <div class="form-row">
+    <button type="button" id="mail-test" onclick="postMail('/api/mail/test', 'mail-test', 'mail-test-status')">Проверить подключение</button>
+    <button type="button" class="primary" id="mail-poll" onclick="postMail('/api/mail/poll', 'mail-poll', 'mail-poll-status')">Проверить почту сейчас</button>
+    <span id="mail-test-status" class="muted"></span>
+    <span id="mail-poll-status" class="muted"></span>
+  </div>
+  <p class="muted">Ручной опрос не ждёт интервала <code>MAIL_POLL_MIN</code> и обрабатывает только новые письма (по UID).</p>
+</div>
+
+<div class="card">
+  <h3>Последние встречи из почты</h3>
+  <div class="table-wrap">
+  <table>
+    <tr><th>№</th><th>Тема</th><th>Начало (МСК)</th><th>Статус</th></tr>
+    {% for j in jobs %}
+    <tr>
+      <td><a href="/jobs/{{ j.id }}">{{ j.id }}</a></td>
+      <td>{{ j.topic }}</td>
+      <td>{{ j.start_at|msk }}</td>
+      <td>{{ badge(j.status) }}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="4">{{ empty_state('Встреч из почты пока нет',
+      'Приглашения с ICS-вложением появятся здесь после первого опроса.',
+      compact=True) }}</td></tr>
+    {% endfor %}
+  </table>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+function postMail(path, btnId, statusId) {
+  var btn = document.getElementById(btnId);
+  var st = document.getElementById(statusId);
+  if (btn) btn.disabled = true;
+  if (st) st.textContent = '…';
+  fetch(path, { method: 'POST' })
+    .then(async function (r) {
+      var d = await r.json().catch(function () { return {}; });
+      if (btn) btn.disabled = false;
+      if (!r.ok) {
+        if (st) st.textContent = 'Ошибка: ' + (d.detail || r.status);
+        return;
+      }
+      if (path.indexOf('/poll') >= 0) {
+        var msg = 'писем ' + (d.messages || 0) + ', создано ' + (d.imported || 0) +
+                  ', обновлено ' + (d.updated || 0) + ', отменено ' + (d.cancelled || 0) +
+                  ', пропущено ' + (d.skipped || 0) + ', ошибок ' + (d.errors || 0);
+        if (st) st.textContent = msg;
+        toast(d.ok ? 'Почта проверена: ' + msg : 'Опрос завершился с ошибкой: ' + (d.error || msg),
+              d.ok ? 'success' : 'warn');
+        if (d.messages || d.ok) setTimeout(function () { location.reload(); }, 1500);
+      } else {
+        if (st) st.textContent = d.detail || (d.ok ? 'OK' : 'Ошибка');
+        toast(d.ok ? 'Подключение в порядке' : 'Не удалось подключиться: ' + (d.detail || ''),
+              d.ok ? 'success' : 'error');
+      }
+    })
+    .catch(function (e) {
+      if (btn) btn.disabled = false;
+      if (st) st.textContent = 'Ошибка: ' + e.message;
+    });
+}
+</script>
+{% endblock %}

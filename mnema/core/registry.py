@@ -272,6 +272,49 @@ REGISTRY: tuple[Block, ...] = (
             "alert — pisma ot web-bot (/api/alert: reCAPTCHA, зависший вход)",
             if_empty="defolt iz FT-36 + job_export_failed, confirm_end, alert"),
     )),
+    Block("mail (расписание из IMAP; опционально)", (
+        Key("MAIL_SCAN", DEFAULTED, "0",
+            readers="api (mail_sync)", when="забирать расписание встреч из почты",
+            if_empty="0 — интеграция выключена",
+            comment="1 — опрашивать ящик по MAIL_IMAP_*; настройки только в .env"),
+        Key("MAIL_IMAP_HOST", DEFAULTED, "",
+            readers="api (mail_sync)", when="IMAP-сервер",
+            if_empty="SMTP_HOST — тот же сервер, что для рассылки"),
+        Key("MAIL_IMAP_PORT", DEFAULTED, "",
+            readers="api (mail_sync)", when="порт IMAP",
+            if_empty="993 для security=ssl, иначе 143"),
+        Key("MAIL_IMAP_SECURITY", DEFAULTED, "ssl",
+            readers="api (mail_sync)", when="шифрование IMAP",
+            if_empty="ssl (варианты: ssl | starttls | none)"),
+        Key("MAIL_IMAP_USER", DEFAULTED, "",
+            readers="api (mail_sync)", when="учётка ящика для расписания",
+            if_empty="логин без авторизации (редко)"),
+        Key("MAIL_IMAP_PASSWORD", DEFAULTED, "", secret=True,
+            readers="api (mail_sync)", when="пароль учётки",
+            if_empty="без пароля",
+            comment="если в пароле # или пробелы — в .env берите в кавычки"),
+        Key("MAIL_IMAP_MAILBOX", DEFAULTED, "INBOX",
+            readers="api (mail_sync)", when="папка для опроса",
+            if_empty="INBOX"),
+        Key("MAIL_IMAP_SENDERS", DEFAULTED, "",
+            readers="api (mail_sync)", when="фильтр отправителей",
+            if_empty="любой отправитель; через запятую — подстроки адресов"),
+        Key("MAIL_POLL_MIN", DEFAULTED, "5",
+            readers="api (mail_sync)", when="интервал опроса ящика",
+            if_empty="5 min (тик планировщика — 1 min)"),
+        Key("MAIL_INITIAL_DAYS", DEFAULTED, "7",
+            readers="api (mail_sync)", when="глубина первого скана (нет last_uid)",
+            if_empty="7 дней; 0 — весь ящик (осторожно)"),
+        Key("MAIL_MAX_PER_POLL", DEFAULTED, "50",
+            readers="api (mail_sync)", when="потолок писем за один опрос",
+            if_empty="50; остальные будут взяты следующим тиком"),
+        Key("MAIL_MARK_SEEN", DEFAULTED, "0",
+            readers="api (mail_sync)", when="помечать обработанные письма прочитанными",
+            if_empty="0 — не менять флаги (письма остаются непрочитанными)"),
+        Key("MAIL_PAST_GRACE_MIN", DEFAULTED, "30",
+            readers="api (mail_sync)", when="не импортировать прошедшие встречи",
+            if_empty="30 min назад; CANCEL обрабатывается всегда"),
+    )),
     Block("asr (capability:asr; worker kak klient)", (
         Key("ASR_ENGINE", DEFAULTED, "gigastt",
             readers="worker:asr", when="FT-12",
@@ -592,6 +635,20 @@ def state_for(capability: str) -> dict:
                     "model": os.environ.get("ASR_MODEL", "").strip() or None}
         return {"state": "configured", "backend": engine,
                 "model": os.environ.get("ASR_MODEL", "").strip() or None}
+    if capability == "mail":
+        # Почта — опциональная интеграция: без MAIL_SCAN=1 не трогаем ящик,
+        # даже если SMTP_HOST/учётка заданы (иначе опрос включился бы сам).
+        enabled = os.environ.get("MAIL_SCAN", "0").strip().lower() in (
+            "1", "true", "yes", "on")
+        host = (os.environ.get("MAIL_IMAP_HOST", "").strip()
+                or os.environ.get("SMTP_HOST", "").strip())
+        if not enabled or not host:
+            return {"state": "not_configured", "backend": "imap",
+                    "host": host or None, "enabled": enabled,
+                    "mailbox": os.environ.get("MAIL_IMAP_MAILBOX", "INBOX").strip() or "INBOX"}
+        return {"state": "configured", "backend": "imap", "host": host,
+                "enabled": True,
+                "mailbox": os.environ.get("MAIL_IMAP_MAILBOX", "INBOX").strip() or "INBOX"}
     raise ValueError(capability)
 
 

@@ -961,6 +961,33 @@ def api_planer_delete(title: str, date: dt.date | None = None,
     return {**_planer_payload(job), "already_cancelled": already}
 
 
+# ---------------------------------------------------- Почта: расписание из IMAP
+# Настройки — только env (MAIL_* в registry.py); ящик опрашивает APScheduler.
+# API даёт статус/проверку подключения/ручной опрос, пароль наружу не отдаётся.
+
+@app.get("/api/mail/status")
+def api_mail_status():
+    from ..core.mail_sync import status as mail_status
+    return mail_status()
+
+
+@app.post("/api/mail/test")
+def api_mail_test():
+    from ..core.mail_sync import test_connection
+    return test_connection()
+
+
+@app.post("/api/mail/poll")
+def api_mail_poll():
+    from ..core.mail_sync import poll_once
+    result = poll_once(force=True)
+    if not result.get("configured", True):
+        raise HTTPException(409, result.get("error") or "почта не настроена")
+    if result.get("busy"):
+        raise HTTPException(409, result.get("error") or "проверка уже идёт")
+    return result
+
+
 class SegmentPatch(BaseModel):
     segments: list[dict]  # [{id, speaker_name, speaker_source?}]
 
@@ -1614,11 +1641,12 @@ def health():
         queue_ok = False
     llm = caps["llm"]
     asr = caps["asr"]
+    mail = caps["mail"]
     degraded = not queue_ok
     payload = {
         "status": "degraded" if degraded else "ok",
         "capabilities": {
-            "llm": llm, "asr": asr,
+            "llm": llm, "asr": asr, "mail": mail,
         },
         "zoom_session": session_ok,
         "queue": queue_ok,
@@ -1656,10 +1684,12 @@ def web_dashboard(request: Request):
             t = running_stage_title(j.id)
             if t:
                 job_stage[j.id] = t
+    from ..core.mail_sync import status as mail_status
     return templates.TemplateResponse(request, "dashboard.html", {
         "request": request, "caps": caps, "active": active,
         "recent_failed": recent_failed, "zoom_health": h, "queue_ok": queue_ok,
         "vnc_setup": setup, "vnc_jobs": vnc_jobs, "job_stage": job_stage,
+        "mail_state": mail_status(),
         "job_status_counts": _status_counts()})
 
 
@@ -1998,6 +2028,14 @@ def web_reviews(request: Request, job_id: int | None = None):
     return templates.TemplateResponse(request, "reviews.html", {
         "request": request, "pending": pending, "profiles": profiles,
         "jobs": jobs, "refsegs": refsegs, "job_id": job_id})
+
+
+@app.get("/mail", response_class=HTMLResponse)
+def web_mail(request: Request):
+    """Почта: настройки только из .env, здесь — состояние и ручной опрос."""
+    from ..core.mail_sync import recent_jobs, status as mail_status
+    return templates.TemplateResponse(request, "mail.html", {
+        "request": request, "mail": mail_status(), "jobs": recent_jobs()})
 
 
 @app.get("/voices", response_class=HTMLResponse)

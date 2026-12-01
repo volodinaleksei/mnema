@@ -171,6 +171,19 @@ def _room_join_info(room: str) -> tuple[str, str | None]:
         f"Комната {room!r} не настроена: нет пресета ссылки «{preset_title}»", 409)
 
 
+def preset_join_for_room(room: str) -> tuple[str, str | None] | None:
+    """(meeting_link, pwd) пресета по названию комнаты; None — нет/не настроен.
+
+    Используется почтовой интеграцией: в ICS-приглашении портала комната
+    приходит в LOCATION ("Room Vip"), а ссылка — в URL. Если URL нет,
+    разрешаем комнату через ту же карту planer_rooms.json, что и портал.
+    """
+    try:
+        return _room_join_info(room)
+    except PlanerError:
+        return None
+
+
 def _msk(value: dt.datetime | None) -> dt.datetime | None:
     if value is not None:
         return local_to_utc(value)  # наивное = МСК, aware — как прислали

@@ -30,9 +30,14 @@ def _probe(base_url: str, api_key: str | None, probe_path: str = "/models") -> t
 
 def capability_status(force: bool = False) -> dict:
     out: dict[str, dict] = {}
-    for cap in ("llm", "asr"):
+    for cap in ("llm", "asr", "mail"):
         base = state_for(cap)
         import os
+        if cap == "mail":
+            # IMAP-опрос не дёргаем из /health: состояние computed из env,
+            # результат последней проверки — в mail_sync.status()/journal.
+            out[cap] = base
+            continue
         if cap == "llm":
             url = os.environ.get("LLM_BASE_URL", "").strip()
             key = os.environ.get("LLM_API_KEY", "").strip()

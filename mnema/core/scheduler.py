@@ -22,45 +22,77 @@ from .zoom_link import extract_meeting_id
 log = logging.getLogger("mnema.scheduler")
 
 
-def parse_ics(text: str) -> list[dict]:
-    """Minimal'nyy parser VEVENT (DTSTART/DTEND/SUMMARY/DESCRIPTION/LOCATION/UID).
+def parse_ics(text: str, *, require_link: bool = True,
+              fallback_link: str | None = None) -> list[dict]:
+    """Минимальный parser VEVENT (DTSTART/DTEND/SUMMARY/DESCRIPTION/LOCATION/URL/UID).
 
-    Vozvrachaet [{meeting_id, pwd, topic, start_at, duration_max_min, uid}].
+    Возвращает [{meeting_id, pwd, topic, start_at, end_at, duration_max_min,
+    uid, method, link, location}].
+    require_link=False — не отбрасывать события без Zoom-ссылки (нужно
+    почтовой интеграции: CANCEL приходит без ссылки, а REQUEST может
+    разрешиться через LOCATION -> пресет). fallback_link — ссылка из тела
+    письма, если в самом ICS её нет.
     """
     from icalendar import Calendar
+    from .zoom_link import link_valid
     events = []
     cal = Calendar.from_ical(text)
+    method = (str(cal.get("METHOD", "") or "").upper() or "REQUEST")
     for comp in cal.walk("VEVENT"):
         summary = str(comp.get("SUMMARY", "") or "")
         desc = str(comp.get("DESCRIPTION", "") or "")
         loc = str(comp.get("LOCATION", "") or "")
         uid = str(comp.get("UID", "") or "")
+        url = str(comp.get("URL", "") or "").strip()
+        status = str(comp.get("STATUS", "") or "").upper()
+        ev_method = "CANCEL" if status == "CANCELLED" else method
         start = comp.get("DTSTART")
-        if start is None:
+        if start is None and not (not require_link and ev_method == "CANCEL"):
+            # CANCEL без DTSTART — валидное отменяющее письмо; остальным
+            # событиям без времени делать нечего (import_ics и раньше их
+            # пропускал).
             continue
-        start_dt = start.dt
-        # all-day VEVENT: DTSTART/DTEND — datetime.date (ne datetime), net
-        # .tzinfo → AttributeError, ktoryy gulsya vysshe i sobytie tishye
-        # propuskalos'. Traktuem kak polunoch' lokal'nogo vremeni.
-        if not isinstance(start_dt, dt.datetime):
-            start_dt = dt.datetime(start_dt.year, start_dt.month, start_dt.day)
-        if start_dt.tzinfo is None:
-            from .tz import local_to_utc
-            start_dt = local_to_utc(start_dt)
+        start_dt = None
+        if start is not None:
+            start_dt = start.dt
+            # all-day VEVENT: DTSTART/DTEND — datetime.date (не datetime), нет
+            # .tzinfo → AttributeError, который гулял выше и событие тихо
+            # пропускалось. Трактуем как полночь локального времени.
+            if not isinstance(start_dt, dt.datetime):
+                start_dt = dt.datetime(start_dt.year, start_dt.month, start_dt.day)
+            if start_dt.tzinfo is None:
+                from .tz import local_to_utc
+                start_dt = local_to_utc(start_dt)
         end = comp.get("DTEND")
+        end_dt = None
         dur_min = None
         if end is not None:
             end_dt = end.dt
             if not isinstance(end_dt, dt.datetime):
                 end_dt = dt.datetime(end_dt.year, end_dt.month, end_dt.day)
             if end_dt.tzinfo is None:
-                # floating time (RFC 5545): naivnye DTSTART/DTEND — oboe
-                # lokal'noe vremya; traktovat DTEND kak UTC sdvigalo
-                # dlitel'nost' na +3ch (14:00-15:00 -> 4 chasa)
+                # floating time (RFC 5545): наивные DTSTART/DTEND — оба
+                # локальное время; трактовать DTEND как UTC сдвигало
+                # длительность на +3ч (14:00-15:00 -> 4 часа)
                 from .tz import local_to_utc
                 end_dt = local_to_utc(end_dt)
-            dur_min = int((end_dt - start_dt).total_seconds() // 60)
-        link_src = f"{desc} {loc} {summary}"
+            if start_dt is not None:
+                dur_min = int((end_dt - start_dt).total_seconds() // 60)
+        link_src = f"{desc} {loc} {summary} {url}"
+        if fallback_link:
+            link_src += f" {fallback_link}"
+        # URL — штатное место Zoom-ссылки в приглашениях портала
+        # (portal.example.ru), DESCRIPTION/LOCATION — у внешних календарей.
+        link = None
+        if url and link_valid(url):
+            link = url
+        else:
+            murl = re.search(r"https?://[^\s<>\"']*zoom\.us/[^\s<>\"']+",
+                             link_src, re.I)
+            if murl:
+                cand = murl.group(0).rstrip(").,;!?")
+                if link_valid(cand):
+                    link = cand
         mid = pwd = None
         m = re.search(r"zoom\.us/[jp]/(\d+)", link_src)
         if m:
@@ -69,13 +101,21 @@ def parse_ics(text: str) -> list[dict]:
             m = re.search(r"/wc/(\d+)", link_src)
             if m:
                 mid = m.group(1)
+            else:
+                m = re.search(r"zoom\.us/my/([\w.\-]+)", link_src)
+                if m:
+                    mid = "my/" + m.group(1)
         p = re.search(r"[?&](?:pwd|passcode)=([\w-]+)", link_src)
         if p:
             pwd = p.group(1)
         events.append({"meeting_id": mid, "pwd": pwd, "topic": summary,
-                       "start_at": start_dt, "duration_max_min": dur_min,
-                       "uid": uid})
-    return [e for e in events if e["meeting_id"]]
+                       "start_at": start_dt, "end_at": end_dt,
+                       "duration_max_min": dur_min, "uid": uid,
+                       "method": ev_method, "link": link, "location": loc})
+    if require_link:
+        return [e for e in events
+                if e["meeting_id"] and e["start_at"] is not None]
+    return events
 
 
 def schedule_job_for(job_id: int) -> None:
@@ -142,8 +182,27 @@ def start_default_jobs() -> None:
     # ezhechasy: review timeouts + dispatch uedomebleniy
     sch.add_job(maintenance_job, "interval", minutes=5, id="maintenance",
                 replace_existing=True)
+    # почта: тик раз в минуту, реальный интервал — MAIL_POLL_MIN
+    sch.add_job(mail_sync_job, "interval", minutes=1, id="mail_sync",
+                replace_existing=True)
     if not sch.running:
         sch.start()
+
+
+def mail_sync_job() -> None:
+    """Опрос почтового ящика (расписание из ICS-приглашений)."""
+    try:
+        from .mail_sync import poll_once
+        result = poll_once()
+        if result.get("messages") or result.get("error"):
+            log.info("mail poll: ok=%s messages=%s imported=%s updated=%s "
+                     "cancelled=%s skipped=%s errors=%s",
+                     result.get("ok"), result.get("messages", 0),
+                     result.get("imported", 0), result.get("updated", 0),
+                     result.get("cancelled", 0), result.get("skipped", 0),
+                     result.get("errors", 0))
+    except Exception:  # noqa: BLE001 — почта не должна ронять планировщик
+        log.exception("mail poll failed")
 
 
 def session_health_job() -> None:

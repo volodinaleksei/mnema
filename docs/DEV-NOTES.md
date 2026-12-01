@@ -38,7 +38,7 @@
   аудио-конвейер, `llm_client.py` / `llm_gate.py` / `protocol_md.py` — протокол,
   `split.py` / `coalesce.py` — разделение встреч и реплики, `notify.py` /
   `email_render.py` — письма, `registry.py` — реестр настроек,
-  `export.py` / `planer_sync.py` — см. разделы ниже. Миграции —
+  `export.py` / `planer_sync.py` / `mail_sync.py` — см. разделы ниже. Миграции —
   `alembic/versions/`, шаблоны писем/UI — `templates/`, внешние карты — `config/`.
 
 ## Локальная разработка (dev, CPU)
@@ -234,6 +234,37 @@
 - Проверка после деплоя: API-логи на warning `planer integration: нет пресетов...`
   (lifespan проверяет `missing_room_presets()` по карте комнат); при нём — завести
   пресеты (`POST /presets/add`) для недостающих комнат.
+
+## Почта: расписание из IMAP (`mnema/core/mail_sync.py`)
+
+- Опциональная интеграция: `MAIL_SCAN=1` включает опрос ящика. Сервер по
+  умолчанию — `SMTP_HOST` («тот же, что для рассылки»), отдельная учётка —
+  `MAIL_IMAP_USER` / `MAIL_IMAP_PASSWORD` (secret; в логи/API не попадает).
+  Порт/шифрование: `MAIL_IMAP_PORT` (993 ssl / 143 иначе),
+  `MAIL_IMAP_SECURITY=ssl|starttls|none`.
+- APScheduler-тик `mail_sync` — раз в минуту; реальный интервал `MAIL_POLL_MIN`
+  (по умолчанию 5). Опрос идёт в потоке планировщика api, не в HTTP-запросе.
+- Чтение — `BODY.PEEK[]`, чтобы не ставить `\Seen`; флаг ставится только при
+  `MAIL_MARK_SEEN=1`. Первый скан ограничен `MAIL_INITIAL_DAYS` (7), дальше —
+  окно `UID last+1:*`; `MAIL_MAX_PER_POLL` защищает от лавины. Состояние
+  (`UIDVALIDITY`, `last_uid`, итог) — `DATA_DIR/mail_state.json`; смена
+  UIDVALIDITY/ящика сбрасывает окно.
+- Разбор: `text/calendar`, `application/ics`, `*.ics`; Zoom-ссылка — ICS `URL`
+  (так присылает portal.example.ru), затем DESCRIPTION/LOCATION/SUMMARY, затем
+  `href`/текст письма. Если ссылки нет — `LOCATION` сопоставляется с
+  `config/planer_rooms.json` и берётся пресет (общая карта с планёрками).
+- `METHOD:REQUEST` создаёт встречу (`created_by=mail`, `ics_uid` = UID) или
+  обновляет `scheduled` (время/тема/ссылка; `SEQUENCE` не хранится — порядок
+  задаёт UID-окно). `METHOD:CANCEL` отменяет через `cancel_job` (как planer).
+  Событие без UID получает `mailmsg:<sha1>` от Message-ID/темы/комнаты/времени.
+  Прошедшие встречи (старше `MAIL_PAST_GRACE_MIN`) не импортируются; CANCEL
+  обрабатывается всегда. Чужие Job с тем же UID не трогаются.
+- Ограничения: `RRULE` не разворачивается (импортируется первый `DTSTART`);
+  несколько календарей в письме обрабатываются независимо.
+- API: `GET /api/mail/status`, `POST /api/mail/test`, `POST /api/mail/poll`;
+  страница `GET /mail`, пункт меню «Почта», строка на дашборде; capability
+  `mail` в `/health` (без сетевого probe). Тесты — `tests/test_mail_sync.py`
+  (фейковый IMAP, create/update/cancel, UID-окно, фильтры, API/веб).
 
 ## Документация API
 

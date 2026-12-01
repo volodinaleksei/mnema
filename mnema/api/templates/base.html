@@ -319,6 +319,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor
       <a href="/reviews" class="{{ 'active' if path.startswith('/reviews') }}"{% if path.startswith('/reviews') %} aria-current="page"{% endif %}>Уточнения{% if badges.reviews %}<span class="nav-count" title="Ожидают уточнения">{{ badges.reviews }}</span>{% endif %}</a>
       <div class="nav-group">Настройка</div>
       <a href="/voices" class="{{ 'active' if path.startswith('/voices') }}"{% if path.startswith('/voices') %} aria-current="page"{% endif %}>Реестр голосов</a>
+      <a href="/mail" class="{{ 'active' if path.startswith('/mail') }}"{% if path.startswith('/mail') %} aria-current="page"{% endif %}>Почта</a>
       <a href="/health" target="_blank" rel="noopener" class="{{ 'active' if path.startswith('/health') }}"{% if path.startswith('/health') %} aria-current="page"{% endif %}>Состояние системы</a>
     </nav>
     <div class="sidebar-foot">

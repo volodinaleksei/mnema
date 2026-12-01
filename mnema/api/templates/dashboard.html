@@ -14,6 +14,13 @@
       <span class="badge {{ caps.asr.state }}">{{ 'Настроено' if caps.asr.state=='configured' else ('Ошибка настройки' if caps.asr.state=='misconfigured' else 'Не настроено') }}</span>
       <span class="muted">сервер={{ caps.asr.backend }}, модель={{ caps.asr.model or '—' }}</span>
       {% if caps.asr.probe %}<span class="muted"> · проверка: {{ 'в порядке' if caps.asr.probe.ok else caps.asr.probe.detail }}</span>{% endif %}</td></tr>
+    <tr><th>Почта (расписание)</th><td>
+      {% set m = caps.mail %}
+      <span class="badge {{ m.state }}">{{ 'Настроено' if m.state=='configured' else 'Не настроено' }}</span>
+      <span class="muted">сервер={{ m.host or '—' }}, ящик={{ m.mailbox or '—' }}</span>
+      {% if mail_state.last_check_local %}<span class="muted"> · проверено {{ mail_state.last_check_local }}</span>{% endif %}
+      {% if mail_state.last_error %}<span class="muted"> · {{ mail_state.last_error }}</span>{% endif %}
+      <span class="muted"> · <a href="/mail">настройка и проверка</a></span></td></tr>
     <tr><th>Сессия Zoom</th><td>
       {% if zoom_health %}
         <span class="badge {{ 'done' if zoom_health.ok else 'failed' }}">{{ 'В порядке' if zoom_health.ok else 'Проблема' }}</span>

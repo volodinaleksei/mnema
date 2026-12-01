@@ -1,0 +1,726 @@
+"""Интеграция с почтой: расписание встреч из IMAP (ICS-приглашения).
+
+Модуль опрашивает ящик, находит `text/calendar` (в т.ч. .ics-вложения),
+создаёт встречи в Mnema и обрабатывает повторные письма:
+
+    METHOD:REQUEST, SEQUENCE 0  -> создать встречу (created_by=mail)
+    METHOD:REQUEST, SEQUENCE 1  -> обновить время/тему/ссылку (только scheduled)
+    METHOD:CANCEL               -> отменить ещё не начатую / идущую встречу
+
+Настройки — только env (см. registry.py, блок mail). Пароль не логируется.
+Состояние опроса (UIDVALIDITY, последний UID, итог) — `DATA_DIR/mail_state.json`,
+поэтому рестарт api не перечитывает старые письма. Дедупликация событий —
+`jobs.ics_uid`: тот же UID из письма обновляет ту же встречу.
+
+Ссылка Zoom берётся из ICS `URL` (так присылает portal.example.ru), затем из
+DESCRIPTION/LOCATION/SUMMARY, затем из тела письма. Если ссылки нет, но
+`LOCATION` совпадает с комнатой из `config/planer_rooms.json`, берётся
+ссылка/пароль пресета (тот же маппинг, что у портала планёрок).
+"""
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import datetime as dt
+import email
+import email.policy
+import hashlib
+import html
+import imaplib
+import json
+import logging
+import os
+import re
+import ssl
+import threading
+import time
+from pathlib import Path
+from typing import Iterator
+
+from sqlalchemy import select
+
+from .db import get_session
+from .jobs_api import _KEEP, cancel_job, create_job, update_job
+from .models import Job, SessionEvent
+from .scheduler import parse_ics
+from .secrets_store import get_pwd
+from .tz import fmt_local
+from .zoom_link import extract_meeting_id, link_valid, normalize_join_link
+
+log = logging.getLogger("mnema.mail")
+
+MAIL_CREATED_BY = "mail"
+# статусы, из которых CANCEL письма ещё имеет смысл (совпадает с planer_sync)
+CANCEL_STATUSES = ("scheduled", "launching", "recording", "uploading")
+# защита памяти: огромное письмо (видео-вложение) не парсим
+MAX_MESSAGE_BYTES = 25 * 1024 * 1024
+_RESULT_KEYS = ("messages", "events", "imported", "updated", "cancelled",
+                "skipped", "errors")
+
+_HTML_BLOCK_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1>", re.I | re.S)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_HTML_HREF_RE = re.compile(r'href\s*=\s*["\']([^"\']+)["\']', re.I)
+_ZOOM_URL_RE = re.compile(
+    r"(?:https?://)?[\w.-]*zoom\.us/(?:j|wc|my)/[^\s<>\"']+", re.I)
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+_poll_lock = threading.Lock()
+_last_poll_monotonic = 0.0
+
+
+@dataclasses.dataclass(frozen=True)
+class MailConfig:
+    enabled: bool
+    host: str
+    port: int
+    security: str
+    user: str
+    password: str
+    mailbox: str
+    senders: tuple[str, ...]
+    poll_min: int
+    initial_days: int
+    max_per_poll: int
+    mark_seen: bool
+    past_grace_min: int
+
+    @property
+    def account_key(self) -> str:
+        """Отпечаток подключения: смена ящика/сервера сбрасывает last_uid."""
+        raw = "|".join((self.host, str(self.port), self.security,
+                        self.user, self.mailbox))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+# ------------------------------------------------------------------ config
+
+def _truthy(name: str, default: str = "0") -> bool:
+    return (os.environ.get(name, default) or "").strip().lower() in (
+        "1", "true", "yes", "on")
+
+
+def _env_int(name: str, default: int, minimum: int = 0) -> int:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        log.warning("mail: %s=%r — не число, использую %s", name, raw, default)
+        return default
+    return max(minimum, value)
+
+
+def _security() -> str:
+    value = (os.environ.get("MAIL_IMAP_SECURITY", "ssl") or "ssl").strip().lower()
+    if value not in ("ssl", "starttls", "none"):
+        log.warning("mail: MAIL_IMAP_SECURITY=%r неизвестен, использую ssl", value)
+        return "ssl"
+    return value
+
+
+def load_config() -> MailConfig:
+    security = _security()
+    host = (os.environ.get("MAIL_IMAP_HOST", "").strip()
+            or os.environ.get("SMTP_HOST", "").strip())
+    default_port = 993 if security == "ssl" else 143
+    port = _env_int("MAIL_IMAP_PORT", default_port, minimum=1)
+    senders = tuple(
+        part.strip().lower()
+        for part in re.split(r"[,;]", os.environ.get("MAIL_IMAP_SENDERS", ""))
+        if part.strip())
+    return MailConfig(
+        enabled=_truthy("MAIL_SCAN") and bool(host),
+        host=host,
+        port=port,
+        security=security,
+        user=os.environ.get("MAIL_IMAP_USER", "").strip(),
+        password=os.environ.get("MAIL_IMAP_PASSWORD", ""),
+        mailbox=(os.environ.get("MAIL_IMAP_MAILBOX", "INBOX").strip()
+                 or "INBOX"),
+        senders=senders,
+        poll_min=_env_int("MAIL_POLL_MIN", 5, minimum=1),
+        initial_days=_env_int("MAIL_INITIAL_DAYS", 7, minimum=0),
+        max_per_poll=_env_int("MAIL_MAX_PER_POLL", 50, minimum=1),
+        mark_seen=_truthy("MAIL_MARK_SEEN"),
+        past_grace_min=_env_int("MAIL_PAST_GRACE_MIN", 30, minimum=0),
+    )
+
+
+# ------------------------------------------------------------------ state
+
+def _state_path() -> Path:
+    return Path(os.environ.get("DATA_DIR", "/data")) / "mail_state.json"
+
+
+def _read_state() -> dict:
+    try:
+        data = json.loads(_state_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_state(state: dict) -> None:
+    path = _state_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(state, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    except OSError as e:
+        log.warning("mail: не удалось сохранить состояние %s: %s", path, e)
+
+
+def status() -> dict:
+    """Публичный снимок настроек/последнего опроса (без пароля)."""
+    cfg = load_config()
+    state = _read_state()
+    last_check = state.get("last_check_ts")
+    last_result = state.get("last_result")
+    if not isinstance(last_result, dict):
+        last_result = {}
+    last_check_local = None
+    if last_check:
+        try:
+            last_check_local = fmt_local(
+                dt.datetime.fromisoformat(str(last_check)))
+        except (TypeError, ValueError):
+            last_check_local = str(last_check)
+    return {
+        "configured": cfg.enabled,
+        "enabled": cfg.enabled,
+        "host": cfg.host or None,
+        "port": cfg.port,
+        "security": cfg.security,
+        "user": cfg.user or None,
+        "mailbox": cfg.mailbox,
+        "senders": list(cfg.senders),
+        "poll_min": cfg.poll_min,
+        "initial_days": cfg.initial_days,
+        "max_per_poll": cfg.max_per_poll,
+        "mark_seen": cfg.mark_seen,
+        "past_grace_min": cfg.past_grace_min,
+        "has_password": bool(cfg.password),
+        "last_check_ts": last_check,
+        "last_check_local": last_check_local,
+        "last_ok": state.get("last_ok"),
+        "last_error": state.get("last_error"),
+        "last_result": last_result,
+    }
+
+
+# ------------------------------------------------------------------ imap
+
+@contextlib.contextmanager
+def _imap_connection(cfg: MailConfig) -> Iterator[imaplib.IMAP4]:
+    if cfg.security == "ssl":
+        conn = imaplib.IMAP4_SSL(cfg.host, cfg.port, timeout=30)
+    else:
+        conn = imaplib.IMAP4(cfg.host, cfg.port, timeout=30)
+        if cfg.security == "starttls":
+            conn.starttls(ssl_context=ssl.create_default_context())
+    try:
+        if cfg.user:
+            typ, data = conn.login(cfg.user, cfg.password)
+            if typ != "OK":
+                raise RuntimeError(f"LOGIN: {typ} {data!r}"[:300])
+        typ, data = conn.select(cfg.mailbox, readonly=not cfg.mark_seen)
+        if typ != "OK":
+            raise RuntimeError(
+                f"SELECT {cfg.mailbox}: {typ} {data!r}"[:300])
+        yield conn
+    finally:
+        with contextlib.suppress(Exception):
+            conn.logout()
+
+
+def _imap_date(value: dt.date) -> str:
+    # IMAP требует английские месяцы независимо от локали процесса
+    return f"{value.day:02d}-{_MONTHS[value.month - 1]}-{value.year:04d}"
+
+
+def _uidvalidity(conn: imaplib.IMAP4) -> int:
+    try:
+        typ, data = conn.response("UIDVALIDITY")
+        if typ == "UIDVALIDITY" and data and data[0]:
+            return int(data[0])
+    except (imaplib.IMAP4.error, ValueError, TypeError):
+        pass
+    return 0
+
+
+def _search_uids(conn: imaplib.IMAP4, cfg: MailConfig,
+                 state: dict) -> list[int]:
+    uidvalidity = _uidvalidity(conn)
+    prev = int(state.get("uid_validity") or 0)
+    last_uid = int(state.get("last_uid") or 0)
+    if uidvalidity and prev and uidvalidity != prev:
+        log.info("mail: UIDVALIDITY %s -> %s, сканирую ящик заново",
+                 prev, uidvalidity)
+        last_uid = 0
+    if uidvalidity:
+        state["uid_validity"] = uidvalidity
+    if last_uid:
+        criteria = ("UID", f"{last_uid + 1}:*")
+    elif cfg.initial_days > 0:
+        since = dt.date.today() - dt.timedelta(days=cfg.initial_days)
+        criteria = ("SINCE", _imap_date(since))
+    else:
+        criteria = ("ALL",)
+    typ, data = conn.uid("SEARCH", *criteria)
+    if typ != "OK":
+        raise RuntimeError(f"UID SEARCH: {typ} {data!r}"[:300])
+    raw = data[0] if data else b""
+    if isinstance(raw, str):
+        raw = raw.encode()
+    uids = sorted({int(x) for x in (raw or b"").split() if x.isdigit()})
+    # UID n:* всегда включает последнее письмо, даже если его UID < n
+    return [uid for uid in uids if uid > last_uid]
+
+
+def _fetch_raw(conn: imaplib.IMAP4, uid: int) -> bytes | None:
+    """BODY.PEEK[] — не ставит \\Seen (в отличие от RFC822)."""
+    typ, data = conn.uid("FETCH", str(uid), "(BODY.PEEK[])")
+    if typ != "OK":
+        raise RuntimeError(f"UID FETCH {uid}: {typ} {data!r}"[:300])
+    for item in data or []:
+        if isinstance(item, tuple) and len(item) >= 2 \
+                and isinstance(item[1], bytes):
+            return item[1]
+    return None
+
+
+def _mark_seen(conn: imaplib.IMAP4, uid: int) -> None:
+    typ, data = conn.uid("STORE", str(uid), "+FLAGS", "(\\Seen)")
+    if typ != "OK":
+        log.warning("mail: UID %s не помечен прочитанным: %s %r",
+                    uid, typ, data)
+
+
+# ------------------------------------------------------------------ mime
+
+def _strip_html(text: str) -> str:
+    # href-ссылки вытаскиваем ДО удаления тегов: иначе <a href="..."> убивал
+    # саму ссылку, и Zoom-приглашение из HTML-письма не находилось
+    links = _HTML_HREF_RE.findall(text)
+    text = _HTML_BLOCK_RE.sub(" ", text)
+    text = _HTML_TAG_RE.sub(" ", text)
+    return html.unescape(" ".join(links + [text]))
+
+
+def _find_zoom_link(text: str) -> str | None:
+    for match in _ZOOM_URL_RE.finditer(text or ""):
+        candidate = match.group(0).rstrip(").,;!?")
+        if not candidate.lower().startswith(("http://", "https://")):
+            candidate = "https://" + candidate
+        if link_valid(candidate):
+            return candidate
+    return None
+
+
+def parse_email(raw: bytes) -> dict:
+    """Письмо -> {from, subject, message_id, events, errors, fallback_link}.
+
+    ICS-части (text/calendar, application/ics, *.ics) парсятся `parse_ics`;
+    ссылка из тела письма — fallback для календарей, где нет URL/описания.
+    """
+    msg = email.message_from_bytes(raw, policy=email.policy.default)
+    calendars: list[str] = []
+    seen: set[str] = set()
+    body: list[str] = []
+    for part in msg.walk():
+        if part.is_multipart():
+            continue
+        ctype = part.get_content_type()
+        filename = (part.get_filename() or "").lower()
+        payload = part.get_payload(decode=True) or b""
+        if not payload:
+            continue
+        charset = part.get_content_charset() or "utf-8"
+        if ctype in ("text/calendar", "application/ics") \
+                or filename.endswith(".ics"):
+            text = payload.decode(charset, errors="replace")
+            key = hashlib.sha1(
+                text.encode("utf-8", "replace")).hexdigest()
+            if key not in seen:
+                seen.add(key)
+                calendars.append(text)
+        elif ctype in ("text/plain", "text/html"):
+            text = payload.decode(charset, errors="replace")
+            body.append(_strip_html(text) if ctype == "text/html" else text)
+    fallback = _find_zoom_link("\n".join(body))
+    events: list[dict] = []
+    errors: list[str] = []
+    for text in calendars:
+        try:
+            events.extend(parse_ics(text, require_link=False,
+                                    fallback_link=fallback))
+        except Exception as e:  # noqa: BLE001 — битый ICS не роняет письмо
+            errors.append(f"{type(e).__name__}: {e}")
+    return {
+        "from": str(msg.get("From", "") or ""),
+        "subject": str(msg.get("Subject", "") or ""),
+        "message_id": str(msg.get("Message-ID", "") or "").strip(),
+        "digest": hashlib.sha1(raw).hexdigest(),
+        "events": events,
+        "errors": errors,
+        "fallback_link": fallback,
+    }
+
+
+# ------------------------------------------------------------------ import
+
+def _as_utc(value: dt.datetime | None) -> dt.datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=dt.timezone.utc)
+    return value.astimezone(dt.timezone.utc)
+
+
+def _same_dt(a: dt.datetime | None, b: dt.datetime | None,
+             tolerance_s: float = 1.0) -> bool:
+    a, b = _as_utc(a), _as_utc(b)
+    if a is None or b is None:
+        return a is b
+    return abs((a - b).total_seconds()) <= tolerance_s
+
+
+def _sender_allowed(cfg: MailConfig, from_header: str) -> bool:
+    if not cfg.senders:
+        return True
+    low = (from_header or "").lower()
+    return any(sender in low for sender in cfg.senders)
+
+
+def _resolve_room(room: str) -> tuple[str, str | None] | None:
+    room = (room or "").strip()
+    if not room:
+        return None
+    try:
+        from .planer_sync import preset_join_for_room
+        return preset_join_for_room(room)
+    except Exception as e:  # noqa: BLE001 — карта комнат не должна ронять опрос
+        log.warning("mail: комната %r не разрешена: %s", room, e)
+        return None
+
+
+def _synthetic_uid(mail: dict, ev: dict, start: dt.datetime) -> str:
+    base = "|".join((mail.get("message_id") or mail.get("digest") or "",
+                     ev.get("topic") or "", ev.get("location") or "",
+                     start.isoformat()))
+    return "mailmsg:" + hashlib.sha1(base.encode("utf-8")).hexdigest()[:40]
+
+
+def _meeting_arg(link: str | None, mid: str | None) -> str | None:
+    """Аргумент meeting_link для create/update_job.
+
+    Полная ссылка приоритетна; голый meeting_id годится, только если это
+    цифры (PMN-идентификатор "my/name" без URL не нормализуется).
+    """
+    if link:
+        return link
+    if mid and not mid.startswith("my/"):
+        return mid
+    return None
+
+
+def _find_by_uid(uid: str) -> Job | None:
+    if not uid:
+        return None
+    with get_session() as s:
+        return s.scalars(select(Job).where(Job.ics_uid == uid).limit(1)).first()
+
+
+def _add_event(job_id: int, event: str, detail: str) -> None:
+    try:
+        with get_session() as s:
+            s.add(SessionEvent(job_id=job_id, event=event,
+                               detail=detail[:1000]))
+            s.commit()
+    except Exception as e:  # noqa: BLE001 — журнал не должен ронять импорт
+        log.warning("mail: не записал событие %s для #%s: %s",
+                    event, job_id, e)
+
+
+def _same_event(job: Job, *, topic: str, start: dt.datetime | None,
+                end: dt.datetime | None, link: str | None,
+                mid: str | None, pwd: str | None) -> bool:
+    if topic and (job.topic or "").strip() != topic:
+        return False
+    if not _same_dt(job.start_at, start):
+        return False
+    if end is not None and not _same_dt(job.end_at, end):
+        return False
+    if link:
+        try:
+            wanted = normalize_join_link(link)
+        except ValueError:
+            wanted = link.strip()
+        if job.join_link:
+            try:
+                stored = normalize_join_link(job.join_link)
+            except ValueError:
+                stored = (job.join_link or "").strip()
+            if stored != wanted:
+                return False
+        elif mid and job.zoom_meeting_id != mid:
+            return False
+    elif mid and job.zoom_meeting_id != mid:
+        return False
+    if pwd and (get_pwd(job.pwd_ref) or None) != pwd:
+        return False
+    return True
+
+
+def _event_topic(mail: dict, ev: dict) -> str:
+    topic = (ev.get("topic") or "").strip()
+    if not topic:
+        topic = (mail.get("subject") or "").strip()
+    return topic[:512]
+
+
+def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
+    """Создать/обновить/отменить одну VEVENT. Возвращает (outcome, detail).
+
+    outcome: imported | updated | cancelled | skipped. Исключения пробрасываются
+    наверх (счётчик errors).
+    """
+    method = (ev.get("method") or "REQUEST").upper()
+    uid = (ev.get("uid") or "").strip()
+    link = (ev.get("link") or "").strip() or None
+    mid = (ev.get("meeting_id") or "").strip() or None
+    pwd = ev.get("pwd")
+    location = (ev.get("location") or "").strip()
+
+    if method not in ("REQUEST", "CANCEL", "PUBLISH", ""):
+        # REPLY — ответ участника (PARTSTAT), а не приглашение: встречу не
+        # создаёт и не меняет
+        return "skipped", f"метод {method} не обрабатывается"
+
+    if method == "CANCEL":
+        if not uid:
+            return "skipped", "CANCEL без UID"
+        job = _find_by_uid(uid)
+        if job is None:
+            return "skipped", "CANCEL: встреча не найдена"
+        if job.created_by != MAIL_CREATED_BY:
+            return "skipped", (f"CANCEL: UID принадлежит встрече #{job.id} "
+                               f"({job.created_by})")
+        if job.status == "cancelled":
+            return "skipped", f"CANCEL: #{job.id} уже отменена"
+        if job.status not in CANCEL_STATUSES:
+            return "skipped", f"CANCEL: #{job.id} в статусе {job.status}"
+        cancelled = cancel_job(job.id)
+        if cancelled is None:
+            return "skipped", f"CANCEL: #{job.id} исчезла"
+        _add_event(job.id, "mail_cancelled",
+                   f"письмо: {mail.get('subject', '')}")
+        return "cancelled", f"#{job.id}"
+
+    # REQUEST: без ссылки в ICS пробуем комнату -> пресет из planer_rooms.json
+    if not mid:
+        room_join = _resolve_room(location)
+        if room_join is None:
+            return "skipped", ("нет Zoom-ссылки и комната не сопоставлена "
+                               "пресету")
+        link, pwd = room_join
+        try:
+            mid, extracted_pwd = extract_meeting_id(link)
+        except ValueError as e:
+            return "skipped", f"пресет комнаты: {e}"
+        pwd = pwd or extracted_pwd
+
+    start = _as_utc(ev.get("start_at"))
+    if start is None:
+        return "skipped", "нет DTSTART"
+    now = dt.datetime.now(dt.timezone.utc)
+    if start < now - dt.timedelta(minutes=cfg.past_grace_min):
+        return "skipped", "встреча в прошлом"
+    end = _as_utc(ev.get("end_at"))
+    topic = _event_topic(mail, ev)
+    dedup_uid = uid or _synthetic_uid(mail, ev, start)
+    job = _find_by_uid(dedup_uid)
+
+    meeting_arg = _meeting_arg(link, mid)
+    if meeting_arg is None:
+        return "skipped", "нет пригодной Zoom-ссылки"
+
+    if job is not None:
+        if job.created_by != MAIL_CREATED_BY:
+            return "skipped", (f"UID занят встречей #{job.id} "
+                               f"({job.created_by})")
+        if job.status != "scheduled":
+            _add_event(job.id, "mail_update_ignored",
+                       f"статус {job.status}; письмо: "
+                       f"{mail.get('subject', '')}")
+            return "skipped", f"#{job.id} в статусе {job.status}"
+        if _same_event(job, topic=topic, start=start, end=end, link=link,
+                       mid=mid, pwd=pwd):
+            return "skipped", f"#{job.id} без изменений"
+        update_job(job.id, topic=topic or job.topic,
+                   meeting_link=meeting_arg, pwd=pwd or "",
+                   start_at=start,
+                   end_at=end if end is not None else _KEEP)
+        _add_event(job.id, "mail_updated",
+                   f"письмо: {mail.get('subject', '')}")
+        return "updated", f"#{job.id}"
+
+    created = create_job(meeting_link=meeting_arg, pwd=pwd,
+                         topic=topic, start_at=start, end_at=end,
+                         created_by=MAIL_CREATED_BY, ics_uid=dedup_uid)
+    _add_event(created.id, "mail_imported",
+               f"письмо: {mail.get('subject', '')}")
+    return "imported", f"#{created.id}"
+
+
+def _empty_result() -> dict:
+    result = {"ok": True, "configured": True}
+    result.update({key: 0 for key in _RESULT_KEYS})
+    result.update({"uidvalidity": None, "last_uid": None,
+                   "uids_total": 0, "uids_processed": 0})
+    return result
+
+
+def _process_message(cfg: MailConfig, mail: dict, result: dict) -> bool:
+    """Обработать письмо. True — письмо наше (можно ставить \\Seen)."""
+    if not _sender_allowed(cfg, mail.get("from", "")):
+        result["skipped"] += 1
+        return False
+    if mail.get("errors"):
+        result["errors"] += len(mail["errors"])
+        log.warning("mail: битый ICS в письме %r: %s",
+                    mail.get("subject"), "; ".join(mail["errors"]))
+    events = mail.get("events") or []
+    if not events:
+        result["skipped"] += 1
+        return True
+    for ev in events:
+        result["events"] += 1
+        try:
+            outcome, detail = _apply_event(cfg, mail, ev)
+        except Exception as e:  # noqa: BLE001 — одно событие не роняет письмо
+            result["errors"] += 1
+            log.warning("mail: событие %r не обработано: %s: %s",
+                        ev.get("uid") or ev.get("topic"),
+                        type(e).__name__, e)
+            continue
+        if outcome in result:
+            result[outcome] += 1
+        log.info("mail: %s %s (%s)", outcome, detail,
+                 (ev.get("topic") or "")[:80])
+    return True
+
+
+def _poll_locked(cfg: MailConfig) -> dict:
+    state = _read_state()
+    if state.get("account") != cfg.account_key:
+        state = {"account": cfg.account_key}
+    result = _empty_result()
+    try:
+        with _imap_connection(cfg) as conn:
+            uids = _search_uids(conn, cfg, state)
+            result["uidvalidity"] = state.get("uid_validity")
+            result["uids_total"] = len(uids)
+            for uid in uids[:cfg.max_per_poll]:
+                result["messages"] += 1
+                result["uids_processed"] += 1
+                # фиксируем до обработки: «отравленное» письмо не должно
+                # блокировать все следующие (head-of-line)
+                state["last_uid"] = uid
+                try:
+                    raw = _fetch_raw(conn, uid)
+                    if raw is None:
+                        result["errors"] += 1
+                        continue
+                    if len(raw) > MAX_MESSAGE_BYTES:
+                        result["errors"] += 1
+                        log.warning("mail: UID %s больше %s МБ — пропущен",
+                                    uid, MAX_MESSAGE_BYTES // (1024 * 1024))
+                        continue
+                    mail = parse_email(raw)
+                    ours = _process_message(cfg, mail, result)
+                    if cfg.mark_seen and ours:
+                        try:
+                            _mark_seen(conn, uid)
+                        except Exception as e:  # noqa: BLE001 — флаг не критичен
+                            log.warning("mail: UID %s STORE: %s", uid, e)
+                except Exception as e:  # noqa: BLE001 — остальные письма важнее
+                    result["errors"] += 1
+                    log.warning("mail: UID %s не обработан: %s: %s",
+                                uid, type(e).__name__, e)
+    except Exception as e:  # noqa: BLE001 — сеть/логин/папка
+        result["ok"] = False
+        result["error"] = f"{type(e).__name__}: {e}"[:500]
+        log.warning("mail: опрос не удался: %s", result["error"])
+    result["ok"] = bool(result.get("ok")) and result["errors"] == 0
+    result["last_uid"] = state.get("last_uid")
+    state.update({
+        "last_check_ts": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "last_ok": result["ok"],
+        "last_error": result.get("error"),
+        "last_result": result,
+    })
+    _write_state(state)
+    return result
+
+
+def poll_once(*, force: bool = False) -> dict:
+    """Один опрос ящика. force=True — игнорировать MAIL_POLL_MIN (кнопка/API)."""
+    cfg = load_config()
+    if not cfg.enabled:
+        return {"ok": False, "configured": False,
+                "error": "интеграция выключена: MAIL_SCAN=0 или не задан "
+                         "MAIL_IMAP_HOST/SMTP_HOST"}
+    global _last_poll_monotonic
+    now = time.monotonic()
+    if not force and _last_poll_monotonic \
+            and (now - _last_poll_monotonic) < cfg.poll_min * 60:
+        return {"ok": True, "configured": True, "skipped": 1,
+                "detail": "интервал опроса ещё не истёк"}
+    if not _poll_lock.acquire(blocking=False):
+        return {"ok": False, "configured": True, "busy": True,
+                "error": "проверка уже выполняется"}
+    try:
+        _last_poll_monotonic = time.monotonic()
+        return _poll_locked(cfg)
+    finally:
+        _poll_lock.release()
+
+
+def test_connection() -> dict:
+    """Проверить логин/папку без чтения писем (для страницы и REST)."""
+    cfg = load_config()
+    if not cfg.enabled:
+        return {"ok": False, "configured": False,
+                "detail": "интеграция выключена: MAIL_SCAN=0 или не задан "
+                          "MAIL_IMAP_HOST/SMTP_HOST"}
+    try:
+        with _imap_connection(cfg):
+            pass
+    except Exception as e:  # noqa: BLE001 — диагностика, а не падение
+        return {"ok": False, "configured": True,
+                "detail": f"{type(e).__name__}: {e}"[:500]}
+    return {"ok": True, "configured": True,
+            "detail": (f"IMAP {cfg.host}:{cfg.port} ({cfg.security}), "
+                       f"ящик {cfg.mailbox}: OK")}
+
+
+def recent_jobs(limit: int = 20) -> list[Job]:
+    """Последние встречи, созданные почтовой интеграцией (для страницы)."""
+    try:
+        with get_session() as s:
+            return list(s.scalars(
+                select(Job).where(Job.created_by == MAIL_CREATED_BY)
+                .order_by(Job.id.desc()).limit(limit)).all())
+    except Exception as e:  # noqa: BLE001 — страница не должна падать
+        log.warning("mail: не прочитал встречи: %s", e)
+        return []

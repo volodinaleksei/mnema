@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import empty_state %}
 {% block content %}
 <div class="page-head"><h2>Реестр голосов</h2></div>
 <div class="card">
@@ -16,6 +17,7 @@
   </div>
   <input type="hidden" id="vid">
 </div>
+{% if profiles %}
 <div class="table-wrap">
 <table>
 <tr><th>№</th><th>ФИО</th><th>Должность</th><th>Эталонов</th><th>Согласие</th><th>Метрики распознавания</th><th></th></tr>
@@ -38,11 +40,13 @@
 <tr><td colspan="7" class="iframe-row">
   <div id="det_{{ p.id }}" class="card hidden"></div>
 </td></tr>
-{% else %}
-<tr><td colspan="7" class="muted">Профилей пока нет</td></tr>
 {% endfor %}
 </table>
 </div>
+{% else %}
+<div class="card">{{ empty_state('Профилей пока нет',
+  'Зарегистрируйте первый голос с микрофона в карточке выше — он будет узнаваться во всех встречах.') }}</div>
+{% endif %}
 {% endblock %}
 {% block scripts %}
 <script>

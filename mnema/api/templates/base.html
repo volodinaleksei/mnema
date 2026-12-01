@@ -63,6 +63,7 @@ a:hover{text-decoration:underline}
 .sidebar nav a:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
 .nav-count{margin-left:auto;background:var(--warn-soft);color:var(--warn);border-radius:2rem;
   font-size:.74rem;font-weight:700;padding:0 .45rem;line-height:1.35rem;min-width:1.35rem;text-align:center}
+.nav-count.live{background:var(--err-soft);color:var(--err)}
 .sidebar-foot{margin-top:auto;padding-top:.8rem;border-top:1px solid var(--border-soft);
   display:flex;flex-direction:column;gap:.55rem}
 .sidebar-foot .muted{color:var(--text-faint);font-size:.75rem;padding:0 .55rem}
@@ -84,6 +85,22 @@ h3{font-size:1.02rem;font-weight:650;margin:0 0 .8rem}
 
 .card{background:var(--bg-card);border:1px solid var(--border-soft);border-radius:14px;
   padding:1.1rem 1.2rem;margin-bottom:1rem;box-shadow:var(--shadow)}
+
+.crumbs{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;margin:0 0 .55rem;
+  font-size:.82rem;color:var(--text-muted)}
+.crumbs a{color:var(--text-muted)}
+.crumbs a:hover{color:var(--accent);text-decoration:none}
+.crumbs .sep{color:var(--text-faint)}
+.crumbs .cur{color:var(--text)}
+
+.empty{display:flex;flex-direction:column;align-items:center;gap:.35rem;
+  padding:1.6rem 1rem;text-align:center;color:var(--text-muted)}
+.empty.compact{padding:.9rem .8rem;flex-direction:row;justify-content:center;flex-wrap:wrap}
+.empty-icon{color:var(--text-faint);flex:0 0 auto}
+.empty-title{font-weight:600;color:var(--text)}
+.empty-hint{font-size:.85rem;max-width:46ch}
+.empty .btn{margin-top:.5rem}
+.empty.compact .btn{margin-top:0}
 
 .table-wrap{overflow-x:auto;border-radius:12px;border:1px solid var(--border-soft);background:var(--bg-card)}
 table{border-collapse:collapse;width:100%}
@@ -180,6 +197,7 @@ input[type="file"]::file-selector-button:hover{border-color:var(--accent);color:
 .filters a:hover{text-decoration:none;border-color:var(--accent);color:var(--text)}
 .filters a.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);font-weight:600}
 
+@media (max-width:1200px){.col-zoom{display:none}}
 @media (max-width:900px){
   .layout{grid-template-columns:minmax(0,1fr)}
   .mobilebar{display:flex;align-items:center;gap:.6rem;position:sticky;top:0;z-index:30;
@@ -282,7 +300,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor
 <body>
 <div class="toast-wrap" id="toasts" aria-live="polite"></div>
 {% set path = request.url.path if request else '/' %}
-{% set pending_n = pending_reviews_count() if pending_reviews_count is defined else 0 %}
+{% set badges = sidebar_counts() if sidebar_counts is defined else {'reviews': 0, 'active': 0} %}
 <div class="nav-backdrop" id="navBack"></div>
 <header class="mobilebar">
   <button class="nav-toggle" id="navToggle" type="button" aria-label="Открыть меню"
@@ -296,9 +314,9 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor
       <div class="nav-group">Обзор</div>
       <a href="/" class="{{ 'active' if path == '/' }}"{% if path == '/' %} aria-current="page"{% endif %}>Панель управления</a>
       <div class="nav-group">Работа</div>
-      <a href="/jobs" class="{{ 'active' if path.startswith('/jobs') }}"{% if path.startswith('/jobs') %} aria-current="page"{% endif %}>Встречи</a>
+      <a href="/jobs" class="{{ 'active' if path.startswith('/jobs') }}"{% if path.startswith('/jobs') %} aria-current="page"{% endif %}>Встречи{% if badges.active %}<span class="nav-count live" title="Активная запись">{{ badges.active }}</span>{% endif %}</a>
       <a href="/protocols" class="{{ 'active' if path.startswith('/protocols') }}"{% if path.startswith('/protocols') %} aria-current="page"{% endif %}>Протоколы</a>
-      <a href="/reviews" class="{{ 'active' if path.startswith('/reviews') }}"{% if path.startswith('/reviews') %} aria-current="page"{% endif %}>Уточнения{% if pending_n %}<span class="nav-count" title="Ожидают уточнения">{{ pending_n }}</span>{% endif %}</a>
+      <a href="/reviews" class="{{ 'active' if path.startswith('/reviews') }}"{% if path.startswith('/reviews') %} aria-current="page"{% endif %}>Уточнения{% if badges.reviews %}<span class="nav-count" title="Ожидают уточнения">{{ badges.reviews }}</span>{% endif %}</a>
       <div class="nav-group">Настройка</div>
       <a href="/voices" class="{{ 'active' if path.startswith('/voices') }}"{% if path.startswith('/voices') %} aria-current="page"{% endif %}>Реестр голосов</a>
       <a href="/health" target="_blank" rel="noopener" class="{{ 'active' if path.startswith('/health') }}"{% if path.startswith('/health') %} aria-current="page"{% endif %}>Состояние системы</a>

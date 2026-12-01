@@ -106,20 +106,26 @@ TEMPLATES_DIR = Path(__file__).parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 
-def _pending_reviews_count() -> int:
-    """Chislo ozhidayushchih utochneniy — schetchik v bokevom menю (base.html).
+def _sidebar_counts() -> dict[str, int]:
+    """Schetchiki dlya bokuovogo menю: ozhidayushchie utochneniya i aktivnye zapisi.
 
-    Menю ne dolzhno padat' iz-za BDD: lyubaya oshibka -> 0 (badge ne pokazyvaetsya).
+    Menю ne dolzhno padat' iz-za BDD: lyubaya oshibka -> nuli (badge ne pokazyvaetsya).
     """
+    counts = {"reviews": 0, "active": 0}
     try:
         with get_session() as s:
-            return int(s.scalar(select(func.count()).select_from(ReviewRequest)
-                                .where(ReviewRequest.status == "pending")) or 0)
+            counts["reviews"] = int(
+                s.scalar(select(func.count()).select_from(ReviewRequest)
+                         .where(ReviewRequest.status == "pending")) or 0)
+            counts["active"] = int(
+                s.scalar(select(func.count()).select_from(Job)
+                         .where(Job.status.in_(("launching", "recording")))) or 0)
     except Exception:  # noqa: BLE001
-        return 0
+        return {"reviews": 0, "active": 0}
+    return counts
 
 
-templates.env.globals["pending_reviews_count"] = _pending_reviews_count
+templates.env.globals["sidebar_counts"] = _sidebar_counts
 
 
 def _custom_openapi():

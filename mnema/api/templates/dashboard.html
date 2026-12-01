@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import badge %}
+{% from "_macros.html" import badge, empty_state %}
 {% block content %}
 <h2>Панель управления</h2>
 <div class="card">
@@ -44,10 +44,10 @@
   <h3>Активные записи{% if active|selectattr('status', 'equalto', 'recording')|list %} <span class="rec-dot" aria-hidden="true"></span>{% endif %}</h3>
   <div class="table-wrap">
   <table>
-    <tr><th>№</th><th>Тема</th><th>Встреча Zoom</th><th>Начало (МСК)</th><th>Статус</th><th>VNC</th><th>Действия</th></tr>
+    <tr><th>№</th><th>Тема</th><th class="col-zoom">Встреча Zoom</th><th>Начало (МСК)</th><th>Статус</th><th>VNC</th><th>Действия</th></tr>
     {% for j in active %}<tr>
       <td><a href="/jobs/{{ j.id }}">{{ j.id }}</a></td>
-      <td>{{ j.topic }}</td><td>{{ j.zoom_meeting_id or '—' }}</td><td>{{ j.start_at|msk }}</td>
+      <td>{{ j.topic }}</td><td class="col-zoom">{{ j.zoom_meeting_id or '—' }}</td><td>{{ j.start_at|msk }}</td>
       <td>{{ badge(j.status) }}{% if job_stage.get(j.id) %}<span class="muted"> — {{ job_stage[j.id] }}</span>{% endif %}</td>
       <td>{% set vs = vnc_jobs.get(j.id) %}
         {% if vs and vs.url %}<a href="{{ vs.url }}" target="_blank" rel="noopener" class="btn"
@@ -58,7 +58,8 @@
       <td>{% if j.status in ('launching','recording') %}
         <button hx-post="/jobs/{{ j.id }}/leave" title="Выйти из созвона: запись будет обработана" hx-confirm="Бот выйдет из созвона, запись будет обработана. Завершить встречу?" hx-on="click: location.reload()">Выйти</button>
         {% else %}<span class="muted">—</span>{% endif %}</td></tr>
-    {% else %}<tr><td colspan="7" class="muted">Нет активных записей</td></tr>{% endfor %}
+    {% else %}<tr><td colspan="7">{{ empty_state('Активных записей нет',
+      'Здесь появятся встречи, которые бот записывает прямо сейчас.', compact=True) }}</td></tr>{% endfor %}
   </table>
   </div>
 </div>
@@ -70,7 +71,8 @@
     {% for j in recent_failed %}<tr>
       <td><a href="/jobs/{{ j.id }}">{{ j.id }}</a></td>
       <td>{{ j.topic }}</td><td>{{ j.fail_reason or j.error }}</td><td>{{ j.ended_ts|msk }}</td></tr>
-    {% else %}<tr><td colspan="4" class="muted">Сбоев нет</td></tr>{% endfor %}
+    {% else %}<tr><td colspan="4">{{ empty_state('Сбоев нет',
+      'Последние неудачные встречи появятся здесь.', compact=True) }}</td></tr>{% endfor %}
   </table>
   </div>
 </div>

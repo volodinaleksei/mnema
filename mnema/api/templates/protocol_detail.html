@@ -1,6 +1,10 @@
 {% extends "base.html" %}
 {% from "_macros.html" import badge %}
 {% block content %}
+<nav class="crumbs" aria-label="Навигационная цепочка">
+  <a href="/protocols">Протоколы</a><span class="sep">/</span>
+  <span class="cur">Протокол №{{ protocol.id }}</span>
+</nav>
 {% macro tsec(t) %}{{ (t // 3600)|int }}:{{ ((t % 3600) // 60)|int }}:{{ (t % 60)|int }}{% endmacro %}
 <div class="page-head"><h2>Протокол №{{ protocol.id }} — {{ job.topic }}</h2></div>
 <audio id="player" controls src="/api/jobs/{{ job.id }}/audio?format=mp3"></audio>

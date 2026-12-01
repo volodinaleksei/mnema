@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import empty_state %}
 {% block content %}
 <div class="page-head"><h2>Очередь уточнений</h2></div>
 {% for r in pending %}
@@ -41,7 +42,10 @@
   {% endfor %}
   </div>
 </div>
-{% else %}<p class="muted">Нет ожидающих уточнений.</p>{% endfor %}
+{% else %}
+<div class="card">{{ empty_state('Уточнений нет',
+  'Все голоса распознаны — очередь пуста. Неопознанные кластеры появятся здесь после обработки встреч.') }}</div>
+{% endfor %}
 <script>
 function setCollapsed(rid, collapsed){
   const body = document.getElementById('cluster_body_'+rid);

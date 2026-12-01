@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import badge %}
+{% from "_macros.html" import badge, empty_state %}
 {% block content %}
 <h2>Встречи и расписание</h2>
 {% if error_text %}<div class="card callout-err">{{ error_text }}</div>{% endif %}
@@ -76,6 +76,7 @@
   <a href="/jobs?status=uploading" class="{{ 'active' if f == 'uploading' }}">загрузка</a>
   <a href="/jobs?status=failed" class="{{ 'active' if f == 'failed' }}">с ошибкой</a>
 </div>
+{% if jobs %}
 <div class="table-wrap">
 <table>
 <tr><th>№</th><th>Тема</th><th>Встреча Zoom</th><th>Начало (МСК)</th><th>Статус</th><th></th></tr>
@@ -89,11 +90,14 @@
  {% if j.status in ('launching','recording') %}
     <button hx-post="/jobs/{{ j.id }}/leave" title="Выйти из созвона: запись будет обработана" hx-confirm="Бот выйдет из созвона, запись будет обработана. Завершить встречу?" hx-on="click: location.reload()">Выйти</button>{% endif %}</td>
 </tr>
-{% else %}
-<tr><td colspan="6" class="muted">Встреч пока нет</td></tr>
 {% endfor %}
 </table>
 </div>
+{% else %}
+<div class="card">{{ empty_state('Встреч пока нет',
+  'Запланируйте встречу по ссылке Zoom или загрузите архивную запись — протокол появится после обработки.',
+  '/jobs/upload', 'Загрузить запись') }}</div>
+{% endif %}
 {% endblock %}
 {% block scripts %}
 <script>

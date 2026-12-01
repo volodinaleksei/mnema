@@ -21,3 +21,15 @@
 } -%}
 <span class="badge {{ status }}">{% if status == 'recording' %}<span class="rec-dot" aria-hidden="true"></span>{% endif %}{{ labels.get(status, status) }}</span>
 {%- endmacro %}
+
+{% macro empty_state(title, hint=None, href=None, label=None, compact=False) -%}
+<div class="empty{{ ' compact' if compact }}">
+  <svg class="empty-icon" width="26" height="26" viewBox="0 0 24 24" fill="none"
+       stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+    <circle cx="12" cy="12" r="9" stroke-dasharray="3 4"/>
+  </svg>
+  <span class="empty-title">{{ title }}</span>
+  {% if hint %}<span class="empty-hint">{{ hint }}</span>{% endif %}
+  {% if href and label %}<a class="btn btn-primary" href="{{ href }}">{{ label }}</a>{% endif %}
+</div>
+{%- endmacro %}

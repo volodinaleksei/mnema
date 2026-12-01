@@ -1,6 +1,8 @@
 {% extends "base.html" %}
+{% from "_macros.html" import empty_state %}
 {% block content %}
 <h2>Протоколы</h2>
+{% if protocols %}
 <div class="table-wrap">
 <table>
 <tr><th>№</th><th>Встреча</th><th>Тема</th><th>Модель ИИ</th><th>Создан (МСК)</th><th>Скачать</th></tr>
@@ -17,7 +19,11 @@
    <a href="/api/protocols/{{ p.id }}?format=json">JSON</a>
  </td>
 </tr>
-{% else %}<tr><td colspan="6" class="muted">Нет протоколов</td></tr>{% endfor %}
+{% endfor %}
 </table>
 </div>
+{% else %}
+<div class="card">{{ empty_state('Протоколов пока нет',
+  'Протокол появится здесь, когда встреча будет обработана и все говорящие определены.') }}</div>
+{% endif %}
 {% endblock %}

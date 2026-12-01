@@ -1,6 +1,10 @@
 {% extends "base.html" %}
 {% from "_macros.html" import badge %}
 {% block content %}
+<nav class="crumbs" aria-label="Навигационная цепочка">
+  <a href="/jobs">Встречи</a><span class="sep">/</span>
+  <span class="cur">Встреча №{{ job.id }}</span>
+</nav>
 <div class="page-head">
   <h2>Встреча №{{ job.id }} — <span id="topic-text">{{ job.topic }}</span>
     <button type="button" class="icon-btn" id="rename-btn" title="Редактировать" onclick="startEdit()">✎</button>

@@ -20,8 +20,9 @@ example:       ## peresobrat' .env.example iz reestra (FT-37)
 login:         ## headful perelogin Zoom-sessii (porty 8080-8100 dolzhny byt' svobodny)
 	HEADFUL=1 docker compose run --rm --service-ports web-bot
 
-migrate:       ## primenit' alembic-migracii
-	DATABASE_URL=sqlite:////data/db.sqlite ./venv/bin/alembic upgrade head
+migrate:       ## primenit' alembic-migracii (v konteynere api; na servere - s tremya -f)
+	docker compose build api
+	docker compose run --rm --no-deps api python -m alembic upgrade head
 
 # --- GPU-versiya (worker s CUDA; nuzhen nvidia-container-toolkit) --------------
 gpu-build:     ## sobrat' GPU-obraz workera

@@ -37,7 +37,7 @@ fallback faster‑whisper в worker, протокол замирает на ст
 
 ## Архитектура
 
-4 контейнера, 2 своих образа:
+4 контейнера, 2 своих образа (3 с GPU‑оверрайдом):
 
 ```
 api      FastAPI + Jinja2/htmx + APScheduler (планировщик, maintenance)   :8000

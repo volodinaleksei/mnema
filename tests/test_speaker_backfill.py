@@ -1,8 +1,8 @@
-"""Testy backfill embeddingtonov iz podtverzhdennykh klasterov + avtomaticheskogo
-zakrytiya review pri verdict=auto.
+"""Тесты backfill эмбеддингов из подтверждённых кластеров + автоматического
+закрытия review при verdict=auto.
 
-Pyannote v testah niedostupen zhivom — embedding-i i matsching monkeypatch-atsya;
-backend-to check proveryaetsya otdel'no.
+Pyannote в тестах недоступен заживо — эмбеддинги и матчинг monkeypatch-ится;
+backend-check проверяется отдельно.
 """
 import datetime as dt
 import os
@@ -13,7 +13,7 @@ os.environ.setdefault("NOTIFY_EMAIL_TO", "ops@example.ru")
 os.environ.setdefault("ARCHIVE_DIR", "/tmp/test-archive-backfill")
 os.environ.setdefault("DATA_DIR", "/tmp/test-data-backfill")
 os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema-backfill.sqlite")
-os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # zavedomo niet
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # заведомо нет
 os.environ["LLM_BASE_URL"] = ""
 os.environ["ASR_BASE_URL"] = ""
 
@@ -89,7 +89,7 @@ def test_sources_take_confirmed_clusters(db):
 
 
 def test_sources_skip_pending_and_voiceprint_answers(db):
-    """Pending i avtomaticheskie podtverzhdeniya ne dayut etalony (iza obratnoy svyazi)."""
+    """Pending и автоматические подтверждения не дают эталоны (из-за обратной связи)."""
     pid = _add_profile("Petrov P.P.")
     _add_review(10, "SPEAKER_00", pid)
     _add_review(11, "SPEAKER_01", pid, status="pending", answered_by=None)
@@ -103,7 +103,7 @@ def test_sources_dedupe_and_max_jobs(db):
     pid = _add_profile("Sidorov S.S.")
     for j in (1, 2, 3):
         _add_review(j, "SPEAKER_00", pid)
-    _add_review(1, "SPEAKER_00", pid)  # duplika
+    _add_review(1, "SPEAKER_00", pid)  # дубликат
     from mnema.core.speaker_backfill import profile_backfill_sources
     src = profile_backfill_sources(pid, max_jobs=2)
     assert len(src) == 2
@@ -174,7 +174,7 @@ def test_backfill_no_sources_leaves_embedding_none(db, monkeypatch):
     assert "нет подтверждённых" in res[pid]
 
 
-# ---- _run_speaker: verdict=auto zakryvaet review-avtomatom --------------------
+# ---- _run_speaker: verdict=auto закрывает review-автоматом --------------------
 def _mk_segments(job_id, n, cluster="SPEAKER_00"):
     from mnema.core.db import get_session
     from mnema.core.models import Job, Segment
@@ -249,7 +249,7 @@ def test_run_speaker_unresolved_pending_without_candidate(db, monkeypatch):
 
 
 def test_run_speaker_rematch_closes_previously_pending(db, monkeypatch):
-    """Povtornoy matsching posle backfill: pending review s novym auto zakryvaetsya."""
+    """Повторный матчинг после backfill: pending review с новым auto закрывается."""
     pid = _add_profile("Rematch R.R.")
     _mk_segments(903, 2)
     _add_review(903, "SPEAKER_00", None, status="pending", answered_by=None)
@@ -265,7 +265,7 @@ def test_run_speaker_rematch_closes_previously_pending(db, monkeypatch):
 
 
 def test_run_speaker_does_not_touch_human_answered(db, monkeypatch):
-    """Ruchnoy otvet operatora (confirmed web) povtornyy matsching ne poremont."""
+    """Ручной ответ оператора (confirmed web) повторный матчинг не перемонтирует."""
     pid_real = _add_profile("Chelovek Ch.Ch.")
     _mk_segments(904, 2)
     _add_review(904, "SPEAKER_00", pid_real, status="confirmed", answered_by="web")
@@ -286,7 +286,7 @@ def _session():
 
 
 def test_cluster_embedding_for_rejects_stub_backend(db, monkeypatch):
-    """V api-konteynere bez pyannote profil' ne poluchaet 32-D hash-musor."""
+    """В api-контейнере без pyannote профиль не получает 32-D hash-мусор."""
     monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: None)
     from mnema.core.speaker import _cluster_embedding_for
     with _session() as s:
@@ -300,12 +300,12 @@ def test_cluster_embedding_for_none_when_wav_missing(db, monkeypatch):
                         lambda job_id: {"wav": pathlib.Path("/nonexistent.wav")})
     from mnema.core.speaker import _cluster_embedding_for
     with _session() as s:
-        assert _cluster_embedding_for(s, 999, "SPEAKER_00") is None  # net wav
+        assert _cluster_embedding_for(s, 999, "SPEAKER_00") is None  # нет wav
 
 
 def test_run_speaker_rematch_refreshes_pending_hint(db, monkeypatch):
-    """Povtornyy matsching (posle backfill) perenosit v pending review naydennogo
-    candidate i similarity, no ne zakryvaet ego."""
+    """Повторный матчинг (после backfill) переносит в pending review найденного
+    candidate и similarity, но не закрывает его."""
     pid = _add_profile("Noviy N.N.")
     _mk_segments(905, 2)
     _add_review(905, "SPEAKER_00", None, status="pending", answered_by=None)
@@ -322,9 +322,9 @@ def test_run_speaker_rematch_refreshes_pending_hint(db, monkeypatch):
         assert rr[0].similarity == pytest.approx(0.5)
 
 
-# ---- run_voice_enroll: avtomaticheskiy enroll posle otveta operatora ----------
+# ---- run_voice_enroll: автоматический enroll после ответа оператора ------------
 def test_enroll_skips_without_backend(db, monkeypatch):
-    """V srede bez pyannote (api-konteyner) hash-musor v profil' ne pishetsya."""
+    """В среде без pyannote (api-контейнер) hash-мусор в профиль не пишется."""
     monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: None)
     _mk_segments(910, 2)
     pid = _add_profile("Enroll Skip")
@@ -359,9 +359,9 @@ def test_enroll_sets_embedding_from_cluster(db, monkeypatch):
 
 
 def test_enroll_appends_ref_instead_of_blending(db, monkeypatch):
-    """Ref-set vmesto EMA: novyy etapton — otdel'nyy ref; srednee embedding
-    ne perepisyvaet predydushchie vklady kak odin smesannyy vektor, a max-
-    cosine matsching (profile_similarity) sravnivaet so vsemi etalonami."""
+    """Ref-set вместо EMA: новый эталон — отдельный ref; среднее embedding
+    не переписывает предыдущие вклады как один смешанный вектор, а max-
+    cosine матчинг (profile_similarity) сравнивает со всеми эталонами."""
     monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: "pyannote")
     monkeypatch.setattr("mnema.core.speaker_backfill.cluster_embedding_for",
                         lambda job_id, cluster: [0.0, 1.0])
@@ -378,14 +378,14 @@ def test_enroll_appends_ref_instead_of_blending(db, monkeypatch):
         v = s.get(VoiceProfile, pid)
         assert len(v.ref_embeddings) == 2
         assert v.ref_embeddings[1] == [0.0, 1.0]
-        # maximum po refam sohranyaet oba golosa, a ne sredneye, semyayushchee v 0.707
+        # максимум по ref-ам сохраняет оба голоса, а не среднее, сжимающее в 0.707
         assert profile_similarity([1.0, 0.0], v) == pytest.approx(1.0)
         assert profile_similarity([0.0, 1.0], v) == pytest.approx(1.0)
-        assert cosine([1.0, 0.0], v.embedding) < 1.0  # srednee — tol'ko kesh
+        assert cosine([1.0, 0.0], v.embedding) < 1.0  # среднее — только кеш
 
 
 def test_enroll_skips_duplicate_cluster_source(db, monkeypatch):
-    """Povtornyy enroll togo zhe klastera ne mnozhit odin i tot zhe etalon."""
+    """Повторный enroll того же кластера не множит один и тот же эталон."""
     monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: "pyannote")
     monkeypatch.setattr("mnema.core.speaker_backfill.cluster_embedding_for",
                         lambda job_id, cluster: [1.0, 0.0])
@@ -434,7 +434,7 @@ def test_enroll_skips_pending_review(db, monkeypatch):
 
 
 def test_api_answer_review_enqueues_voice_enroll(db, tmp_path, monkeypatch):
-    """Otvet POST /api/reviews/{rid} stavit v ochered speaker zadachu enroll."""
+    """Ответ POST /api/reviews/{rid} ставит в очередь speaker задачу enroll."""
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     calls = []
     monkeypatch.setattr("mnema.core.queue.enqueue_job",

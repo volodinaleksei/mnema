@@ -1,7 +1,7 @@
-"""Integraciya s portalom planerok (POST/PATCH/DELETE /api/planer/meetings).
+"""Интеграция с порталом планёрок (POST/PATCH/DELETE /api/planer/meetings).
 
-Redis niedostupen v testah — enqueue/stop padayut v no-op; komnaty — cherez
-presety Gold/Silver/VIP; vremya iz portala — naivnyye = MSK.
+Redis недоступен в тестах — enqueue/stop падают в no-op; комнаты — через
+пресеты Gold/Silver/VIP; время из портала — наивные = MSK.
 """
 import datetime as dt
 import os
@@ -15,7 +15,7 @@ os.environ.setdefault("NOTIFY_EMAIL_TO", "ops@example.ru")
 os.environ.setdefault("ARCHIVE_DIR", "/tmp/test-archive")
 os.environ.setdefault("DATA_DIR", "/tmp/test-data")
 os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema-planer.sqlite")
-os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # zavedomo niet
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # заведомо нет
 os.environ["LLM_BASE_URL"] = ""
 os.environ["ASR_BASE_URL"] = ""
 
@@ -37,7 +37,7 @@ def client(tmp_path, monkeypatch):
 
 @pytest.fixture()
 def rooms(client):
-    """Tri komnaty nastroeny presetami, kak v boevoy konfiguracii."""
+    """Три комнаты настроены пресетами, как в боевой конфигурации."""
     from mnema.core.presets_api import add_preset
     add_preset(title="Gold", meeting_link="https://us02web.zoom.us/j/111111111?pwd=goldpw")
     add_preset(title="Silver", meeting_link="https://us02web.zoom.us/j/222222222?pwd=silvpw")
@@ -47,8 +47,8 @@ def rooms(client):
 
 @pytest.fixture()
 def file_client(tmp_path, monkeypatch):
-    """Engine na faylovoy SQLite (pool razdelyayet soedineniya) — dlya paralel'nykh
-    zaprosov: v-memory StaticPool delit odno soedinenie sqlite na vse vetki."""
+    """Engine на файловой SQLite (pool разделяет соединения) — для параллельных
+    запросов: in-memory StaticPool делит одно соединение sqlite на все ветки."""
     engine = create_engine(f"sqlite:///{tmp_path}/planer-race.sqlite",
                            connect_args={"check_same_thread": False})
     from mnema.core.db import Base, set_engine_for_test
@@ -66,7 +66,7 @@ PLANER = dt.datetime(2026, 11, 20, 10, 0)  # naive = MSK = 07:00 UTC
 
 
 def as_utc(value: str) -> dt.datetime:
-    """SQLite serializes naive (UTC) — privodim k aware UTC nedvusmyslenno."""
+    """SQLite serializes naive (UTC) — приводим к aware UTC недвусмысленно."""
     d = dt.datetime.fromisoformat(value)
     if d.tzinfo is None:
         d = d.replace(tzinfo=dt.timezone.utc)
@@ -80,7 +80,7 @@ def _body(**over):
     return b
 
 
-# ------------------------------------------------------------------ sozdanie
+# ------------------------------------------------------------------ создание
 
 def test_create_uses_room_preset_and_msk(client, rooms):
     r = client.post("/api/planer/meetings", json=_body(end_at=(PLANER + dt.timedelta(hours=1)).isoformat()))
@@ -103,7 +103,7 @@ def test_created_job_uses_zoom_link_of_room(client, rooms):
 
 
 def test_room_mapping_case_and_space_insensitive(client, rooms):
-    # "Room VIP" i "Room Vip " - odna komnata; pri odnom vremeni eto dedup
+    # «Room VIP» и «Room Vip » - одна комната; при одном времени это dedup
     a = client.post("/api/planer/meetings",
                     json=_body(room="Room VIP", title="A")).json()
     b = client.post("/api/planer/meetings",
@@ -157,7 +157,7 @@ def test_create_retry_deduplicates(client, rooms):
 
 
 def test_create_retry_after_launch_deduplicates(client, rooms):
-    # set of dedup - zHivaya vstrecha: retry portala, dognavshiy zapusk, ne sodает dubl
+    # сет dedup - живая встреча: retry портала, догнавший запуск, не создаёт дубль
     jid = client.post("/api/planer/meetings", json=_body()).json()["id"]
     assert client.post(f"/api/jobs/{jid}/status",
                        json={"status": "launching"}).status_code == 200
@@ -167,7 +167,7 @@ def test_create_retry_after_launch_deduplicates(client, rooms):
 
 
 def test_concurrent_create_no_twins(file_client):
-    # parallel'nyye retry portala: SELECT dedupa + INSERT pod odnim lokom
+    # параллельные retry портала: SELECT дедупа + INSERT под одним локом
     import threading
     from mnema.core.presets_api import add_preset
     add_preset(title="Gold", meeting_link="https://us02web.zoom.us/j/111111111?pwd=goldpw")
@@ -197,7 +197,7 @@ def test_concurrent_create_no_twins(file_client):
     assert len(jobs) == 1
 
 
-# ------------------------------------------------------------------ izmenenie
+# ------------------------------------------------------------------ изменение
 
 def test_update_by_title_changes_time(client, rooms):
     jid = client.post("/api/planer/meetings", json=_body(
@@ -252,7 +252,7 @@ def test_update_end_before_start_422(client, rooms):
     assert r.status_code == 422
 
 
-# ------------------------------------------------------------------ udalenie
+# ------------------------------------------------------------------ удаление
 
 def test_delete_by_title_cancels(client, rooms):
     jid = client.post("/api/planer/meetings", json=_body()).json()["id"]
@@ -303,8 +303,8 @@ def test_date_filter_deeper_than_limit(client, rooms):
 
 
 def test_delete_uploading_cancels_via_title(client, rooms):
-    # uploading — otsenyaemый status (cancel_job ego podderzhlivaet): otkaz
-    # po title i po job_id dolzhny sovpadat
+    # uploading — оцениваемый статус (cancel_job его поддерживает): отказ
+    # по title и по job_id должны совпадать
     jid = client.post("/api/planer/meetings", json=_body()).json()["id"]
     assert client.post(f"/api/jobs/{jid}/status",
                        json={"status": "uploading"}).status_code == 200
@@ -322,14 +322,14 @@ def test_delete_uploading_by_job_id_matches_title_path(client, rooms):
 
 
 def test_patch_planer_error_status_shapes(client, rooms):
-    # exception_handler: PlanerError -> HTTP code v tom zhe formate, chto HTTPException
+    # exception_handler: PlanerError -> HTTP code в том же формате, что HTTPException
     r = client.patch("/api/planer/meetings",
                      json={"title": "", "start_at": PLANER.isoformat()})
     assert r.status_code == 422
     assert r.json() == {"detail": "Название встречи не может быть пустым"}
 
 
-# -------------------------------------------------- vneshniy fayl komnat
+# -------------------------------------------------- внешний файл комнат
 
 ROOMS_JSON = '{"Room Platinum": "Platinum"}'
 
@@ -351,7 +351,7 @@ def test_custom_rooms_file_room_resolves(client, tmp_path, monkeypatch):
 
 
 def test_rooms_file_hot_reload(client, rooms, tmp_path, monkeypatch):
-    # pravka fil' podhvatyvaetsya bez restarta (kesh po mtime/size)
+    # правка файла подхватывается без рестарта (кеш по mtime/size)
     rooms_file = tmp_path / "rooms.json"
     rooms_file.write_text(ROOMS_JSON, encoding="utf-8")
     monkeypatch.setenv("PLANER_ROOMS_FILE", str(rooms_file))
@@ -375,13 +375,13 @@ def test_rooms_file_broken_json_falls_back(client, rooms, tmp_path, monkeypatch)
     rooms_file = tmp_path / "rooms.json"
     rooms_file.write_text("{ not json", encoding="utf-8")
     monkeypatch.setenv("PLANER_ROOMS_FILE", str(rooms_file))
-    r = client.post("/api/planer/meetings", json=_body())  # default karta: Room Gold
+    r = client.post("/api/planer/meetings", json=_body())  # дефолтная карта: Room Gold
     assert r.status_code == 200, r.text
 
 
 def test_rooms_file_invalid_content_falls_back(client, rooms, tmp_path, monkeypatch):
     rooms_file = tmp_path / "rooms.json"
-    rooms_file.write_text('{"Zoom X": "  "}', encoding="utf-8")  # pustyj preset
+    rooms_file.write_text('{"Zoom X": "  "}', encoding="utf-8")  # пустой пресет
     monkeypatch.setenv("PLANER_ROOMS_FILE", str(rooms_file))
     r = client.post("/api/planer/meetings", json=_body())
     assert r.status_code == 200, r.text
@@ -406,7 +406,7 @@ def test_missing_room_presets_uses_file(client, tmp_path, monkeypatch):
 
 
 def test_delete_started_recording_allowed(client, rooms):
-    # udalenie iz portala nachavsheysya zapisi = otkaz s ostanovkoy web-bot
+    # удаление из портала начавшейся записи = отказ с остановкой web-bot
     jid = client.post("/api/planer/meetings", json=_body()).json()["id"]
     client.post(f"/api/jobs/{jid}/status", json={"status": "launching"})
     client.post(f"/api/jobs/{jid}/status", json={"status": "recording"})

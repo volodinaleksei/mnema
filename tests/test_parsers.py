@@ -1,4 +1,4 @@
-"""Unit testy razbornikov: LLM otvet -> JSON (FT-17), ASR verbose -> segmenty."""
+"""Юнит-тесты разборщиков: LLM ответ -> JSON (FT-17), ASR verbose -> сегменты."""
 import pytest
 
 from mnema.core.llm_client import LLMError, _extract_json, validate_protocol, _map_reduce
@@ -38,7 +38,7 @@ def test_validate_ok():
 
 
 def test_map_reduce_empty_partials_gives_nothing(monkeypatch):
-    """Esli ni odno okno ne daet valid JSON — LLMError (ne molchal'nyy protok)."""
+    """Если ни одно окно не даёт валидный JSON — LLMError (не молчаливый протокол)."""
     import mnema.core.llm_client as lc
     def fake_chat(messages, retries=0):
         return "vse slabosť, bez json"
@@ -63,10 +63,10 @@ def test_map_reduce_merges_partials(monkeypatch):
     monkeypatch.setattr(lc, "_chat", router)
     big = "replika " * 500
     out = lc._map_reduce(big, "Tema", 300)
-    assert out["topic"] == "T"  # proshel reduce po posle edineniya okon
+    assert out["topic"] == "T"  # прошёл reduce после объединения окон
     big = "replika " * 500
     out = lc._map_reduce(big, "Tema", 300)
-    assert out["topic"] == "T"  # proshel reduce po posle edineniya okon
+    assert out["topic"] == "T"  # прошёл reduce после объединения окон
 
 
 def test_asr_segment_mapping_overlap():

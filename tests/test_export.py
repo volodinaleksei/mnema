@@ -1,8 +1,8 @@
-"""Vygruzka v samba-zerkalo (mnema/core/export.py).
+"""Выгрузка в samba-зеркало (mnema/core/export.py).
 
-In-memory SQLite; EXPORT_DIR/DATA_DIR — cherez monkeypatch na tmp_path.
-Real'noy seti net: obychnaya zapisi v lokal'nyy katalog (transport — hostovyy
-CIFS-maunt, ne predmet etikh testov).
+In-memory SQLite; EXPORT_DIR/DATA_DIR — через monkeypatch на tmp_path.
+Реальной сети нет: обычная запись в локальный каталог (транспорт — хостовый
+CIFS-маунт, не предмет этих тестов).
 """
 import datetime as dt
 import math
@@ -22,7 +22,7 @@ os.environ.setdefault("APP_TZ", "Europe/Moscow")
 
 needs_ffmpeg = pytest.mark.skipif(
     shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
-    reason="nuzhen ffmpeg/ffprobe")
+    reason="нужен ffmpeg/ffprobe")
 
 
 @pytest.fixture()
@@ -30,7 +30,7 @@ def env(tmp_path, monkeypatch):
     engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
                            connect_args={"check_same_thread": False})
     from mnema.core.db import Base, set_engine_for_test
-    import mnema.core.models  # noqa: F401  registratsiya tablits
+    import mnema.core.models  # noqa: F401  регистрация таблиц
     Base.metadata.create_all(engine)
     set_engine_for_test(engine)
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
@@ -76,9 +76,9 @@ def _job_export(job_id: int):
 DAY_UTC = dt.datetime(2026, 9, 30, 20, 30, tzinfo=dt.timezone.utc)  # 23:30 MSK
 
 
-# ------------------------------------------------------------------ konfiguratsiya
+# ------------------------------------------------------------------ конфигурация
 def test_export_disabled_without_env(env, monkeypatch):
-    """EXPORT_DIR ne zadan → no-op: False, bez sobytij, attempts net."""
+    """EXPORT_DIR не задан → no-op: False, без событий, attempts нет."""
     from mnema.core import export
     jid = _mkjob(ended_ts=DAY_UTC)
     _mk_audio(jid)
@@ -116,14 +116,14 @@ def test_sanitize_empty_topic_falls_back_to_job_id():
 
 def test_sanitize_truncates_by_utf8_bytes():
     from mnema.core.export import MAX_STEM_BYTES, sanitize_topic
-    out = sanitize_topic("Й" * 300, 1)   # 2 bayta na bukvu
+    out = sanitize_topic("Й" * 300, 1)   # 2 байта на букву
     assert len(out.encode("utf-8")) <= MAX_STEM_BYTES
 
 
-# ------------------------------------------------------------------ papka dnya
+# ------------------------------------------------------------------ папка дня
 @pytest.mark.parametrize("utc,expected", [
-    ((2026, 9, 30, 20, 30), "30.09.26"),   # 23:30 MSK togo zhe dnya
-    ((2026, 9, 30, 21, 30), "01.10.26"),   # 00:30 MSK sleduyushchego dnya
+    ((2026, 9, 30, 20, 30), "30.09.26"),   # 23:30 MSK того же дня
+    ((2026, 9, 30, 21, 30), "01.10.26"),   # 00:30 MSK следующего дня
 ])
 def test_day_dir_uses_local_tz(env, monkeypatch, tmp_path, utc, expected):
     from mnema.core.export import export_day_dir
@@ -185,7 +185,7 @@ def test_export_idempotent_same_path_no_suffix(env, monkeypatch, tmp_path):
     assert sorted(f.name for f in d.iterdir()) == ["Povtor.mp3"]
 
 
-# ------------------------------------------------------------------ protokoly
+# ------------------------------------------------------------------ протоколы
 def _mk_protocol(job_id: int, tmp_path, body="# Prot\n"):
     from pathlib import Path
     from mnema.core.db import get_session
@@ -220,14 +220,14 @@ def test_export_protocol_files_written_and_overwritten(env, monkeypatch,
     md.write_text("# Prot v2\n", encoding="utf-8")
     assert export.export_protocol_files(jid) is True
     assert out_md.read_text(encoding="utf-8") == "# Prot v2\n"
-    assert _job_export(jid)["protocol_md"] == str(out_md)  # tot zhe put'
+    assert _job_export(jid)["protocol_md"] == str(out_md)  # тот же путь
     assert sorted(f.name for f in d.iterdir()
                   if "протокол" in f.name) == ["Soveshchaniye - протокол.docx",
                                                "Soveshchaniye - протокол.md"]
 
 
 def test_refresh_protocol_calls_export(env, monkeypatch, tmp_path):
-    """refresh_protocol (perepisaet md/docx) za soboy sygaet v zerkalo."""
+    """refresh_protocol (переписывает md/docx) за собой шлёт в зеркало."""
     from mnema.core import export
     from mnema.core.db import get_session
     from mnema.core.models import Protocol
@@ -245,31 +245,31 @@ def test_refresh_protocol_calls_export(env, monkeypatch, tmp_path):
     assert refresh_protocol(pid) is True
     out_md = tmp_path / "share" / "30.09.26" / "Refresh - протокол.md"
     assert out_md.is_file()
-    # refresh_protocol perepisyvaet md lokal'no po dannym BDD (render_markdown),
-    # zerkalo dolzhno soderzhat' tu zhe svezhuyu kopiyu
+    # refresh_protocol переписывает md локально по данным БД (render_markdown),
+    # зеркало должно содержать ту же свежую копию
     assert out_md.read_text(encoding="utf-8") == md.read_text(encoding="utf-8")
     assert "# Протокол: Refresh" in out_md.read_text(encoding="utf-8")
-    assert out_md.read_text(encoding="utf-8") != "# Prot\n"  # ne staryy fail
+    assert out_md.read_text(encoding="utf-8") != "# Prot\n"  # не старый файл
 
 
-# ------------------------------------------------------------------ oshibki
+# ------------------------------------------------------------------ ошибки
 def test_export_error_sets_event_attempts_and_no_raise(env, monkeypatch,
                                                        tmp_path):
-    """Den'-katalog nevozmozhno sozdat' (fayl na puti) → False + export_error +
-    attempts++, isklyucheniye naruzhu ne letit."""
+    """День-каталог невозможно создать (файл на пути) → False + export_error +
+    attempts++, исключение наружу не летит."""
     from mnema.core import export
     share = tmp_path / "share"
     share.mkdir()
     monkeypatch.setenv("EXPORT_DIR", str(share))
     jid = _mkjob(topic="Bol'", ended_ts=DAY_UTC)
     _mk_audio(jid)
-    (share / "30.09.26").write_text("ne katalog")  # blokiruet mkdir
+    (share / "30.09.26").write_text("ne katalog")  # блокирует mkdir
     assert export.export_recording(jid) is False
     assert any(e.event == "export_error" for e in _events(jid))
     assert _job_export(jid)["attempts"] == 1
 
 
-# ------------------------------------------------------------------ retrai
+# ------------------------------------------------------------------ ретраи
 def test_retry_fixes_underexported_job(env, monkeypatch, tmp_path):
     from mnema.core import export
     monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
@@ -278,7 +278,7 @@ def test_retry_fixes_underexported_job(env, monkeypatch, tmp_path):
     _mk_audio(jid)
     assert export.retry_pending_exports() == 1
     assert (tmp_path / "share" / "30.09.26" / "Dovygrunt.mp3").is_file()
-    assert export.retry_pending_exports() == 0  # uzhe polno — nichego delat'
+    assert export.retry_pending_exports() == 0  # уже полно — ничего делать
 
 
 def test_retry_covers_protocols(env, monkeypatch, tmp_path):
@@ -305,14 +305,14 @@ def test_retry_skips_exhausted_and_notifies(env, monkeypatch, tmp_path):
                         lambda self, kind, subject, body, dedup_key=None, data=None:
                         enqueued.append(dedup_key))
     assert export.retry_pending_exports() == 0
-    assert _job_export(jid)["attempts"] == 6  # popytok ne bylo
+    assert _job_export(jid)["attempts"] == 6  # попыток не было
     assert enqueued == [f"export_failed:{jid}"]
     assert not (tmp_path / "share" / "30.09.26").exists()
 
 
 def test_retry_notifies_exhausted_only_once(env, monkeypatch, tmp_path):
-    """Posle otpravki (status=sent) sleduyushchie maintenance-tiki ne dolzhny
-    sozdavat' novoe pis'mo kazhdye 5 minut."""
+    """После отправки (status=sent) следующие maintenance-тики не должны
+    создавать новое письмо каждые 5 минут."""
     from mnema.core import export
     from mnema.core.db import get_session
     from mnema.core.models import Notification
@@ -344,7 +344,7 @@ def test_retry_noop_when_disabled(env, monkeypatch, tmp_path):
 # ------------------------------------------------------------------_trim_silence
 def _mk_real_audio(job_id: int, seconds: float = 8.0, lead_s: float = 2.0,
                    tail_s: float = 2.0, kind: str = "wav") -> Path:
-    """Real'nyy audio: lead/tail tishina + ton poseredine (dlya ffmpeg)."""
+    """Реальный audio: lead/tail тишина + тон посередине (для ffmpeg)."""
     from pathlib import Path as P
     from mnema.worker.tasks import _job_paths
     p = _job_paths(job_id)[kind]
@@ -401,7 +401,7 @@ def test_audio_trim_silence_trims_head_and_tail(env, tmp_path):
     dst = tmp_path / "dst.wav"
     assert trim_silence(src, dst, pad_s=0.0) is True
     d = _dur(dst)
-    assert 3.8 <= d <= 4.4  # 4 s rechi, ±kadr
+    assert 3.8 <= d <= 4.4  # 4 s речи, ±кадр
 
 
 @needs_ffmpeg
@@ -457,7 +457,7 @@ def test_export_recording_trims_silence(env, monkeypatch, tmp_path):
 
 @needs_ffmpeg
 def test_export_recording_trims_silence_mp3(env, monkeypatch, tmp_path):
-    """To zhe dlya mp3 (osnovnoy vygoznyy format): proverka mp3-etapov ffmpeg."""
+    """То же для mp3 (основной выгрузной формат): проверка mp3-этапов ffmpeg."""
     from mnema.core import export
     monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
     (tmp_path / "share").mkdir()
@@ -501,7 +501,7 @@ def test_export_trim_killswitch(env, monkeypatch, tmp_path):
 
 @needs_ffmpeg
 def test_export_trim_failure_falls_back_to_copy(env, monkeypatch, tmp_path):
-    """Trim daet isklyucheniye → vygruzhaem orignal kak yest', bez errora."""
+    """Trim даёт исключение → выгружаем оригинал как есть, без error'а."""
     from mnema.core import export
     monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
     (tmp_path / "share").mkdir()
@@ -520,8 +520,8 @@ def test_export_trim_failure_falls_back_to_copy(env, monkeypatch, tmp_path):
 @needs_ffmpeg
 def test_export_trimmpotent_and_retrims_on_source_change(env, monkeypatch,
                                                          tmp_path):
-    """Povtor bez izmeneniya istochnika — tot zhe put' i faily; novyy istochnik
-    (split-perepisa) — perevygruzka s novym razmerom."""
+    """Повтор без изменения источника — тот же путь и файлы; новый источник
+    (split-перезапись) — перевыгрузка с новым размером."""
     from mnema.core import export
     monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
     (tmp_path / "share").mkdir()
@@ -534,10 +534,10 @@ def test_export_trimmpotent_and_retrims_on_source_change(env, monkeypatch,
     assert _job_export(jid)["audio"] == first
     d = tmp_path / "share" / "30.09.26"
     assert sorted(f.name for f in d.iterdir()) == ["Repriz.wav"]
-    src.write_bytes(b"")  # idem novyy (pustoy) istochnik → ne vygruzhaemsya
+    src.write_bytes(b"")  # идём новый (пустой) источник → не выгружаемся
     assert export.export_recording(jid) is False
     _mk_real_audio(jid, seconds=12.0, lead_s=3.0, tail_s=3.0, kind="wav")
     assert export.export_recording(jid) is True
-    assert _job_export(jid)["audio"] == first  # tot zhe stem/perepisa
+    assert _job_export(jid)["audio"] == first  # тот же stem/перезапись
     assert 5.8 <= _dur(d / "Repriz.wav") <= 6.4
 

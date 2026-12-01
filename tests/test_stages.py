@@ -1,4 +1,4 @@
-"""Testy sborki etapov konveyera (mnema.core.stages) dlya web-interfeysa."""
+"""Тесты сборки этапов конвейера (mnema.core.stages) для web-интерфейса."""
 import datetime as dt
 
 import pytest

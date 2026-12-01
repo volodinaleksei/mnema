@@ -18,16 +18,16 @@ def llm_env_clean():
 
 @pytest.fixture(autouse=True)
 def bg_thread_isolation(request, monkeypatch):
-    """In-memory SQLite + StaticPool — odno soedinenie na vse sessii i potoki.
-    Daemon-potok notify-dispatch (iz POST /confirm-end, /api/alert) i
-    launch-retry APScheduler otkryvayut svoi sessii na tom zhe soedinenii;
-    ih close/rollback otkatyvaet obshchuyu transakciyu i teryaet eshche ne
-    zakommitnennye UPDATE testa (flaky test_confirm_link_expires).
+    """In-memory SQLite + StaticPool — одно соединение на все сессии и потоки.
+    Демон-поток notify-dispatch (из POST /confirm-end, /api/alert) и
+    launch-retry APScheduler открывают свои сессии на том же соединении;
+    их close/rollback откатывает общую транзакцию и теряет ещё не
+    закоммиченные UPDATE теста (flaky test_confirm_link_expires).
 
-    V API-testah (fikshtura client) fonovaya otpravka pisem otklyuchena —
-    pisma ostayutsya pending, testy proveryayut samu ochered'. Posle kazhdogo
-    testa ostanavlivaem scheduler-singlton so vsemi ego jobami: launch-retry
-    proshlyh testov ne dolzhny strelyat' v BDD sleduyushchego testa.
+    В API-тестах (фикстура client) фоновая отправка писем отключена —
+    письма остаются pending, тесты проверяют саму очередь. После каждого
+    теста останавливаем scheduler-синглтон со всеми его job: launch-retry
+    прошлых тестов не должны стрелять в БД следующего теста.
     """
     if "client" in request.fixturenames:
         from mnema.core.notify import NotifyService
@@ -42,7 +42,7 @@ def bg_thread_isolation(request, monkeypatch):
     if sch is not None:
         try:
             sch.remove_all_jobs()
-        except Exception:  # noqa: BLE001 — teardown ne dolzhon padat'
+        except Exception:  # noqa: BLE001 — teardown не должен падать
             pass
         if sch.running:
             sch.shutdown(wait=True)

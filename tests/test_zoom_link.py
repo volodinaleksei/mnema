@@ -86,7 +86,7 @@ def test_normalize_keeps_raw_meeting_id():
 
 
 def test_foreign_host_with_zoom_pattern_rejected():
-    # pattern zoom.us/j/<digits> v puti/chuzhom query ne delaet ssylku Zoom-ovoy
+    # шаблон zoom.us/j/<digits> в пути/чужом query не делает ссылку Zoom-овой
     for s in ("https://evil.example/zoom.us/j/123456789",
               "https://evil.example/?x=zoom.us/j/123456789",
               "http://169.254.169.254/latest/meta-data/?x=zoom.us/j/123456789",

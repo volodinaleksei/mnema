@@ -1,4 +1,4 @@
-"""Unit testy koalescencii stenogrammy: pustye reperiki i povtory odnogo golosa."""
+"""Unit тесты коалесценции стенограммы: пустые реплики и повторы одного голоса."""
 from types import SimpleNamespace
 
 from mnema.core.coalesce import (DisplaySegment, coalesce_segments,
@@ -12,7 +12,7 @@ def _seg(t0, t1, text, speaker_id="SPEAKER_00", speaker_name=None, needs_review=
                            speaker_source=speaker_source)
 
 
-# ---- pustye reperiki ------------------------------------------------------
+# ---- пустые реплики ------------------------------------------------------
 
 def test_drop_empty_text_segment():
     out = coalesce_segments([_seg(0, 5, ""), _seg(5, 10, "est' tekst")])
@@ -29,7 +29,7 @@ def test_keep_all_text_segments():
     assert [d.text for d in out] == ["a", "b"]
 
 
-# ---- sliyanie odnogo golosa ----------------------------------------------
+# ---- слияние одного голоса ----------------------------------------------
 
 def test_merge_consecutive_same_speaker():
     segs = [_seg(0, 15, "pervaya", "S0", "P"), _seg(15, 30, "vtoraya", "S0", "P")]
@@ -57,7 +57,7 @@ def test_no_merge_different_names_same_cluster():
 
 
 def test_merge_same_name_different_clusters():
-    """Posle utochnenija imeni raznye klastery — tot zhe chelovek: sliyaem."""
+    """После уточнения имени разные кластеры — тот же человек: сливаем."""
     segs = [_seg(0, 5, "a", "SPEAKER_00", "Ivanov"),
             _seg(5, 10, "b", "SPEAKER_01", "Ivanov")]
     out = coalesce_segments(segs)
@@ -71,7 +71,7 @@ def test_merge_bridges_empty_segment_of_same_speaker():
     assert len(out) == 1 and out[0].text == "slovo eshcho"
 
 
-# ---- zazor ---------------------------------------------------------------
+# ---- зазор ---------------------------------------------------------------
 
 def test_no_merge_beyond_gap_limit():
     segs = [_seg(0, 5, "ran'she", "S0"), _seg(400, 405, "pozzhe", "S0")]
@@ -85,7 +85,7 @@ def test_gap_limit_configurable(monkeypatch):
     assert len(coalesce_segments(segs)) == 1
 
 
-# ---- flagi i imena -------------------------------------------------------
+# ---- флаги и имена -------------------------------------------------------
 
 def test_merge_propagates_needs_review():
     segs = [_seg(0, 5, "chisto", "S0"),
@@ -95,7 +95,7 @@ def test_merge_propagates_needs_review():
 
 
 def test_two_voices_flag_from_multi_voice_source():
-    """multi_voice segmenny (dva golosa v fragmente) — dvukhgolosy, ne 'utochnenie'."""
+    """multi_voice сегменты (два голоса в фрагменте) — двухголосый, не 'уточнение'."""
     out = coalesce_segments([_seg(0, 5, "a", "S0", speaker_source="multi_voice",
                                   needs_review=True)])
     assert out[0].two_voices is True
@@ -116,8 +116,8 @@ def test_two_voices_default_false_for_plain_segments():
 
 
 def test_merge_multi_voice_with_pending_keeps_pending():
-    """multi_voice + nastoyashchiy unresolved tovo zhe klastera: neutral'nyy
-    beydzh ne dolzhen zamaskirovat' 'nuzhno utochnenie'."""
+    """multi_voice + настоящий unresolved того же кластера: нейтральный
+    бейдж не должен замаскировать 'нужно уточнение'."""
     segs = [_seg(0, 5, "nalozhenie", "S0", speaker_source="multi_voice",
                  needs_review=True),
             _seg(5, 10, " unresolved", "S0", needs_review=True)]
@@ -145,7 +145,7 @@ def test_empty_input():
     assert coalesce_segments([]) == []
 
 
-# ---- razbienie VAD-stroki s dvumya golosami (turn boundaries) -------------
+# ---- разбиение VAD-строки с двумя голосами (turn boundaries) -------------
 
 def _asr_seg(t0, t1, text, parts, diar_label="SPEAKER_00", speaker_id=None,
              speaker_name=None, needs_review=False, speaker_source=None):
@@ -189,7 +189,7 @@ def test_expand_second_speaker_unnamed_needs_review():
 
 
 def test_expand_keeps_voice_mix_line_unsplit():
-    """Operatorskiy mikss dvukh golosov: stroku ne rezh em i ne pereatribuiruem."""
+    """Операторский микс двух голосов: строку не режем и не перераспределяем."""
     line = _two_voice_line()
     line.speaker_source = "voice_mix"
     out = expand_segments([line], TURNS_AB)
@@ -197,7 +197,7 @@ def test_expand_keeps_voice_mix_line_unsplit():
 
 
 def test_voice_mix_is_two_voices_not_pending_review():
-    """Mikss — dvukhgolosaya reperika s po metkoy, no bolshe ne 'utochnenie'."""
+    """Микс — двухголосая реплика с пометкой, но больше не 'уточнение'."""
     out = coalesce_segments([_seg(0, 5, "a", "S0", speaker_source="voice_mix",
                                   needs_review=False)])
     assert out[0].two_voices is True
@@ -205,7 +205,7 @@ def test_voice_mix_is_two_voices_not_pending_review():
 
 
 def test_expand_uses_resident_name_of_other_cluster():
-    """Imya vtorogo golosa beretsya iz drugogo segmenta togo zhe klastera."""
+    """Имя второго голоса берётся из другого сегмента того же кластера."""
     other = _seg(20.0, 25.0, "ok", "SPEAKER_01", "Petrov")
     out = expand_segments([_two_voice_line(), other], TURNS_AB)
     piece = out[1]
@@ -235,10 +235,10 @@ def test_expand_disabled_env_passthrough(monkeypatch):
 
 
 def test_expand_tiny_overlap_not_cut():
-    """Domina chuzhogo golosa na chasti nizhe poroga — chast' ostaetsya baze."""
+    """Доля чужого голоса на части ниже порога — часть остаётся базе."""
     seg = _asr_seg(0.8, 20.0, "a b", [{"s": 1.0, "e": 4.0, "t": "a"},
                                        {"s": 10.0, "e": 20.0, "t": "b"}])
-    # na [10,20] dominante S1 pokryvaet tol'ko 1 s iz 10 (ratio 0.1 < 0.35)
+    # на [10,20] доминанта S1 покрывает только 1 с из 10 (ratio 0.1 < 0.35)
     turns = [[0.0, 4.5, "SPEAKER_00"], [11.0, 12.0, "SPEAKER_01"],
              [15.0, 16.0, "SPEAKER_02"]]
     out = expand_segments([seg], turns)
@@ -246,14 +246,14 @@ def test_expand_tiny_overlap_not_cut():
 
 
 def test_expand_line_without_parts_untouched():
-    """Starye joby bez asr_json: stroka kak byla."""
+    """Старые job'ы без asr_json: строка как была."""
     seg = _seg(0.0, 15.0, "staraya stroka", "S0")
     assert expand_segments([seg], TURNS_AB) == [seg]
 
 
 def test_expand_then_coalesce_keeps_voices_separate():
-    """Regressiya glavnogo defekta: dve frazy dvuh lyudey v odnoy VAD-stroke
-    posle vyvoda — dve otdel'nyye reperiki s raznymi govorashchimi."""
+    """Регрессия главного дефекта: две фразы двух людей в одной VAD-строке
+    после вывода — две отдельные реплики с разными говорящими."""
     other = _seg(16.0, 20.0, "eto tozhe ya", "SPEAKER_01", "Petrov")
     disp = coalesce_segments(expand_segments([_two_voice_line(), other], TURNS_AB))
     assert [d.speaker_name for d in disp] == [None, "Petrov"]

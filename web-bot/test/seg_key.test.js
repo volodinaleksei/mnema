@@ -1,119 +1,119 @@
-// Testy čistych pomoshchnikov okonnogo rekorda (seg_key.js).
-// Zapusk: node --test web-bot/test/
+// Тесты чистых помощников оконного рекорда (seg_key.js).
+// Запуск: node --test web-bot/test/
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { segKey, shortMixWarningS, ebmlHeaderOffsets, EBML_MAGIC, filterUsableSegs, mixWorseThanInput, pickBestDecoded, silentOutputReason, pickFallbackSeg, coverageBaseBytes, currentRunSegs } from "../src/seg_key.js";
 
 const U = "https://corp.vip/w/my/join";
 
-test("odinakovye url/name/okno bez smeny dokumenta — odin klyuch", () => {
+test("одинаковые url/name/окно без смены документа — один ключ", () => {
   assert.equal(segKey(U, "zoom", "doc-1", 1), segKey(U, "zoom", "doc-1", 1));
 });
 
-test("smena docId (reload freyma) — drugoy klyuch, novyy segment-fayl", () => {
+test("смена docId (reload фрейма) — другой ключ, новый segment-файл", () => {
   assert.notEqual(segKey(U, "zoom", "doc-1", 1), segKey(U, "zoom", "doc-2", 1));
 });
 
-test("raznyye okna — raznyye klyuchi", () => {
+test("разные окна — разные ключи", () => {
   assert.notEqual(segKey(U, "zoom", "doc-1", 1), segKey(U, "zoom", "doc-1", 2));
 });
 
-test("otsutstvie docId — stabil'nyy nodoc, ne dayet kolliiziy s real'nym id", () => {
+test("отсутствие docId — стабильный nodoc, не даёт коллизий с реальным id", () => {
   assert.equal(segKey(U, "zoom", undefined, 1), segKey(U, "zoom", null, 1));
   assert.notEqual(segKey(U, "zoom", undefined, 1), segKey(U, "zoom", "doc-1", 1));
 });
 
-test("mikš normal'noy dliny — bez preduprezhdeniya", () => {
+test("микс нормальной длины — без предупреждения", () => {
   assert.equal(shortMixWarningS(2 * 3600, 2 * 3600 + 5), null);
 });
 
-test("mikš korotche wall-clock boleye slack — warning s deficitom", () => {
+test("микс короче wall-clock более slack — warning с дефицитом", () => {
   const w = shortMixWarningS(936, 2 * 3600 + 8 * 60);
   assert.ok(w !== null && w > 6000);
 });
 
-test("v predelakh slack (60 s) — bez warning", () => {
+test("в пределах slack (60 с) — без warning", () => {
   assert.equal(shortMixWarningS(3600, 3600 + 30), null);
 });
 
-test("korotkaya vstrecha (<2 min) — ne checkim", () => {
+test("короткая встреча (<2 min) — не чекаем", () => {
   assert.equal(shortMixWarningS(10, 60), null);
 });
 
-test("durationS null (ffprobe ne otvetil) — bez warning", () => {
+test("durationS null (ffprobe не ответил) — без warning", () => {
   assert.equal(shortMixWarningS(null, 7200), null);
 });
 
-test("wall-clock NaN / null — bez warning", () => {
+test("wall-clock NaN / null — без warning", () => {
   assert.equal(shortMixWarningS(600, NaN), null);
   assert.equal(shortMixWarningS(600, null), null);
 });
 
-test("odin potok — odin offset v nachale", () => {
+test("один поток — один offset в начале", () => {
   const buf = Buffer.concat([EBML_MAGIC, Buffer.alloc(100, 7)]);
   assert.deepEqual(ebmlHeaderOffsets(buf), [0]);
 });
 
-test("dva skleennykh potoka — dva offseta (pattern job 16)", () => {
+test("два склеенных потока — два offset-а (pattern job 16)", () => {
   const buf = Buffer.concat([EBML_MAGIC, Buffer.alloc(50), EBML_MAGIC, Buffer.alloc(50)]);
   assert.deepEqual(ebmlHeaderOffsets(buf), [0, 54]);
 });
 
-test("pustoy bufer — pusty spisok", () => {
+test("пустой буфер — пустой список", () => {
   assert.deepEqual(ebmlHeaderOffsets(Buffer.alloc(0)), []);
 });
 
-test("net magic — pusty spisok", () => {
+test("нет magic — пустой список", () => {
   assert.deepEqual(ebmlHeaderOffsets(Buffer.from("xxxxxxxxxxxx")), []);
 });
 
-// --- filterUsableSegs (regressiya job 17: stabil' 955 B ubil amix tselikom) ---
+// --- filterUsableSegs (регрессия job 17: стабиль 955 B убил amix целиком) ---
 
-test("segment men'she 1 KiB otbrasyvaetsya", () => {
+test("сегмент меньше 1 KiB отбрасывается", () => {
   const out = filterUsableSegs([{ p: "a", bytes: 955 }, { p: "b", bytes: 5000 }]);
   assert.deepEqual(out.map((s) => s.p), ["b"]);
 });
 
-test("segment rovno 1 KiB — ostayetsya (granitsa)", () => {
+test("сегмент ровно 1 KiB — остаётся (граница)", () => {
   const out = filterUsableSegs([{ p: "a", bytes: 1024 }]);
   assert.equal(out.length, 1);
 });
 
-test("null/undefined v spiske — ne padayet, otbrasyvaetsya", () => {
+test("null/undefined в списке — не падает, отбрасывается", () => {
   assert.deepEqual(filterUsableSegs([null, undefined, { p: "a", bytes: 2048 }]).map((s) => s.p), ["a"]);
   assert.deepEqual(filterUsableSegs(null), []);
   assert.deepEqual(filterUsableSegs(undefined), []);
 });
 
-test("bytes=0 / otsutstvuyushchiy bytes — otbrasyvaetsya", () => {
+test("bytes=0 / отсутствующий bytes — отбрасывается", () => {
   assert.deepEqual(filterUsableSegs([{ p: "a", bytes: 0 }, { p: "b" }]), []);
 });
 
-// --- mixWorseThanInput: mikš korotche luchshego vkhoda (regressiya job 16/17) ---
+// --- mixWorseThanInput: микс короче лучшего входа (регрессия job 16/17) ---
 
-test("mikš 72 s protiv vkhoda 3980 s — khuzhe (porog 60 s prevyšen)", () => {
+test("микс 72 с против входа 3980 с — хуже (порог 60 с превышен)", () => {
   assert.equal(mixWorseThanInput(72, 3980), true);
 });
 
-test("mikš v predelakh slack — ne khuzhe", () => {
+test("микс в пределах slack — не хуже", () => {
   assert.equal(mixWorseThanInput(3950, 3980), false);
   assert.equal(mixWorseThanInput(3981, 3980), false);
 });
 
-test("mikš 0 (dekod upal) pri zhivom vkhode — khuzhe", () => {
+test("микс 0 (декод упал) при живом входе — хуже", () => {
   assert.equal(mixWorseThanInput(0, 100), true);
   assert.equal(mixWorseThanInput(null, 100), true);
   assert.equal(mixWorseThanInput(NaN, 100), true);
 });
 
-test("vkhod 0/NaN (nichego ne chitaetsya) — ne khuzhe, fallback bessmyslen", () => {
+test("вход 0/NaN (ничего не читается) — не хуже, fallback бессмыслен", () => {
   assert.equal(mixWorseThanInput(0, 0), false);
   assert.equal(mixWorseThanInput(50, NaN), false);
 });
 
-// --- pickBestDecoded: vybor remonta po polnomu dekod ---
+// --- pickBestDecoded: выбор ремонта по полному декоду ---
 
-test("ffmpeg-fix chitaet'sya dalshe, chem syroye+mkvmerge — pobezhdayet fix", () => {
+test("ffmpeg-fix читается дальше, чем сырое+mkvmerge — побеждает fix", () => {
   const w = pickBestDecoded([
     { p: "raw", decodedS: 3980 },
     { p: "mkv", decodedS: 72, fixed: true },
@@ -122,7 +122,7 @@ test("ffmpeg-fix chitaet'sya dalshe, chem syroye+mkvmerge — pobezhdayet fix", 
   assert.equal(w.p, "ffx");
 });
 
-test("mkvmerge syedal payload (72 s) — berem syroye, a ne 「pochinennyy»", () => {
+test("mkvmerge съел payload (72 с) — берём сырое, а не 「починенный」", () => {
   const w = pickBestDecoded([
     { p: "raw", decodedS: 3980 },
     { p: "mkv", decodedS: 72, fixed: true },
@@ -130,64 +130,64 @@ test("mkvmerge syedal payload (72 s) — berem syroye, a ne 「pochinennyy»", (
   assert.equal(w.p, "raw");
 });
 
-test("nesto chiotsya (vse decodedS=0) — null", () => {
+test("ничего не читается (все decodedS=0) — null", () => {
   assert.equal(pickBestDecoded([{ p: "a", decodedS: 0 }, { p: "b", decodedS: 0, fixed: true }]), null);
   assert.equal(pickBestDecoded([]), null);
   assert.equal(pickBestDecoded(null), null);
 });
 
-test("pustoy mkvmerge (decodedS=0) otklonyaetsya, syroye beretsya", () => {
+test("пустой mkvmerge (decodedS=0) отклоняется, сырое берётся", () => {
   const w = pickBestDecoded([{ p: "raw", decodedS: 100 }, { p: "mkv", decodedS: 0, fixed: true }]);
   assert.equal(w.p, "raw");
 });
 
-test("fixed poluchaet bonus slack: syroye 100 vs fixed 99 — beretsya fixed", () => {
+test("fixed получает bonus slack: сырое 100 vs fixed 99 — берётся fixed", () => {
   const w = pickBestDecoded([{ p: "raw", decodedS: 100 }, { p: "ffx", decodedS: 99, fixed: true }]);
   assert.equal(w.p, "ffx");
 });
 
-test("fixed proigryayet s deficitom boleye slack — beretsya syroye", () => {
+test("fixed проигрывает с дефицитом более slack — берётся сырое", () => {
   const w = pickBestDecoded([{ p: "raw", decodedS: 200 }, { p: "ffx", decodedS: 139.9, fixed: true }]);
   assert.equal(w.p, "raw");
 });
 
-// --- silentOutputReason: «čitаemaja tišina» itoga (regressiya job 24) ---
+// --- silentOutputReason: «читаемая тишина» итога (регрессия job 24) ---
 
-test("itiaj dlyankoj file is 3.7 kbps CNG, long duration — tiшина", () => {
-  // 1.6 MB itog pri 58 min ≈ 4.6 B/s — CNG-tishina pri shtatnom 8000 B/s
+test("итог длинный: файл 3.7 kbps CNG, long duration — тишина", () => {
+  // 1.6 MB итог при 58 мин ≈ 4.6 B/s — CNG-тишина при штатном 8000 B/s
   assert.match(silentOutputReason(1_607_114, 3522, 39_979_779), /тишина/);
 });
 
-test("normal'nyy itog 64 kbps (8000 B/s) s pokrytiem — ne tišina", () => {
+test("нормальный итог 64 kbps (8000 B/s) с покрытием — не тишина", () => {
   assert.equal(silentOutputReason(8000 * 3500, 3500, 8000 * 3500), null);
 });
 
-test("itog mal po bajtam otnositel'no syryh vkladov — podozrenie", () => {
+test("итог мал по байтам относительно сырых вкладов — подозрение", () => {
   assert.match(silentOutputReason(100_000, 3500, 20_000_000), /сырых|тишина/);
 });
 
-test("itog mal po bajtam pri normal'nom bitrate — podozrenie po pokrytiyu", () => {
-  // 200 sek normal'nogo audio (8000 B/s) no syryh vkladov 20 MB: itog 1.6 MB
-  // < 20% ot 20 MB, bitrate v norme — lovitsya imenno pokrytiem
+test("итог мал по байтам при нормальном bitrate — подозрение по покрытию", () => {
+  // 200 сек нормального аудио (8000 B/s) но сырых вкладов 20 MB: итог 1.6 MB
+  // < 20% от 20 MB, bitrate в норме — ловится именно покрытием
   assert.match(silentOutputReason(1_600_000, 200, 20_000_000), /сырых/);
 });
 
-test("korotkiy itog (< minLongS) proveryku po bitrate ne lovitsya", () => {
+test("короткий итог (< minLongS) проверку по bitrate не ловится", () => {
   assert.equal(silentOutputReason(3000, 30, 3000), null);
 });
 
-test("malaya summa syryh (<1 MB) — pokrytie ne proveryaetsya", () => {
+test("малая сумма сырых (<1 MB) — покрытие не проверяется", () => {
   assert.equal(silentOutputReason(100_000, 15, 500_000), null);
 });
 
-test("pustoy/nil itog — podozrenie", () => {
+test("пустой/nil итог — подозрение", () => {
   assert.match(silentOutputReason(0, 100, 5_000_000), /пуст/);
   assert.match(silentOutputReason(null, 100, 5_000_000), /пуст/);
 });
 
-// --- pickFallbackSeg: donor pri umerchem mikse (regressiya job 24) ---
+// --- pickFallbackSeg: донор при умершем миксе (регрессия job 24) ---
 
-test("mолchal'nyy CNG 3522 s protив 3480 s real'nogo audio — berem po bajtam", () => {
+test("молчаливый CNG 3522 с против 3480 с реального аудио — берём по байтам", () => {
   const win = pickFallbackSeg([
     { s: "silence", decodedS: 3522, bytes: 1_607_114 },   // CNG ~4 B/s
     { s: "real", decodedS: 3480, bytes: 28_000_000 },     // ~8000 B/s
@@ -195,7 +195,7 @@ test("mолchal'nyy CNG 3522 s protив 3480 s real'nogo audio — berem po bajt
   assert.equal(win.s, "real");
 });
 
-test("raznica dekada > slack — beremsya dlinneyshiy, bajty ne reshayut", () => {
+test("разница декода > slack — берётся длиннейший, байты не решают", () => {
   const win = pickFallbackSeg([
     { s: "long", decodedS: 3522, bytes: 100_000 },
     { s: "short-fat", decodedS: 100, bytes: 30_000_000 },
@@ -203,74 +203,74 @@ test("raznica dekada > slack — beremsya dlinneyshiy, bajty ne reshayut", () =>
   assert.equal(win.s, "long");
 });
 
-test("odin fragment — on i est' donor", () => {
+test("один фрагмент — он и есть донор", () => {
   const win = pickFallbackSeg([{ s: "only", decodedS: 10, bytes: 5000 }]);
   assert.equal(win.s, "only");
 });
 
-test("nichego ne chitaetsya / pustoy vhod — null", () => {
+test("ничего не читается / пустой вход — null", () => {
   assert.equal(pickFallbackSeg([{ s: "a", decodedS: 0, bytes: 10 }, { s: "b", bytes: 999 }]), null);
   assert.equal(pickFallbackSeg([]), null);
   assert.equal(pickFallbackSeg(null), null);
 });
 
-// --- coverageBaseBytes: znamenatel pokrytiya po paralel'nym oknam (audit 28ac08e) ---
+// --- coverageBaseBytes: знаменатель покрытия по параллельным окнам (audit 28ac08e) ---
 
-test("odno okno — znamenatel' raven summe fragmentov", () => {
+test("одно окно — знаменатель равен сумме фрагментов", () => {
   assert.equal(coverageBaseBytes([
     { p: "/j/raw.0_w1.webm", bytes: 100 },
     { p: "/j/raw.1_w1.webm", bytes: 250 },
   ]), 350);
 });
 
-test("dva parallel'nykh okna — max po oknu, ne summa vseh", () => {
+test("два параллельных окна — max по окну, не сумма всех", () => {
   assert.equal(coverageBaseBytes([
     { p: "/j/raw.0_w1.webm", bytes: 1000 },
     { p: "/j/raw.1_w1.webm", bytes: 1000 },
-    { p: "/j/raw.2_w2.webm", bytes: 3000 },   // vetka w2 d'sche
+    { p: "/j/raw.2_w2.webm", bytes: 3000 },   // ветка w2 дешевле
   ]), 3000);
 });
 
-test("chasti razrezki (partOf `<.p<k>`) — v toche okna i summiruyutsya s nim", () => {
+test("части нарезки (partOf `<.p<k>`) — в точке окна и суммируются с ним", () => {
   assert.equal(coverageBaseBytes([
     { p: "/j/raw.0_w1.webm.p0.webm", bytes: 400 },
     { p: "/j/raw.0_w1.webm.p1.webm", bytes: 600 },
   ]), 1000);
 });
 
-test("imya bez okna (ne raw_*) — otsudel'nyy key, ne teryaetsya", () => {
+test("имя без окна (не raw_*) — отдельный key, не теряется", () => {
   assert.equal(coverageBaseBytes([{ p: "whatever.bin", bytes: 42 }]), 42);
 });
 
-test("pustoy/null vhod — 0", () => {
+test("пустой/null вход — 0", () => {
   assert.equal(coverageBaseBytes([]), 0);
   assert.equal(coverageBaseBytes(null), 0);
 });
 
-// --- currentRunSegs: otrezanie starykh leftover-ov (audit 28ac08e) ---
+// --- currentRunSegs: отрезание старых leftover-ов (audit 28ac08e) ---
 
 const MIN = 60_000;
 
-test("splot mtime bez razryva — vse segmenty tekushchego protsa", () => {
+test("сплошной mtime без разрыва — все сегменты текущего проц-а", () => {
   const segs = [0, 1, 2].map((i) => ({ p: `raw.${i}_w1.webm`, mtimeMs: 1000 + i * MIN }));
   assert.deepEqual(currentRunSegs(segs).map((s, _i) => s.p), segs.map((s) => s.p));
 });
 
-test("staryy leftover (razryv > gap) — otrezaetsya, beretsya posledniy splot", () => {
-  const old = { p: "raw.0_w1.webm", mtimeMs: 0 };                 // dva dnya nazad
+test("старый leftover (разрыв > gap) — отрезается, берётся последний сплошной", () => {
+  const old = { p: "raw.0_w1.webm", mtimeMs: 0 };                 // два дня назад
   const now = [1, 2, 3].map((i) => ({ p: `raw.${i}_w1.webm`, mtimeMs: 86400_000 + i * MIN }));
   const run = currentRunSegs([old, ...now.map((s) => ({ ...s }))]);
   assert.deepEqual(run.map((s) => s.p), now.map((s) => s.p));
 });
 
-test("dva razryva — tol'ko posledniy (krachnyy) prots", () => {
+test("два разрыва — только последний (крайний) проц", () => {
   const s1 = { p: "a", mtimeMs: 0 };
   const s2 = { p: "b", mtimeMs: 86400_000 };
   const s3 = { p: "c", mtimeMs: 86400_000 + MIN };
   assert.deepEqual(currentRunSegs([s1, s2, s3]).map((s) => s.p), ["b", "c"]);
 });
 
-test("odin segment / net mtime — bez otrezki; pustoy — []", () => {
+test("один сегмент / нет mtime — без отрезки; пустой — []", () => {
   assert.deepEqual(currentRunSegs([{ p: "x", mtimeMs: 5 }]), [{ p: "x", mtimeMs: 5 }]);
   assert.deepEqual(currentRunSegs([{ p: "x", mtimeMs: 5 }, { p: "y" }]), [{ p: "x", mtimeMs: 5 }]);
   assert.deepEqual(currentRunSegs([]), []);

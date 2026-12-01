@@ -1,7 +1,7 @@
-"""Testy fallback-VAD i vetok konveyera (asr/speaker parallel'nost', mappin'g).
+"""Тесты fallback-VAD и веток конвейера (asr/speaker параллельность, маппинг).
 
-Regression: median*3 na dlinnoy zapisi s plotnoy rech'yu daval 0 segmentov
-(28,5 "rechevyh" sekund iz 4110) — porog dolzhen schitatsya ot noise floor.
+Regression: median*3 на длинной записи с плотной речью давал 0 сегментов
+(28,5 «речевых» секунд из 4110) — порог должен считаться от noise floor.
 """
 import math
 import random
@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 def _mkwav(path: Path, parts: list[tuple[float, int]], sr: int = 16000) -> None:
-    """parts: [(dlit_s, RMS-amplituda)] — ton s zadannoy amplitudoy."""
+    """parts: [(длит_с, RMS-амплитуда)] — тон с заданной амплитудой."""
     rng = random.Random(42)
     frames = []
     for dur, amp in parts:
@@ -29,25 +29,25 @@ def _mkwav(path: Path, parts: list[tuple[float, int]], sr: int = 16000) -> None:
 
 def _voice_then_silence(path: Path, n_voice: int, n_sil: int,
                         amp: int = 4000, sr: int = 16000) -> None:
-    """Cheredovanie: `n_voice` s rechi (ton+shum), `n_sil` tishiny; 12 ciklov."""
+    """Чередование: `n_voice` с речи (тон+шум), `n_sil` тишины; 12 циклов."""
     _mkwav(path, [(n_voice, amp), (n_sil, 0)] * 12)
 
 
 def test_energy_thresholds_splits_noise_and_voice():
     from mnema.core.vad import energy_thresholds
-    energies = [5.0] * 40 + [4000.0] * 60  # 40% shum, 60% golos
+    energies = [5.0] * 40 + [4000.0] * 60  # 40% шум, 60% голос
     hi, lo = energy_thresholds(energies)
-    assert lo < hi <= 4000.0  # golos vyse oboih poryogov
-    assert hi <= 2000.0       # a shum — nizhe high
+    assert lo < hi <= 4000.0  # голос выше обоих порогов
+    assert hi <= 2000.0       # а шум — ниже high
 
 
 def test_energy_vad_finds_long_speech_dense_recording():
-    """Regression median*3: plavnaya rech' 70% vremeni dolzhna naytis' vsya."""
+    """Regression median*3: плавная речь 70% времени должна найтись вся."""
     from mnema.core.vad import _energy_segments
     segs = _energy_segments(Path(__file__).parent / "fixtures" / "dense_speech.wav")
     total = sum(s["t_end"] - s["t_start"] for s in segs)
-    assert segs, "VAD ne nashel nichego na zapisi s plotnoy rech'yu"
-    assert total > 60, f"naydeno tol'ko {total:.1f} s rechi (ozhidalsya ~70 s)"
+    assert segs, "VAD не нашёл ничего на записи с плотной речью"
+    assert total > 60, f"найдено только {total:.1f} с речи (ожидался ~70 с)"
 
 
 def test_energy_vad_splits_at_pauses_and_caps_length():
@@ -63,22 +63,22 @@ def test_energy_vad_all_silence_returns_empty():
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         p = Path(d) / "silence.wav"
-        _mkwav(p, [(5.0, 0), (5.0, 2)])  # absolutnaya tishina + edimichny shum
+        _mkwav(p, [(5.0, 0), (5.0, 2)])  # абсолютная тишина + единичный шум
         assert _energy_segments(p) == []
 
 
-# ---- mappin'g ASR -> VAD ------------------------------------------------------
+# ---- маппинг ASR -> VAD -------------------------------------------------------
 
 def test_map_asr_merges_overlaps_without_dupes():
-    """Odin ASR-segment ne dolzhen popadat' v neskol'ko VAD (dubl' v stenogamme)."""
+    """Один ASR-сегмент не должен попадать в несколько VAD (дубль в стенограмме)."""
     from mnema.core.asr_client import _map_verbose_to_segments
     raw = [{"start": 10.0, "end": 20.0, "text": " dlinnaa replika ",
             "avg_logprob": -0.1}]
-    vad = [{"t_start": 9.0, "t_end": 14.0},   # peresechenie 4 s -> hozyan
-           {"t_start": 15.0, "t_end": 16.0}]  # peresechenie 1 s -> pustaya
+    vad = [{"t_start": 9.0, "t_end": 14.0},   # пересечение 4 с -> хозяин
+           {"t_start": 15.0, "t_end": 16.0}]  # пересечение 1 с -> пустая
     out = _map_verbose_to_segments({"segments": raw, "language": "ru"}, vad)
     assert out[0]["text"] == "dlinnaa replika"
-    assert out[1]["text"] == ""  # ne dubl'
+    assert out[1]["text"] == ""  # не дубль
 
 
 def test_map_asr_concatenates_several_asr_per_vad():
@@ -89,12 +89,12 @@ def test_map_asr_concatenates_several_asr_per_vad():
     vad = [{"t_start": 0.5, "t_end": 12.0}]
     out = _map_verbose_to_segments({"segments": raw, "language": "ru"}, vad)
     assert out[0]["text"] == "pervaya vtoraya trestaya"
-    assert 0.2 < out[0]["confidence"] < 0.7  # srednee exp po logprob
+    assert 0.2 < out[0]["confidence"] < 0.7  # среднее exp по logprob
 
 
 def test_map_asr_exposes_parts_with_timestamps():
-    """parts — vkhodyashchie ASR-segmenty s ihr timeshampami: po nim stroka
-    rezhetsya na granitsah govorivykh (bez nikh vtoroy golos propadaet)."""
+    """parts — входящие ASR-сегменты с их таймстампами: по ним строка
+    режется на границах говоривших (без них второй голос пропадает)."""
     from mnema.core.asr_client import _map_verbose_to_segments
     raw = [{"start": 1.0, "end": 4.0, "text": "pervaya"},
            {"start": 9.5, "end": 11.0, "text": "vtoraya"}]
@@ -111,7 +111,7 @@ def test_map_asr_parts_none_when_empty():
     assert out[0]["parts"] is None
 
 
-# ---- vetki konveyera ----------------------------------------------------------
+# ---- ветки конвейера ----------------------------------------------------------
 
 import os
 
@@ -137,12 +137,12 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("ASR_BASE_URL", "")
     monkeypatch.setenv("LLM_BASE_URL", "")
     monkeypatch.setenv("HF_TOKEN", "")
-    # forced direct mode: na mashine mozhet byd' chuzhoy redis v zone
-    # dostupnosti (port iz REDIS_URL) — testy ne dolzny tam nichego enqueueit'.
+    # forced direct mode: на машине может быть чужой redis в зоне
+    # доступности (порт из REDIS_URL) — тесты не должны там ничего enqueueить.
     import mnema.core.queue as q
     monkeypatch.setattr(q, "_queues", {}, raising=False)
     monkeypatch.setattr(q, "get_queue", lambda name: (None, "direct"))
-    # zaglushka ASR: vsegda pusty text (vsetak pishetsya v kolonku vetki)
+    # заглушка ASR: всегда пустой текст (всё равно пишется в колонку ветки)
     import mnema.core.asr_client as ac
     monkeypatch.setattr(
         ac, "transcribe_segments",
@@ -174,15 +174,15 @@ def _wav_for(job_id: int, tmp_path: Path) -> Path:
 
 
 def test_speaker_branch_then_asr_branch_merge_columns(env):
-    """Vetki pisayut v raznye kolonki: order ne vazhen, dannye ne tryatsya."""
+    """Ветки пишут в разные колонки: порядок не важен, данные не теряются."""
     _mkjob_with_segs()
     _wav_for(1, Path(os.environ["DATA_DIR"]))
     from mnema.core.db import get_session
     from mnema.core.models import Segment
     from mnema.worker.tasks import run_asr_text, run_speaker_id
 
-    run_speaker_id(1)   # speaker-pervoy
-    run_asr_text(1)     # text-vtoroy
+    run_speaker_id(1)   # speaker-первой
+    run_asr_text(1)     # text-второй
     with get_session() as s:
         segs = s.scalars(select(Segment).where(Segment.job_id == 1)).all()
         assert segs
@@ -198,7 +198,7 @@ def test_asr_branch_rerun_idempotent(env):
     from mnema.core.models import Job, Segment
     from mnema.worker.tasks import run_asr_text
     run_asr_text(1)
-    run_asr_text(1)     # HT-2: povtor ne lomayet dannye
+    run_asr_text(1)     # HT-2: повтор не ломает данные
     with get_session() as s:
         segs = s.scalars(select(Segment).where(Segment.job_id == 1)).all()
         assert len(segs) == 3
@@ -207,8 +207,8 @@ def test_asr_branch_rerun_idempotent(env):
 
 
 def test_asr_branch_persists_parts(env, monkeypatch):
-    """asr_json stroki — timeshampy ASR-chastey: po nim VAD-stroka rezhetsya
-    na granitsah govorivykh pri vyvode stenogrammy."""
+    """asr_json строки — таймстампы ASR-частей: по ним VAD-строка режется
+    на границах говоривших при выводе стенограммы."""
     import mnema.core.asr_client as ac
     parts = [{"s": 0.5, "e": 1.5, "t": "slova"}]
     monkeypatch.setattr(
@@ -227,7 +227,7 @@ def test_asr_branch_persists_parts(env, monkeypatch):
 
 
 def test_asr_branch_clears_stale_parts(env, monkeypatch):
-    """Rerun bez parts (fallback-dvizhok) ne ostavlyayet ustellarshie timeshampy."""
+    """Rerun без parts (fallback-движок) не оставляет устаревшие таймстампы."""
     import mnema.core.models as m
     from mnema.core.db import get_session
     _mkjob_with_segs()
@@ -238,14 +238,14 @@ def test_asr_branch_clears_stale_parts(env, monkeypatch):
         s.commit()
     _wav_for(1, Path(os.environ["DATA_DIR"]))
     from mnema.worker.tasks import run_asr_text
-    run_asr_text(1)   # fixture-lookup bez klucha parts
+    run_asr_text(1)   # fixture-lookup без ключа parts
     with get_session() as s:
         segs = s.scalars(select(m.Segment).where(m.Segment.job_id == 1)).all()
         assert all(seg.asr_json is None for seg in segs)
 
 
 def test_orchestrate_direct_mode_end_to_end(env):
-    """Bez redis: prep -> asr -> speaker -> join posledovatel'no."""
+    """Без redis: prep -> asr -> speaker -> join последовательно."""
     from mnema.core.db import get_session
     from mnema.core.models import Job
     from mnema.core.pipeline import transition

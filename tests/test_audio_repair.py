@@ -1,9 +1,9 @@
-"""Testy remontu povrezhdennoy zapisi (regressiya job 17).
+"""Тесты ремонта повреждённой записи (регрессия job 17).
 
-Klyuchevyevoy pattern: MediaRecorder-bez-cues (Streamed) webm — ffprobe daet
-N/A/0, no polnyy dekod schityvaet ves' payload. mkvmerge takaogo «chinit» do
-72 s iz 3980 s (34 MB -> 973 KB), poetomu repair sravnivaet varianty po polnomu
-dekomu. Testam nuzhny ffmpeg/ffprobe; mkvmerge opcionalen.
+Ключевой паттерн: MediaRecorder-без-cues (Streamed) webm — ffprobe даёт
+N/A/0, но полный декод считывает весь payload. mkvmerge такого «чинит» до
+72 с из 3980 с (34 MB -> 973 KB), поэтому repair сравнивает варианты по полному
+декоду. Тестам нужны ffmpeg/ffprobe; mkvmerge опционален.
 """
 import os
 import re
@@ -17,12 +17,12 @@ os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")
 
 needs_ffmpeg = pytest.mark.skipif(
     shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
-    reason="nuzhen ffmpeg/ffprobe")
+    reason="нужен ffmpeg/ffprobe")
 
 
 def _streamed_webm(path: Path, seconds: int = 6) -> Path:
-    """webm bez cues/duration (kak u Chrome MediaRecorder): pipe-vyvod,
-    probe daet N/A, dekoderschityvaet do kontsa."""
+    """webm без cues/duration (как у Chrome MediaRecorder): pipe-вывод,
+    probe даёт N/A, декодер считывает до конца."""
     data = subprocess.run(
         ["ffmpeg", "-v", "error", "-f", "lavfi",
          "-i", f"sine=frequency=440:duration={seconds}",
@@ -49,13 +49,13 @@ def _probe_duration(path: Path) -> float:
 
 @needs_ffmpeg
 def test_decoded_duration_chitaet_stream_bez_probe(tmp_path):
-    """Streamed webm: probe=0, no decoded_duration_s daet real'nyu dlitel'nost'."""
+    """Streamed webm: probe=0, но decoded_duration_s даёт реальную длительность."""
     from mnema.core.audio import decoded_duration_s
     p = tmp_path / "s.webm"
     _streamed_webm(p, 6)
-    assert _probe_duration(p) == 0.0        # konteyner bez Duration
+    assert _probe_duration(p) == 0.0        # контейнер без Duration
     d = decoded_duration_s(p)
-    assert 4.5 <= d <= 7.5                  # dekod vsyo vidit
+    assert 4.5 <= d <= 7.5                  # декод всё видит
 
 
 @needs_ffmpeg
@@ -69,23 +69,23 @@ def test_decoded_duration_garbage_i_otsutstviye_dayut_nol(tmp_path):
 
 @needs_ffmpeg
 def test_repair_ne_syedaet_payload_streama(tmp_path):
-    """Regessiya job 17: repair ne dolzhen s"edat' payload. Podogrev:
-    streamedwebm (probe=0) — posle repair probe rabotaet i dlitel'nost'
-    sohranena, a ne skorochen do obryva."""
+    """Регрессия job 17: repair не должен съедать payload. Подогрев:
+    streamed webm (probe=0) — после repair probe работает и длительность
+    сохранена, а не скорректирована до обрыва."""
     from mnema.core.audio import repair_webm, decoded_duration_s
     p = tmp_path / "raw.webm"
     _streamed_webm(p, 6)
     src_dec = decoded_duration_s(p)
     assert repair_webm(p) is True
     assert decoded_duration_s(p) >= src_dec - 0.5
-    # posle remonta probe obyazhen rabotat' (chisty konteyner s indexom)
+    # после ремонта probe обязан работать (чистый контейнер с индексом)
     assert _probe_duration(p) >= src_dec - 1.0
 
 
 @needs_ffmpeg
 def test_repair_garbage_ne_lonit_fayl(tmp_path):
-    """Nechitaemyy fayl: repair vozvraschaet False, syroye na meste, null-
-    plitki (fffix/fixed) ne rashvatsya."""
+    """Нечитаемый файл: repair возвращает False, сырьё на месте, null-
+    плитки (fffix/fixed) не рвутся."""
     from mnema.core.audio import repair_webm
     p = tmp_path / "raw.webm"
     p.write_bytes(os.urandom(4096))
@@ -97,8 +97,8 @@ def test_repair_garbage_ne_lonit_fayl(tmp_path):
 
 @needs_ffmpeg
 def test_repaired_pick_regessiya_mkvmerge_kanibal():
-    """Unit: syroye 3980 s protiv mkvmerge-«pochinnennogo» 72 s — vygryvaet
-    syroye; fix v predelakh slack vygoraet bonusom, deficit > slack — net."""
+    """Unit: сырьё 3980 с против mkvmerge-«починенного» 72 с — выигрывает
+    сырьё; fix в пределах slack выгорает бонусом, дефицит > slack — нет."""
     from pathlib import Path as P
     from mnema.core.audio import repaired_pick
     assert repaired_pick([(P("raw"), 3980.0, False), (P("mkv"), 72.0, True)])[0] == P("raw")
@@ -111,8 +111,8 @@ def test_repaired_pick_regessiya_mkvmerge_kanibal():
 
 @needs_ffmpeg
 def test_repair_obryv_posle_poloviny_sochnyaet_dekodiruyemoe(tmp_path):
-    """Obryvannyy streamed-webm: polnyy dekod s'edaet do obryva; repair sohrannyaet
-    eto dekodiryemoe (ne sokaishet do odnogo klastera)."""
+    """Оборванный streamed-webm: полный декод съедает до обрыва; repair сохраняет
+    это декодируемое (не сжимает до одного кластера)."""
     from mnema.core.audio import repair_webm, decoded_duration_s
     full = tmp_path / "full.webm"
     _streamed_webm(full, 6)
@@ -122,6 +122,6 @@ def test_repair_obryv_posle_poloviny_sochnyaet_dekodiruyemoe(tmp_path):
     cut = tmp_path / "cut.webm"
     cut.write_bytes(data[:offs[len(offs) // 2]])
     cut_dec = decoded_duration_s(cut)
-    assert cut_dec > 0  # dekod do obryva rabotaet
+    assert cut_dec > 0  # декод до обрыва работает
     assert repair_webm(cut) is True
     assert decoded_duration_s(cut) >= cut_dec - 0.5

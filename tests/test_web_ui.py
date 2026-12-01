@@ -1,7 +1,7 @@
-"""Testy web-interfeysa: bokovoe menю, aktivnye punkty, schetchiki, pustye sostoyaniya.
+"""Тесты web-интерфейса: боковое меню, активные пункты, счётчики, пустые состояния.
 
-Pravila v testah te zhe, chto i v test_api_integration: in-memory SQLite + StaticPool,
-redis nedostupen (enqueue — no-op), TestClient podnimaet lifespan api.
+Правила в тестах те же, что и в test_api_integration: in-memory SQLite + StaticPool,
+redis недоступен (enqueue — no-op), TestClient поднимает lifespan api.
 """
 import datetime as dt
 import os
@@ -15,7 +15,7 @@ os.environ.setdefault("NOTIFY_EMAIL_TO", "ops@example.ru")
 os.environ.setdefault("ARCHIVE_DIR", "/tmp/test-archive")
 os.environ.setdefault("DATA_DIR", "/tmp/test-data")
 os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema-ui.sqlite")
-os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # zavedomo niet
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # заведомо нет
 os.environ["LLM_BASE_URL"] = ""
 os.environ["ASR_BASE_URL"] = ""
 
@@ -25,7 +25,7 @@ def web(tmp_path, monkeypatch):
     engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
                            connect_args={"check_same_thread": False})
     from mnema.core.db import Base, set_engine_for_test
-    import mnema.core.models  # registraciya tablits
+    import mnema.core.models  # регистрация таблиц
     Base.metadata.create_all(engine)
     set_engine_for_test(engine)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
@@ -56,7 +56,7 @@ def _mk_review(job_id, status="pending"):
 
 
 def test_sidebar_marks_current_section(web):
-    """Na kazhdoy stranitse rovno odin aktivnyy punkt — i tot, chto otkryt."""
+    """На каждой странице ровно один активный пункт — и тот, что открыт."""
     cases = [
         ("/", 'href="/" class="active" aria-current="page">Панель управления'),
         ("/jobs", 'href="/jobs" class="active" aria-current="page">Встречи'),

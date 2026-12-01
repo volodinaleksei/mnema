@@ -1,8 +1,8 @@
-"""Kachestvo golosovogo konveyera: SNR-geyt FT-29a, coverage-diari, max-cosine,
-otsutstvie hash-musora v zhivyh putyah (K1/K2), multi prototipy profilya.
+"""Качество голосового конвейера: SNR-гейт FT-29a, coverage-диари, max-cosine,
+отсутствие hash-мусора в живых путях (K1/K2), multi прототипы профиля.
 
-Redis/HF niedostupny: pyannote monkeypatch-atsya, VAD energy, real'nyy ffmpeg
-dlya sinteza i SNR-ocenki.
+Redis/HF недоступны: pyannote monkeypatch-ится, VAD energy, реальный ffmpeg
+для синтеза и SNR-оценки.
 """
 import datetime as dt
 import math
@@ -20,7 +20,7 @@ os.environ.setdefault("NOTIFY_EMAIL_TO", "ops@example.ru")
 os.environ.setdefault("ARCHIVE_DIR", "/tmp/test-archive-vq")
 os.environ.setdefault("DATA_DIR", "/tmp/test-data-vq")
 os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema-vq.sqlite")
-os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # zavedomo niet
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # заведомо нет
 os.environ["LLM_BASE_URL"] = ""
 os.environ["ASR_BASE_URL"] = ""
 
@@ -49,7 +49,7 @@ def _mk_wav(path: Path, seconds: float, sample_fn, sr: int = 16000) -> Path:
 
 
 def _loud_speech_wav(path: Path, seconds: float = 2.0) -> Path:
-    """Gromkiy signal s pauzami: vysokaya rechevaya energiya i vysokaya noys/rotos."""
+    """Громкий сигнал с паузами: высокая речевая энергия и высокий noise floor."""
     def f(t):
         phase = (t * 0.9) % 1.0
         if phase < 0.5:
@@ -63,12 +63,12 @@ def _dead_silent_wav(path: Path) -> Path:
 
 
 def _hum_flat_wav(path: Path) -> Path:
-    """Noys-podobnyy signal s pochti postoyannoy energией: SNR ~ 0 dB."""
+    """Шумоподобный сигнал с почти постоянной энергией: SNR ~ 0 dB."""
     return _mk_wav(path, 2.0, lambda t: 100 * math.sin(2 * math.pi * 50 * t)
                    + 50 * math.sin(2 * math.pi * 137 * t))
 
 
-# ---- quality_gate (FT-29a: dlina + SNR/uroven') -------------------------------
+# ---- quality_gate (FT-29a: длина + SNR/уровень) -------------------------------
 def test_quality_gate_rejects_dead_mic(db):
     from mnema.core.speaker import quality_gate
     p = _dead_silent_wav(Path(os.environ["DATA_DIR"]) / "dead.wav")
@@ -97,7 +97,7 @@ def test_quality_gate_rejects_short(db):
     assert not ok and "коротко" in reason
 
 
-# ---- K2: bez pyannote / pri otkazhe — None, ne hash-zaglushka ------------------
+# ---- K2: без pyannote / при отказе — None, не hash-заглушка --------------------
 def test_compute_embedding_none_without_backend(db, monkeypatch):
     monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: None)
     from mnema.core.speaker import compute_embedding_for_file
@@ -117,13 +117,13 @@ def test_compute_embedding_none_when_pyannote_raises(db, monkeypatch):
     assert compute_embedding_for_file(p) is None
 
 
-# ---- V1: dominant coverage vmesto serediny -------------------------------------
+# ---- V1: dominant coverage вместо середины -------------------------------------
 TURNS = [[0.0, 5.0, "A"], [5.0, 10.0, "B"]]
 
 
 def test_dominant_label_picks_covering_speaker():
     from mnema.core.diarize import label_at_turns
-    label, cov = label_at_turns(TURNS, 4.0, 6.0)   # porovnu 50/50
+    label, cov = label_at_turns(TURNS, 4.0, 6.0)   # поровну 50/50
     assert label in ("A", "B") and cov == pytest.approx(0.5)
     label, cov = label_at_turns(TURNS, 0.2, 4.8)
     assert label == "A" and cov == pytest.approx(1.0)
@@ -131,8 +131,8 @@ def test_dominant_label_picks_covering_speaker():
 
 def test_dominant_label_flags_overlap():
     from mnema.core.diarize import label_at_turns
-    _l, cov = label_at_turns(TURNS, 2.0, 8.0)      # poly intervala v chuzhom turne
-    assert cov < 0.7  # takoy fragment — v embedding nel'zya
+    _l, cov = label_at_turns(TURNS, 2.0, 8.0)      # половина интервала в чужом turne
+    assert cov < 0.7  # такой фрагмент — в embedding нельзя
 
 
 def test_dominant_label_no_coverage():
@@ -146,9 +146,9 @@ def test_run_speaker_id_marks_overlap_multi_voice(db, tmp_path, monkeypatch):
     with get_session() as s:
         s.add(m.Job(id=1, topic="T", status="processing", source="upload"))
         s.add(m.Segment(job_id=1, t_start=1.0, t_end=9.0, text="x",
-                        speaker_source="unresolved"))   # styk A/B
+                        speaker_source="unresolved"))   # стык A/B
         s.add(m.Segment(job_id=1, t_start=0.2, t_end=2.0, text="y",
-                        speaker_source="unresolved"))   # chisty A
+                        speaker_source="unresolved"))   # чистый A
         s.commit()
     d = tmp_path / "jobs" / "1"
     d.mkdir(parents=True, exist_ok=True)
@@ -170,7 +170,7 @@ def test_run_speaker_id_marks_overlap_multi_voice(db, tmp_path, monkeypatch):
         assert job.diar_turns == [[0.0, 5.0, "A"], [5.0, 10.0, "B"]]
 
 
-# ---- multi_voice ne poluchaet imeni pri matsching/operatorom --------------------
+# ---- multi_voice не получает имени при матчинге/оператором ----------------------
 def _speaker_cluster_env(monkeypatch, verdict, profile_id, sim):
     import mnema.core.speaker as sp
     monkeypatch.setattr("mnema.worker.tasks._cluster_embedding",
@@ -218,8 +218,8 @@ def test_multi_voice_segment_stays_unnamed_on_auto(db, monkeypatch):
 
 
 def test_voice_mix_segment_stays_unnamed_on_auto(db, monkeypatch):
-    """Operatorskiy mikss dvukh golosov: imya ne prisvaivaetsya i segment
-    bolshe ne zhdyot utochneniya."""
+    """Операторский микс двух голосов: имя не присваивается и сегмент
+    больше не ждёт уточнения."""
     pid = _mkprofile("Avtomat Mix Mix.")
     from mnema.core.db import get_session
     from mnema.core.models import Job, Segment
@@ -239,8 +239,8 @@ def test_voice_mix_segment_stays_unnamed_on_auto(db, monkeypatch):
 
 
 def test_voice_mix_stays_unnamed_when_answer_is_mixed(db):
-    """Otvet operatora na klaster s voice_mix: imya ne prisvaivaetsya miksu,
-    no drugie fragmenty klastera ego poluchayut."""
+    """Ответ оператора на кластер с voice_mix: имя не присваивается миксу,
+    но другие фрагменты кластера его получают."""
     from mnema.core.db import get_session
     from mnema.core.models import Job, ReviewRequest, Segment
     from mnema.core.speaker import apply_review_answer
@@ -267,7 +267,7 @@ def test_voice_mix_stays_unnamed_when_answer_is_mixed(db):
 
 
 def test_run_speaker_does_not_reopen_mixed_review(db, monkeypatch):
-    """Zakrytyy kak mixed review povtornoy matsching ne prevrashchaet v pending."""
+    """Закрытый как mixed review повторный матчинг не превращает в pending."""
     from mnema.core.db import get_session
     from mnema.core.models import Job, ReviewRequest, Segment
     with get_session() as s:
@@ -288,8 +288,8 @@ def test_run_speaker_does_not_reopen_mixed_review(db, monkeypatch):
 
 
 def test_operator_locked_cluster_not_renamed_by_rematch(db, monkeypatch):
-    """V5: novyy verdict (osle backfill) ne perekhodyaet imena v klastere s
-    ruchnym otvetom operatora."""
+    """V5: новый verdict (после backfill) не переназначает имена в кластере с
+    ручным ответом оператора."""
     human = _mkprofile("Chelovek Ch.Ch.")
     wrong = _mkprofile("Nepohozhiy N.N.")
     from mnema.core.db import get_session
@@ -314,7 +314,7 @@ def test_operator_locked_cluster_not_renamed_by_rematch(db, monkeypatch):
         assert rr.candidate_profile_id == human
 
 
-# ---- V2: max-cosine po ref-etalonom ---------------------------------------------
+# ---- V2: max-cosine по ref-эталонам --------------------------------------------
 def test_profile_similarity_uses_max_over_refs():
     import math as _m
     from mnema.core.models import VoiceProfile
@@ -324,12 +324,12 @@ def test_profile_similarity_uses_max_over_refs():
     assert profile_similarity([1.0, 0.0], vp) == pytest.approx(1.0)
     assert profile_similarity([0.7, 0.7], vp) == pytest.approx(
         0.7 / _m.sqrt(0.98))
-    # srednee embedding odno dalo by menshiy skore dlya vtorogo golosa
+    # среднее embedding одно дало бы меньший score для второго голоса
     assert cosine([1.0, 0.0], vp.embedding) < profile_similarity([1.0, 0.0], vp)
 
 
 def test_match_cluster_auto_via_ref_only_profile(db, monkeypatch):
-    """Profil' bez srednego embeddinga no s ref uzaetsya (max cosine)."""
+    """Профиль без среднего embedding, но с ref узнаётся (max cosine)."""
     from mnema.core.db import get_session
     from mnema.core.models import VoiceProfile
     with get_session() as s:
@@ -343,7 +343,7 @@ def test_match_cluster_auto_via_ref_only_profile(db, monkeypatch):
     assert verdict == "auto" and prof is not None and sim == pytest.approx(1.0)
 
 
-# ---- S4: backfill-pereborka sohnyaet i zapisi, i klastery ------------------------
+# ---- S4: backfill-переборка сохраняет и записи, и кластеры ----------------------
 def test_recompute_collects_samples_and_clusters(db, monkeypatch):
     monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: "pyannote")
     monkeypatch.setattr("mnema.core.speaker.compute_embedding_for_file",
@@ -378,7 +378,7 @@ def test_recompute_collects_samples_and_clusters(db, monkeypatch):
         assert keys[1] == "job:31:S0" and keys[0].startswith("path:")
 
 
-# ---- K1: upload v api bez pyannote ne pishet embedding, stavit v ochered' --------
+# ---- K1: upload в api без pyannote не пишет embedding, ставит в очередь ---------
 def test_upload_sample_without_backend_defers_to_worker(db, monkeypatch):
     monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: None)
     calls = []
@@ -403,7 +403,7 @@ def test_upload_sample_without_backend_defers_to_worker(db, monkeypatch):
     from mnema.core.models import VoiceProfile
     with get_session() as s:
         v = s.get(VoiceProfile, vid)
-        assert v.embedding is None  # hash-musora bolshe net
+        assert v.embedding is None  # hash-мусора больше нет
         assert len(v.sample_paths) == 1
 
 
@@ -436,7 +436,7 @@ def test_worker_sample_enroll_appends_ref_idempotent(db, monkeypatch):
     p.write_bytes(b"x")
     from mnema.worker.tasks import run_profile_sample_enroll
     run_profile_sample_enroll(vid, str(p))
-    run_profile_sample_enroll(vid, str(p))   # povtor ne mnozhit
+    run_profile_sample_enroll(vid, str(p))   # повтор не множит
     from mnema.core.db import get_session
     from mnema.core.models import VoiceProfile
     with get_session() as s:
@@ -445,10 +445,10 @@ def test_worker_sample_enroll_appends_ref_idempotent(db, monkeypatch):
         assert v.match_stats.get("enrollments") == 1
 
 
-# ---- audit fixa: legacie 32-D hash-stuby ne dolzhi vliyat' na matsching --------
+# ---- audit фикса: legacy 32-D hash-заглушки не должны влиять на матчинг --------
 def test_legacy_hash_embedding_does_not_pollute_ref_set(db):
-    """Staryy api pisal v profil' 32-D hash. Pri append_ref zhivym 512-D legasy
-    ne dolzhen popadat' v ref-set (inoje perechen'sya u sekaet cosine vsluhuyu)."""
+    """Старый api писал в профиль 32-D hash. При append_ref живым 512-D legacy
+    не должен попадать в ref-set (иначе перечень смешается и сечёт cosine вслепую)."""
     from mnema.core.db import get_session
     from mnema.core.models import VoiceProfile
     with get_session() as s:
@@ -463,7 +463,7 @@ def test_legacy_hash_embedding_does_not_pollute_ref_set(db):
         s.commit()
     with get_session() as s:
         v = s.get(VoiceProfile, vid)
-        assert [len(r) for r in v.ref_embeddings] == [512]  # 32-D hash otsyanutsya
+        assert [len(r) for r in v.ref_embeddings] == [512]  # 32-D hash отсекается
         assert len(v.embedding) == 512
 
 
@@ -472,8 +472,8 @@ def test_profile_similarity_skips_dim_mismatch():
     from mnema.core.speaker import profile_similarity
     vp = VoiceProfile(employee_name="Mix M.M.", embedding=[0.1] * 32,
                       ref_embeddings=[[0.1] * 32, [0.0, 1.0]])
-    assert profile_similarity([0.0, 1.0], vp) == pytest.approx(1.0)   # po 2-D ref
-    assert profile_similarity([1.0, 0.0], vp) == pytest.approx(0.0)   # 32-D ignor
+    assert profile_similarity([0.0, 1.0], vp) == pytest.approx(1.0)   # по 2-D ref
+    assert profile_similarity([1.0, 0.0], vp) == pytest.approx(0.0)   # 32-D игнор
 
 
 def test_mean_embedding_ignores_foreign_dims():
@@ -481,4 +481,4 @@ def test_mean_embedding_ignores_foreign_dims():
     from mnema.core.speaker_backfill import mean_embedding
     m = mean_embedding([[1.0, 0.0], [0.5, 0.5], [9.0] * 32])
     assert len(m) == 2 and math.isclose(math.hypot(*m), 1.0)
-    assert m[0] == pytest.approx(0.75 / math.hypot(0.75, 0.25))  # 32-D ne vpletyotsya
+    assert m[0] == pytest.approx(0.75 / math.hypot(0.75, 0.25))  # 32-D не вплетается

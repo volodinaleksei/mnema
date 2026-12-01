@@ -1,7 +1,7 @@
 """Подтверждение завершения записи по письму (confirm-end): API + письмо.
 
-Redis niedostupen v testah (noop) — proveryaem sozdanie zaprosa, odnorazovost'
-tokena, pis'mo s dvumya ssylkami i vnutrinniy stop-put'.
+Redis недоступен в тестах (noop) — проверяем создание запроса, одноразовость
+токена, письмо с двумя ссылками и внутренний stop-путь.
 """
 import os
 
@@ -15,7 +15,7 @@ os.environ.setdefault("NOTIFY_EMAIL_TO", "ops@example.ru")
 os.environ.setdefault("ARCHIVE_DIR", "/tmp/test-archive")
 os.environ.setdefault("DATA_DIR", "/tmp/test-data")
 os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema.sqlite")
-os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # zavedomo niet
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # заведомо нет
 os.environ["LLM_BASE_URL"] = ""
 os.environ["ASR_BASE_URL"] = ""
 
@@ -85,7 +85,7 @@ def test_confirm_link_confirms_once(client, monkeypatch):
 
     r = client.get(f"/confirm-end/{token}")
     assert r.status_code == 200 and "Завершить запись" in r.text
-    assert stops == []  # GET ne menyaet sostoyanie (prefetch pochty)
+    assert stops == []  # GET не меняет состояние (prefetch почты)
 
     r1 = client.post(f"/confirm-end/{token}")
     assert r1.status_code == 200 and "подтверждено" in r1.text.lower()
@@ -93,7 +93,7 @@ def test_confirm_link_confirms_once(client, monkeypatch):
     with get_session() as s:
         assert s.get(ConfirmEndRequest, rid).status == "confirmed"
 
-    r2 = client.post(f"/confirm-end/{token}")  # powtornaya ssylka — nie pwtoryaet stop
+    r2 = client.post(f"/confirm-end/{token}")  # повторная ссылка — не повторяет stop
     assert r2.status_code == 200 and "уже обработан" in r2.text.lower()
     assert stops == [(jid, "manual_leave")]
 
@@ -171,6 +171,6 @@ def test_confirm_end_notification_has_both_links_and_screenshot(
     html = "\n".join(p.get_payload(decode=True).decode("utf-8", "ignore")
                      for p in msg.walk()
                      if p.get_content_type() == "text/html")
-    assert "/confirm-end/" in html           # ssylka «Zavershit'»
-    assert "cid:failure_screenshot" in html  # skrinshot inline v pis'me
+    assert "/confirm-end/" in html           # ссылка «Завершить»
+    assert "cid:failure_screenshot" in html  # скриншот inline в письме
 

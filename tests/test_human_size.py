@@ -1,4 +1,4 @@
-"""Testy filtra human_size dlya odinits izmerezniya failov."""
+"""Тесты фильтра human_size для единиц измерения файлов."""
 import os
 
 os.environ.setdefault("ZOOM_PROFILE_DIR", "/tmp/test-zp")

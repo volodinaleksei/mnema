@@ -1,8 +1,8 @@
-"""Testy skripta check-active-jobs.sh (blokirovka deploy pri aktivnykh zapisjah).
+"""Тесты скрипта check-active-jobs.sh (блокировка deploy при активных записях).
 
-Инцидент: deploy `--force-recreate web-bot` uryval zhivoy brauzer
-poserede zapisi. Skript proveryayet otvet GET /api/jobs i signalit ob aktivnykh
-vstrechakh koda vykhoda: 0 — net, 1 — yest', 2 — vvod ne chitaetsya.
+Инцидент: deploy `--force-recreate web-bot` урвал живой браузер
+посередине записи. Скрипт проверяет ответ GET /api/jobs и сигналит об активных
+встречах кодами выхода: 0 — нет, 1 — есть, 2 — ввод не читается.
 """
 import os
 import subprocess
@@ -55,7 +55,7 @@ def test_uploading_counts_as_active():
 
 
 def test_processing_counts_as_active():
-    # P1-2: deploy force-recreate'it worker — uryvayet ASR-na-GPU posered konveyera
+    # P1-2: deploy force-recreate'ит worker — урвает ASR-на-GPU посреди конвейера
     res = run_check("[%s,%s,%s]" % (job(7, "processing"), job(8, "awaiting_review"), job(9, "awaiting_llm")))
     assert res.returncode == 1
     assert "#7 processing" in res.stdout
@@ -80,7 +80,7 @@ def test_non_dict_items_are_ignored():
     assert res.returncode == 0
 
 
-# --- politika blokirovki deploy-guard-lib.sh -------------------------------
+# --- политика блокировки deploy-guard-lib.sh -------------------------------
 
 GUARD_LIB = Path(__file__).resolve().parent.parent / "scripts" / "deploy-guard-lib.sh"
 
@@ -109,7 +109,7 @@ def test_guard_active_allowed_with_force():
 
 
 def test_guard_unknown_state_blocks_deploy():
-    # neizvestnoye sostojanie (net otveta / garbage / net pythona) — stop
+    # неизвестное состояние (нет ответа / garbage / нет pythona) — stop
     for rc in ("2", "3", "127", "x"):
         assert should_stop(rc, "0") is True, rc
 

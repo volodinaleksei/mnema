@@ -1,8 +1,8 @@
-"""Testy razvyornutogo protokola: topic_summaries, changes (differensial s
-predydushchey vstrechey), klyuchi shemy, merge v map-reduce, retender md/docx.
+"""Тесты развёрнутого протокола: topic_summaries, changes (дифференциал с
+предыдущей встречей), ключи схемы, merge в map-reduce, ре-рендер md/docx.
 
-Shema obratno sovmestima: staryy JSON bez novyh klyuchey prodolzhaet prohodit
-validate_protocol (klyuchi dobavlyayutsya so znacheniyami po umolchaniyu)."""
+Схема обратно совместима: старый JSON без новых ключей продолжает проходить
+validate_protocol (ключи добавляются со значениями по умолчанию)."""
 import datetime as dt
 import json
 import os
@@ -26,7 +26,7 @@ def _protocol_json(**overrides):
 
 @pytest.fixture()
 def replies(monkeypatch):
-    """Lovit soobshcheniya; otvet — JSON protokola (mozhno parametrizovat')."""
+    """Ловит сообщения; ответ — JSON протокола (можно параметризовать')."""
 
     class _Calls(list):
         state = None
@@ -61,7 +61,7 @@ def _engine():
     return engine
 
 
-# ---- obratnaya sovmestimost shemy ------------------------------------------
+# ---- обратная совместимость схемы ------------------------------------------
 def test_validate_fills_new_keys_defaults():
     from mnema.core.llm_client import validate_protocol
     data = validate_protocol(json.loads(_protocol_json()))
@@ -120,7 +120,7 @@ def test_prev_digest_in_map_reduce_windows(replies, monkeypatch):
     from mnema.core.llm_client import structure_transcript
     text = "\n".join(f"{i}:00 Ivanov: slovo {i} " * 3 for i in range(10))
     structure_transcript(text, topic="T", prev_digest="RESHENO: predok")
-    # v oknah diff ne nado (tol'ko v reduce) — no v poslednem (reduce) est'
+    # в окнах diff не надо (только в reduce) — но в последнем (reduce) есть
     assert "RESHENO: predok" in replies[-1][1]["content"]
 
 
@@ -155,7 +155,7 @@ def test_map_reduce_merges_topic_summaries(replies, monkeypatch):
     monkeypatch.setattr(httpx, "post", fake_post)
     text = "\n".join(f"{i}:00 Ivanov: slovo {i} " * 3 for i in range(10))
     data = structure_transcript(text, topic="T")
-    assert data["topic_summaries"]  # reduce dal svodki
+    assert data["topic_summaries"]  # reduce дал сводки
     assert calls["n"] >= 3
 
 
@@ -212,7 +212,7 @@ def test_render_markdown_no_changes_block_when_empty():
 
 
 def test_render_markdown_old_json_compat():
-    """Staryy json_data bez novyh klyuchey — rendersya bez padyeniya."""
+    """Старый json_data без новых ключей — рендерится без падения."""
     from mnema.core.protocol_md import render_markdown
     old = {"topic": "Старый", "date": "01.01.2026", "duration": 59,
            "attendees": [], "agenda": [], "decisions": ["r"],
@@ -235,7 +235,7 @@ def test_write_docx_new_sections(tmp_path):
     assert "Изменения относительно предыдущей встречи от 19.10.2026" in text
 
 
-# ---- worker: digest predka ----------------------------------------------------
+# ---- worker: digest предка ----------------------------------------------------
 def test_prev_digest_takes_latest_earlier_same_topic():
     from sqlalchemy.orm import Session
     from mnema.core.db import get_session

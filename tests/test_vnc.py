@@ -1,7 +1,7 @@
-"""Testy VNC-sessiy (kontsept "ekran nastroyki + ekrany vstrech").
+"""Тесты VNC-сессий (концепт «экран настройки + экраны встреч»).
 
-Redis niedostupen — sostoaniya chitayutsya cherez monkeypatch (`_client`);
-komandy proverayutsya po popadaniju v redis-list.
+Redis недоступен — состояния читаются через monkeypatch (`_client`);
+команды проверяются по попаданию в redis-list.
 """
 import json
 import os
@@ -15,7 +15,7 @@ os.environ.setdefault("NOTIFY_EMAIL_TO", "ops@example.ru")
 os.environ.setdefault("ARCHIVE_DIR", "/tmp/test-archive")
 os.environ.setdefault("DATA_DIR", "/tmp/test-data")
 os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema-vnc.sqlite")
-os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # zavedomo niet
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # заведомо нет
 os.environ["LLM_BASE_URL"] = ""
 os.environ["ASR_BASE_URL"] = ""
 
@@ -47,7 +47,7 @@ def client(tmp_path, monkeypatch):
     set_engine_for_test(engine)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setenv("ARCHIVE_DIR", str(tmp_path / "archive"))
-    # v etih testah redis vsegda "niedostupen" (na mashine mozhet zhit 6399)
+    # в этих тестах redis всегда «недоступен» (на машине может жить 6399)
     monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
     monkeypatch.delenv("VNC_PUBLIC_PORT_BASE", raising=False)
     from fastapi.testclient import TestClient
@@ -98,7 +98,7 @@ def test_send_command_false_when_redis_down(monkeypatch):
 
 def test_read_sessions_with_fake_redis_adds_public_port(monkeypatch):
     fake = FakeRedis({VNC_HASH: {
-        "setup": _entry(kind="setup", slot=0).encode(),  # bayty, kak iz redis-py
+        "setup": _entry(kind="setup", slot=0).encode(),  # байты, как из redis-py
         "job-7": _entry(job_id=7, slot=3),
     }})
     monkeypatch.setattr(vnc_svc, "_client", lambda timeout=1.0: fake)
@@ -117,7 +117,7 @@ def test_read_sessions_public_port_respects_env(monkeypatch):
 
 
 def test_read_sessions_trusts_public_port_from_hash(monkeypatch):
-    # istochnik istiny js: esli public_port est v hash — NE perezapisyvaem svoim env
+    # источник истины js: если public_port есть в hash — НЕ перезаписываем своим env
     monkeypatch.setenv("VNC_PUBLIC_PORT_BASE", "9000")
     fake = FakeRedis({VNC_HASH: {"job-1": _entry(job_id=1, slot=2, public_port=8082)}})
     monkeypatch.setattr(vnc_svc, "_client", lambda timeout=1.0: fake)
@@ -149,7 +149,7 @@ def test_api_vnc_sessions_empty_without_redis(client):
 
 
 def test_api_setup_open_no_redis_no_url(client, monkeypatch):
-    # menedzher niedostupen — ssylku na myortvyy pot UI ne otdaёm
+    # менеджер недоступен — ссылку на мёртвый порт UI не отдаём
     monkeypatch.setattr(vnc_svc, "_client", _raise_conn_error)
     r = client.post("/api/vnc/setup/open")
     assert r.status_code == 200
@@ -200,7 +200,7 @@ def test_api_job_vnc_creates_when_absent(client, monkeypatch):
     assert r.status_code == 202
     assert r.json()["queued"] is True
     assert json.loads(fake.pushed[0][1]) == {"action": "open", "job_id": jid}
-    # sobytie v zhurnale vstrechi
+    # событие в журнале встречи
     events = client.get(f"/api/jobs/{jid}").json()["events"]
     assert any(e["event"] == "vnc_requested" for e in events)
 
@@ -215,12 +215,12 @@ def test_api_job_vnc_returns_existing_session_url(client, monkeypatch):
     j = r.json()
     assert j["queued"] is False and j["session"]["slot"] == 5
     assert j["url"].endswith(f":8085/vnc.html")
-    assert fake.pushed == []  # zhivuyu sessiyu nie perezapushchayut
+    assert fake.pushed == []  # живую сессию не перезапускают
 
 
 def test_api_job_vnc_failed_session_requeues_without_url(client, monkeypatch):
-    # W7: na myortvyy pot ssylku nie otdaёm, no stavit' komandu peresozdaniya -\
-    # da (202), chto by UI nie otkryval pustyye vklady
+    # W7: на мёртвый порт ссылку не отдаём, но ставить команду пересоздания -\
+    # да (202), чтобы UI не открывал пустые вкладки
     jid = client.post("/api/jobs", json={
         "meeting_id": "123456789", "topic": "T"}).json()["id"]
     fake = FakeRedis({VNC_HASH: {f"job-{jid}": _entry(
@@ -301,7 +301,7 @@ def test_job_detail_no_vnc_for_upload(client):
     assert "Экран встречи (VNC)" not in html
 
 
-# ----------------------------------------------------- ssylka noVNC v pish'mah
+# ----------------------------------------------------- ссылка noVNC в письмах
 def test_email_link_live_session(monkeypatch):
     fake = FakeRedis({VNC_HASH: {"job-9": _entry(job_id=9, slot=4)}})
     monkeypatch.setattr(vnc_svc, "_client", lambda timeout=1.0: fake)
@@ -353,7 +353,7 @@ def test_api_alert_with_job_id_embeds_job_and_vnc_link(client, monkeypatch):
     fake = FakeRedis({VNC_HASH: {f"job-{jid}": _entry(job_id=jid, slot=3)}})
     monkeypatch.setattr(vnc_svc, "_client", lambda timeout=1.0: fake)
     r = client.post("/api/alert", json={
-        "subject": "reCAPTCHA pri vhode", "body": "nuzhen ruchnoy protkhod",
+        "subject": "reCAPTCHA при входе", "body": "нужен ручной проход",
         "dedup_key": "captcha", "job_id": jid})
     assert r.status_code == 200
     nid = r.json()["queued"]

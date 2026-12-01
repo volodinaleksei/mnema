@@ -1,8 +1,8 @@
 """Фразовая voiceprint-перепроверка (_phrase_resort) + DIAR_SEG_STEP/EMBED_MIN_S.
 
-Pyannote v etih testah podmenyaetsya: extract_wav_slice pishet v fail klyuch
-[ t0, t1 ], kompyuter embeddingov vozvraschaet vektor po klyucu — emedding
-frazy opredelyayet 'skripovannyu' pravdu o tom, kto govoril.
+Pyannote в этих тестах подменяется: extract_wav_slice пишет в файл ключ
+[ t0, t1 ], компьютер эмбеддингов возвращает вектор по ключу — эмбеддинг
+фразы определяет «заскриптованную» правду о том, кто говорил.
 """
 import datetime as dt
 import os
@@ -13,7 +13,7 @@ os.environ.setdefault("NOTIFY_EMAIL_TO", "ops@example.ru")
 os.environ.setdefault("ARCHIVE_DIR", "/tmp/test-archive-phrase")
 os.environ.setdefault("DATA_DIR", "/tmp/test-data-phrase")
 os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema-phrase.sqlite")
-os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # zavedomo niet
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # заведомо нет
 os.environ["LLM_BASE_URL"] = ""
 os.environ["ASR_BASE_URL"] = ""
 
@@ -23,10 +23,10 @@ from sqlalchemy import create_engine, select
 
 @pytest.fixture()
 def db(monkeypatch, tmp_path):
-    # FAJOVAYA (a ne :memory:/StaticPool): match_cluster otkryvayet vlozhennuyu
-    # sessiyu — na odnom obshem soedinenii StaticPool on otkatyvanet vneshniy
-    # tranzaktsiya; failovaya BDD zdes' kak v produkcii.
-    import mnema.core.models  # noqa: F401 — registracija tablic v metadata do create_all
+    # ФАЙЛОВАЯ (а не :memory:/StaticPool): match_cluster открывает вложенную
+    # сессию — на одном общем соединении StaticPool он откатывает внешнюю
+    # транзакцию; файловая БД здесь как в продукции.
+    import mnema.core.models  # noqa: F401 — регистрация таблиц в metadata до create_all
     engine = create_engine(f"sqlite:///{tmp_path}/mnema-test.db",
                            connect_args={"check_same_thread": False})
     from mnema.core.db import Base, set_engine_for_test
@@ -37,7 +37,7 @@ def db(monkeypatch, tmp_path):
 
 
 def _mk_job(job_id, segs_spec):
-    """segs_spec: [(t_start, t_end, parts|None, label)] -> segment id list."""
+    """segs_spec: [(t_start, t_end, parts|None, label)] -> список id сегментов."""
     from mnema.core.db import get_session
     from mnema.core.models import Job, Segment
     with get_session() as s:
@@ -56,7 +56,7 @@ def _mk_job(job_id, segs_spec):
 
 
 def _script_embeddings(monkeypatch, table):
-    """table: {(s, e): vector|None} dlya fraz; klyuch — imenno timeshampy chasti."""
+    """table: {(s, e): vector|None} для фраз; ключ — именно таймстампы части."""
     from pathlib import Path
 
     def fake_extract(src, t0, t1, dst):
@@ -93,7 +93,7 @@ def _all_segs(job_id):
             Segment.job_id == job_id).order_by(Segment.t_start)).all())
 
 
-# ---- perenos frazy v sinteticheskiy podklaster ------------------------------
+# ---- перенос фразы в синтетический подкластер -------------------------------
 
 def test_intruder_phrase_moves_to_synthetic_cluster(db, monkeypatch):
     _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
@@ -132,7 +132,7 @@ def test_synthetic_cluster_gets_pending_review(db, monkeypatch):
         assert rv is not None and rv.status == "pending"
 
 
-# ---- perenos v uzvestnyy klaster ---------------------------------------------
+# ---- перенос в известный кластер ---------------------------------------------
 
 def test_phrase_matching_other_cluster_label(db, monkeypatch):
     _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
@@ -146,9 +146,9 @@ def test_phrase_matching_other_cluster_label(db, monkeypatch):
 
 
 def test_existing_other_cluster_review_not_duplicated(db, monkeypatch):
-    """U uzvestnogo klastera review iz main-cikla yest' — vtoroy ne sodat'.
-    Klyuchi vektorov takovy, chto vtoraya fraza nahodit SPEAKER_01, a ne
-    sintetiku."""
+    """У известного кластера review из main-цикла есть — второй не создать.
+    Ключи векторов таковы, что вторая фраза находит SPEAKER_01, а не
+    синтетику."""
     _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
                                      (4.0, 6.0): [0.0, 1.0]})
     _mk_job(103,
@@ -161,14 +161,14 @@ def test_existing_other_cluster_review_not_duplicated(db, monkeypatch):
         rvs = s.scalars(select(ReviewRequest).where(
             ReviewRequest.job_id == 103,
             ReviewRequest.cluster_label == "SPEAKER_01")).all()
-        assert len(rvs) == 0  # izvestnye klastery review ne poluchayut zdes'
+        assert len(rvs) == 0  # известные кластеры review не получают здесь
 
 
-# ---- yakor' (pervaya gruppa) menyaet klaster segmenta -------------------------
+# ---- якорь (первая группа) меняет кластер сегмента ---------------------------
 
 def test_anchor_change_relabels_segment(db, monkeypatch):
-    """Fraza chuzhogo golosa v NACHALE stroke: sam segment perehodit v drugoy
-    klaster, svoy frazy idut otdel'nym segmentom."""
+    """Фраза чужого голоса в НАЧАЛЕ строки: сам сегмент переходит в другой
+    кластер, свои фразы идут отдельным сегментом."""
     _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
                                      (4.0, 6.0): [0.0, 1.0]})
     _mk_job(104, [(0.0, 6.0, [{"s": 1.0, "e": 3.0, "t": "chuzhaya"},
@@ -182,7 +182,7 @@ def test_anchor_change_relabels_segment(db, monkeypatch):
     assert segs[1].text == "moya"
 
 
-# ---- sliyanie grupp i propuskayemye sluchai ----------------------------------
+# ---- слияние групп и пропускаемые случаи -------------------------------------
 
 def test_consecutive_same_label_parts_merge_into_one_piece(db, monkeypatch):
     _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
@@ -210,7 +210,7 @@ def test_single_label_line_untouched(db, monkeypatch):
 
 
 def test_short_phrase_not_verified(db, monkeypatch):
-    """Fraza koriche PHRASE_VERIFY_MIN_S ne proveryaetsya i ostaetsya baze."""
+    """Фраза короче PHRASE_VERIFY_MIN_S не проверяется и остаётся базе."""
     _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0]})
     _mk_job(107, [(0.0, 15.0, [{"s": 1.0, "e": 3.0, "t": "a"},
                                {"s": 14.5, "e": 15.0, "t": "b"}],
@@ -219,8 +219,8 @@ def test_short_phrase_not_verified(db, monkeypatch):
 
 
 def test_keep_threshold(db, monkeypatch):
-    """Cos 0.5 s bazoy (>= PHRASE_KEEP_COS 0.3) — fraza ostaetsya, nesmotrya
-    na bolee vysokoe shodstvo s chuzhim centrodom (net otryva po pravilu)."""
+    """Cos 0.5 с базой (>= PHRASE_KEEP_COS 0.3) — фраза остаётся, несмотря
+    на более высокое сходство с чужим центроидом (нет отрыва по правилу)."""
     other = [0.0, 1.0]
     _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
                                      (4.0, 6.0): [0.6, 0.8]})
@@ -250,8 +250,8 @@ def test_kill_switch_disables(db, monkeypatch):
 
 
 def test_multi_voice_segment_resorted(db, monkeypatch):
-    """multi_voice bol'she ne propuskayetsya (chast' C): frazy stroki
-    proverayutsya po embeddingam i chuzhaya ukhodit v podklaster."""
+    """multi_voice больше не пропускается (часть C): фразы строки
+    проверяются по эмбеддингам и чужая уходит в подкластер."""
     _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
                                      (4.0, 6.0): [0.0, 1.0]})
     from mnema.core.db import get_session
@@ -269,8 +269,8 @@ def test_multi_voice_segment_resorted(db, monkeypatch):
 
 
 def test_names_from_resident_segments_propagate(db, monkeypatch):
-    """Imya vtorogo klastera, uzhe prislvoennoe (otvet operatora/voiceprint),
-    peredaetsya utochennoy fraze."""
+    """Имя второго кластера, уже присвоенное (ответ оператора/voiceprint),
+    передаётся уточнённой фразе."""
     _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
                                      (4.0, 6.0): [0.0, 1.0]})
     _mk_job(112, [(0.0, 6.0, [{"s": 1.0, "e": 3.0, "t": "a"},
@@ -323,7 +323,7 @@ def test_supersede_closes_empty_synthetic_cluster(db):
 
 
 def test_supersede_keeps_empty_plain_cluster(db):
-    """Obychnuyu pyannote-metku bez fragmentov bez operatora ne zakryvaem."""
+    """Обычную pyannote-метку без фрагментов без оператора не закрываем."""
     _mk_job(121, [(0.0, 5.0, None, "SPEAKER_00")])
     _add_review(121, "SPEAKER_01")
     from mnema.core.db import get_session
@@ -345,7 +345,7 @@ def test_supersede_ignores_cluster_with_segments(db):
     assert _reviews(122)["SPEAKER_00-x9"] == "pending"
 
 
-# ---- env-konfiguratsii ---------------------------------------------------------
+# ---- env-конфигурации ---------------------------------------------------------
 
 def test_seg_step_default_zero(monkeypatch):
     from mnema.core.diarize import _seg_step
@@ -390,11 +390,11 @@ def test_phrase_threshold_env(monkeypatch):
     assert _phrase_keep_cos() == 0.30
 
 
-# ---- perenos frazy v sinteticheskiy podklaster ------------------------------
+# ---- перенос фразы в синтетический подкластер -------------------------------
 
 def _mk_job_full(job_id, segs_spec, turns=None):
-    """kak _mk_job, no s engine/confidence i diar_turns dlya proverka
-    nasledovaniya i sinkhronizatsii s turns."""
+    """как _mk_job, но с engine/confidence и diar_turns для проверки
+    наследования и синхронизации с turns."""
     from mnema.core.db import get_session
     from mnema.core.models import Job, Segment
     with get_session() as s:
@@ -427,9 +427,9 @@ def test_new_segments_inherit_engine_and_confidence(db, monkeypatch):
 
 
 def test_resort_updates_diar_turns(db, monkeypatch):
-    """Perenesennaya fraza otpechatana v turns: okno chuzhoy frazy s metkoy
-    bazy zameneno; vnedi okna turns ne izmenilos (regressiya rassoglasovaniya
-    s expand_segments pri rendere)."""
+    """Перенесённая фраза отпечатана в turns: окно чужой фразы с меткой
+    базы заменено; вне окна turns не изменилось (регрессия рассогласования
+    с expand_segments при рендере)."""
     _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
                                      (4.0, 6.0): [0.0, 1.0]})
     turns = [[0.0, 6.0, "SPEAKER_00"]]
@@ -452,8 +452,8 @@ def test_apply_turn_edits_shape():
     from mnema.worker.tasks import _apply_turn_edits
     turns = [[0.0, 10.0, "SPEAKER_00"],
              [12.0, 20.0, "SPEAKER_01"]]
-    # perenos [2,4) v B: razrez + vstavka; chuzhoy turn (SPEAKER_01) netronut;
-    # perenos na chuzhoy turn (from=SPEAKER_00, vneshnee pokrytie) ne menyaet ego
+    # перенос [2,4) в B: разрез + вставка; чужой turn (SPEAKER_01) нетронут;
+    # перенос на чужой turn (from=SPEAKER_00, внешнее покрытие) не меняет его
     out = _apply_turn_edits(turns, [(2.0, 4.0, "B", "SPEAKER_00"),
                                     (15.0, 16.0, "B", "SPEAKER_00")])
     assert out == [[0.0, 2.0, "SPEAKER_00"], [2.0, 4.0, "B"],
@@ -467,10 +467,10 @@ def test_apply_turn_edits_empty_and_garbage():
     assert _apply_turn_edits([[0.0, 1.0, "A"]], []) == [[0.0, 1.0, "A"]]
 
 
-# ---- in-protsessny fast path extract_wav_slice -------------------------------
+# ---- in-process fast path extract_wav_slice ----------------------------------
 
 def test_wav_slice_inproc_fast_path(tmp_path, monkeypatch):
-    """PCM16 mono 16k rezhetsya bez subprotsessa ffmpeg."""
+    """PCM16 mono 16k режется без субпроцесса ffmpeg."""
     import struct
     import wave as wv
     from mnema.core.vad import extract_wav_slice
@@ -487,7 +487,7 @@ def test_wav_slice_inproc_fast_path(tmp_path, monkeypatch):
     with wv.open(str(dst)) as w:
         assert w.getnframes() == 16000 * 2
         data = w.readframes(w.getnframes())
-    # sootvetstvuyushchiy kusok istochnika
+    # соответствующий кусок источника
     with wv.open(str(src)) as w:
         w.setpos(2 * 16000)
         want = w.readframes(2 * 16000)
@@ -495,9 +495,9 @@ def test_wav_slice_inproc_fast_path(tmp_path, monkeypatch):
 
 
 def test_wav_slice_falls_back_for_foreign_format(tmp_path):
-    """Ne 16k/mono/PCM16 — fast path otpuskanet (vozvrat False), layout prochie
-    idut cherez ffmpeg-vetku: proveryaet lish' chto on nichego ne pishet lozh'yu
-    i ne padayet na proveryke formata."""
+    """Не 16k/mono/PCM16 — fast path отпускает (возврат False), прочие layout
+    идут через ffmpeg-ветку: проверяет лишь что он ничего не пишет ложно
+    и не падает на проверке формата."""
     import wave as wv
     from mnema.core.vad import _wav_slice_inproc
     src = tmp_path / "a.wav"
@@ -509,7 +509,7 @@ def test_wav_slice_falls_back_for_foreign_format(tmp_path):
                              tmp_path / "b.wav") is False
 
 
-# ---- vyzy `_phrase_resort` iz inside `_run_speaker` ------------------------
+# ---- вызовы `_phrase_resort` из внутри `_run_speaker` -----------------------
 
 def test_run_speaker_invokes_resort(db, monkeypatch):
     from mnema.core.db import get_session
@@ -524,8 +524,8 @@ def test_run_speaker_invokes_resort(db, monkeypatch):
         pid_a = v.id
     _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
                                      (4.0, 8.0): [0.0, 1.0]})
-    # dva 'klastera' iz 'diarizatsii': vtorogo net v segmensah — utochennaya
-    # fraza uydet v sinteticheskiy podklaster
+    # два «кластера» из «диаризации»: второго нет в сегментах — уточнённая
+    # фраза уйдёт в синтетический подкластер
     ids = _mk_job(130, [(0.0, 8.0, [{"s": 1.0, "e": 3.0, "t": "moya"},
                                     {"s": 4.0, "e": 8.0, "t": "ne moya"}],
                         "SPEAKER_00")])

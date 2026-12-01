@@ -1,4 +1,4 @@
-// Testy edinogo loggera (log.js). Zapusk: node --test web-bot/test/
+// Тесты единого логгера (log.js). Запуск: node --test web-bot/test/
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

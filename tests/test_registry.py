@@ -31,7 +31,7 @@ def test_preflight_empty_config_fails_with_key_names():
         key = e.split(" ", 2)[1]
         assert key in registry.KEY_INDEX
         assert ".env.example" in e
-        # oshibka imenuet KLYUCH, ne znachenie
+        # ошибка именует КЛЮЧ, не значение
         assert "changeme" not in e
 
 
@@ -60,17 +60,18 @@ def test_capability_state(llm_env_clean):
 
 
 def test_env_example_drift_test():
-    """.env.example v rejpositorii = generacia reestra (FT-38)."""
+    """.env.example в репозитории = генерация реестра (FT-38)."""
     expected = registry.render_env_example()
     actual = (ROOT / ".env.example").read_text(encoding="utf-8")
-    assert actual == expected, ".env.example ustarel - peredelat': python -m mnema.core.registry > .env.example"
+    assert actual == expected, (
+        ".env.example устарел - переделать: python -m mnema.core.registry > .env.example")
 
 
 def test_env_example_no_battle_placeholders():
     for b in registry.REGISTRY:
         for k in b.keys:
             if k.secret:
-                assert not (k.default or ""), f"{k.name} secret ne dolzhen imet bootscrap-znachenie"
+                assert not (k.default or ""), f"{k.name} secret не должен иметь bootstrap-значение"
     text = (ROOT / ".env.example").read_text(encoding="utf-8")
     for bad in ("changeme", "CHANGEME", "secret123"):
         assert bad not in text

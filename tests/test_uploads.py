@@ -1,8 +1,8 @@
-"""Testy zagruzki arhivnyh zapisey soveshchaniy (video/audio) na vstreche.
+"""Тесты загрузки архивных записей совещаний (video/audio) на встрече.
 
-Resumable-chunks: sozdanie, dokleyka, 409 pri raskhozhdenii offset, resume
-chelerez /offset, finalize s validaciey audio, limity i otkhmena.
-Redis niedostupen - enqueue v direct-mode no-op (kak v test_api_integration).
+Resumable-chunks: создание, доклейка, 409 при расхождении offset, resume
+через /offset, finalize с валидацией audio, лимиты и отмена.
+Redis недоступен - enqueue в direct-mode no-op (как в test_api_integration).
 """
 import datetime as dt
 import os
@@ -89,7 +89,7 @@ def test_chunk_happy_path_and_offset_resume(client):
     half = len(data) // 2
     r1 = client.post(f"/api/uploads/{uid}/chunk?offset=0", content=data[:half])
     assert r1.status_code == 200 and r1.json()["offset"] == half
-    # client "oborvalsya" - sprashivaem offset i prodolzhaem
+    # клиент «оборвался» - спрашиваем offset и продолжаем
     off = client.get(f"/api/uploads/{uid}/offset").json()["offset"]
     assert off == half
     r2 = client.post(f"/api/uploads/{uid}/chunk?offset={off}", content=data[half:])
@@ -105,7 +105,7 @@ def test_chunk_mismatched_offset_409(client):
 
 
 def test_finalize_requires_audio_or_fails(client, tmp_path, monkeypatch):
-    # validniy wav -> finalize v processing
+    # валидный wav -> finalize в processing
     data = _wav_bytes(1.0)
     uid = client.post("/api/uploads", json={"filename": "ok.wav", "topic": "T",
                                             "bytes_total": len(data)}).json()["upload_id"]
@@ -116,7 +116,7 @@ def test_finalize_requires_audio_or_fails(client, tmp_path, monkeypatch):
         assert r.status_code == 200
         assert r.json()["status"] == "processing"
     else:
-        assert r.status_code == 400  # bez ffprobe validatsiya nevozmozhna
+        assert r.status_code == 400  # без ffprobe валидация невозможна
 
 
 def test_finalize_rejects_truncated_file(client):
@@ -129,7 +129,7 @@ def test_finalize_rejects_truncated_file(client):
 
 
 def test_audio_source_served_after_finalize(client):
-    """Audio dorozhka zagruzhennoy vstrechi dastupna kak u zapisannoy (FT-41)."""
+    """Audio дорожка загруженной встречи доступна как у записанной (FT-41)."""
     data = _wav_bytes(1.0)
     jid = client.post("/api/uploads", json={"filename": "s.ogg", "topic": "T",
                                             "bytes_total": len(data)}).json()["job_id"]
@@ -138,7 +138,7 @@ def test_audio_source_served_after_finalize(client):
     client.post(f"/api/uploads/{uid}/chunk?offset=0", content=data)
     ffprobe = os.system("which ffprobe >/dev/null 2>&1")
     if ffprobe != 0:
-        pytest.skip("nuzhen ffprobe")
+        pytest.skip("нужен ffprobe")
     uid2 = client.post("/api/uploads", json={"job_id": None, "filename": "v.wav",
                                              "topic": "T3",
                                              "bytes_total": len(data)}).json()["upload_id"]
@@ -146,7 +146,7 @@ def test_audio_source_served_after_finalize(client):
     r = client.post(f"/api/uploads/{uid2}/finalize")
     assert r.status_code == 200
     jid = r.json()["job_id"]
-    # razdacha ishohnika s Range
+    # раздача источника с Range
     r1 = client.get(f"/api/jobs/{jid}/source", headers={"range": "bytes=0-3"})
     assert r1.status_code == 206 and len(r1.content) == 4
 
@@ -160,18 +160,18 @@ def test_fsm_upload_transitions(client):
     assert "uploading" in ALLOWED_TRANSITIONS["failed"]
     jid = client.post("/api/uploads", json={"filename": "f.mp4", "topic": "T",
                                             "bytes_total": 10}).json()["job_id"]
-    # uploading -> processing (legcen finalize)
+    # uploading -> processing (легче finalize)
     transition(jid, "processing")
     with get_session() as s:
         assert s.get(Job, jid).status == "processing"
 
 
 def test_worker_extracts_audio_from_video(tmp_path, monkeypatch):
-    """Shag 4: worker izvlekayet meeting.wav/mp3 iz arhivnogo video (bez ASR/AI)."""
+    """Шаг 4: worker извлекает meeting.wav/mp3 из архивного видео (без ASR/AI)."""
     import subprocess
     import shutil as _sh
     if _sh.which("ffmpeg") is None or _sh.which("ffprobe") is None:
-        pytest.skip("nuzhen ffmpeg/ffprobe")
+        pytest.skip("нужен ffmpeg/ffprobe")
     engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
                            connect_args={"check_same_thread": False})
     from mnema.core.db import Base, get_session, set_engine_for_test
@@ -205,7 +205,7 @@ def test_keep_uploaded_source_false_removes_raw(tmp_path, monkeypatch):
     import subprocess
     import shutil as _sh
     if _sh.which("ffmpeg") is None or _sh.which("ffprobe") is None:
-        pytest.skip("nuzhen ffmpeg/ffprobe")
+        pytest.skip("нужен ffmpeg/ffprobe")
     engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
                            connect_args={"check_same_thread": False})
     from mnema.core.db import Base, get_session, set_engine_for_test
@@ -246,8 +246,8 @@ def test_cancel_upload_cancels_job(client):
 
 
 def test_cancel_job_via_api_cleans_upload(client):
-    """FIX: DELETE /api/jobs/{id} (cancel_job) otmenyaet i upload-vstrechu,
-    udalyaya vremennyy fayl zagruzki."""
+    """FIX: DELETE /api/jobs/{id} (cancel_job) отменяет и upload-встречу,
+    удаляя временный файл загрузки."""
     from mnema.core.db import get_session
     from mnema.core.models import Upload
     created = client.post("/api/uploads", json={"filename": "k.mov", "topic": "T",
@@ -267,7 +267,7 @@ def test_active_upload_for_resume(client):
     created = client.post("/api/uploads", json={"filename": "r.mp4", "topic": "T",
                                                 "bytes_total": len(data)}).json()
     jid, uid = created["job_id"], created["upload_id"]
-    # srazu posle sozdaniya est' aktivnaya zagruzka s offset=0
+    # сразу после создания есть активная загрузка с offset=0
     act0 = client.get(f"/api/jobs/{jid}/uploads/active").json()
     assert act0["upload_id"] == uid and act0["offset"] == 0
     client.post(f"/api/uploads/{uid}/chunk?offset=0", content=data[:30])
@@ -311,8 +311,8 @@ def test_upload_page_and_jobs_card_render(client):
 
 
 def test_chunk_creates_and_finalize_drops_upload_lock(client):
-    """FIX: lock-fayl serializatsii ne dolzhen kopitsya v uploads/ —
-    finalize (i so sboyom probe) schitaetsya terminal'nym i ubiraet ego."""
+    """FIX: lock-файл сериализации не должен копиться в uploads/ —
+    finalize (и со сбоем probe) считается терминальным и убирает его."""
     from mnema.core.uploads import _upload_lock_path
     data = _wav_bytes(1.0)
     uid = client.post("/api/uploads", json={"filename": "lk.wav", "topic": "T",
@@ -320,7 +320,7 @@ def test_chunk_creates_and_finalize_drops_upload_lock(client):
     client.post(f"/api/uploads/{uid}/chunk?offset=0", content=data)
     assert _upload_lock_path(uid).exists()
     r = client.post(f"/api/uploads/{uid}/finalize")
-    assert r.status_code in (200, 400)  # zavisit ot nalichiya ffprobe
+    assert r.status_code in (200, 400)  # зависит от наличия ffprobe
     assert not _upload_lock_path(uid).exists()
 
 

@@ -1,9 +1,9 @@
-// Testy znacheniya BOT_PREJOIN_SECONDS (config.js). Zapusk: node --test web-bot/test/
+// Тесты значения BOT_PREJOIN_SECONDS (config.js). Запуск: node --test web-bot/test/
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.js";
 
-test("BOT_PREJOIN_SECONDS ne zadan — 300 s (5 min) po umolchaniyu", () => {
+test("BOT_PREJOIN_SECONDS не задан — 300 с (5 мин) по умолчанию", () => {
   const saved = process.env.BOT_PREJOIN_SECONDS;
   delete process.env.BOT_PREJOIN_SECONDS;
   try {
@@ -13,7 +13,7 @@ test("BOT_PREJOIN_SECONDS ne zadan — 300 s (5 min) po umolchaniyu", () => {
   }
 });
 
-test("BOT_PREJOIN_SECONDS iz env perebivaet default", () => {
+test("BOT_PREJOIN_SECONDS из env перебивает default", () => {
   const saved = process.env.BOT_PREJOIN_SECONDS;
   process.env.BOT_PREJOIN_SECONDS = "600";
   try {
@@ -24,7 +24,7 @@ test("BOT_PREJOIN_SECONDS iz env perebivaet default", () => {
   }
 });
 
-test("BOT_PREJOIN_SECONDS neraspoznnannoe — default 300", () => {
+test("BOT_PREJOIN_SECONDS нераспознанное — default 300", () => {
   const saved = process.env.BOT_PREJOIN_SECONDS;
   process.env.BOT_PREJOIN_SECONDS = "ne-chislo";
   try {

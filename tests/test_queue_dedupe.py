@@ -1,8 +1,8 @@
-"""Testy dedupe-enqueue (mnema.core.queue): povtorny zapusk run_structure
-dlya tova zhe joba ne nakanlivayet dubley v ocheredi (staraya popytka iz
-proshlogo progona derzhala LLM-zamyok i novaya padala s LLMGateTimeout).
+"""Тесты dedupe-enqueue (mnema.core.queue): повторный запуск run_structure
+для того же job не накапливает дублей в очереди (старая попытка из
+прошлого прогона держала LLM-замок, и новая падала с LLMGateTimeout).
 
-Zhivoy redis-server; skip yesli nedostupen."""
+Живой redis-server; skip, если недоступен."""
 import os
 import shutil
 import subprocess
@@ -13,7 +13,7 @@ import pytest
 os.environ.setdefault("ARCHIVE_DIR", "/tmp/test-archive-dedupe")
 os.environ.setdefault("DATA_DIR", "/tmp/test-data-dedupe")
 os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema-dedupe.sqlite")
-os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # zavedomo niet
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # заведомо нет
 
 REDIS_BIN = shutil.which("redis-server")
 DEDUPE_PORT = 6397
@@ -24,7 +24,7 @@ FUNC = "mnema.worker.tasks.run_structure"
 @pytest.fixture()
 def rq_env(monkeypatch):
     if REDIS_BIN is None:
-        pytest.skip("redis-server nedostupen")
+        pytest.skip("redis-server недоступен")
     proc = subprocess.Popen(
         [REDIS_BIN, "--port", str(DEDUPE_PORT), "--save", "",
          "--appendonly", "no"],
@@ -39,7 +39,7 @@ def rq_env(monkeypatch):
             except Exception:
                 time.sleep(0.05)
         else:
-            pytest.skip("redis-server ne podnyalsya")
+            pytest.skip("redis-server не поднялся")
         r.flushdb()
         monkeypatch.setenv("REDIS_URL", f"redis://127.0.0.1:{DEDUPE_PORT}/0")
         import mnema.core.queue as qmod
@@ -53,7 +53,7 @@ def rq_env(monkeypatch):
 
 def test_direct_mode_returns_none(rq_env, monkeypatch):
     from mnema.core.queue import enqueue_job
-    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:6501/0")  # zavedomo niet
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:6501/0")  # заведомо нет
     assert enqueue_job("structure", FUNC, 26, dedupe=True) is None
 
 
@@ -62,7 +62,7 @@ def test_dedupe_returns_existing_queued_job(rq_env):
     first = enqueue_job("structure", FUNC, 26, dedupe=True)
     second = enqueue_job("structure", FUNC, 26, dedupe=True)
     assert first is not None and second is not None
-    assert first.id == second.id, "vtoroy rerun dolzhen vorvat' sushchestvuushchuyu"
+    assert first.id == second.id, "второй rerun должен вернуть существующую"
     job = first
     assert job.get_status() in ("queued", "deferred")
 
@@ -75,7 +75,7 @@ def test_dedupe_does_not_merge_other_jobs(rq_env):
 
 
 def test_without_dedupe_duplicates_stay(rq_env):
-    """Klyuch dedupe=True podyomlyayet dubli; bez nego — staryy behavior."""
+    """Ключ dedupe=True поднимает дубли; без него — старый behavior."""
     from mnema.core.queue import enqueue_job
     from rq import Queue
     enqueue_job("structure", FUNC, 26)
@@ -85,8 +85,8 @@ def test_without_dedupe_duplicates_stay(rq_env):
 
 
 def test_dedupe_ignores_deferred_dependencies(rq_env):
-    """Deferred (depends_on) zhivyet v otdel'nom reestre — obychnyy rerun
-    ego ne naydet i sozdast svoyu queued-zadachu (raznyye smysly)."""
+    """Deferred (depends_on) живёт в отдельном реестре — обычный rerun
+    его не найдёт и создаст свою queued-задачу (разные смыслы)."""
     from mnema.core.queue import enqueue_job
     from rq import Queue
     parent = enqueue_job("asr", "mnema.worker.tasks.run_asr_text", 26)
@@ -100,11 +100,11 @@ def test_dedupe_ignores_deferred_dependencies(rq_env):
 
 
 def test_dedupe_second_rerun_after_first_picked_up(rq_env):
-    """Kogda zadacha snyata s ocheredi (worker vzyal v rabotu) — dedupe ne
-    meshaet postavit' novuyu popytku: started ne ubit' i ne zamenit'."""
+    """Когда задача снята с очереди (worker взял в работу) — dedupe не
+    мешает поставить новую попытку: started не убить и не заменить."""
     from mnema.core.queue import enqueue_job
     first = enqueue_job("structure", FUNC, 26, dedupe=True)
-    # emulatevаем vzlyatie workerom: SNYaT' s ocheredi (kak RQ worker)
+    # эмулируем взятие worker-ом: СНЯТЬ с очереди (как RQ worker)
     assert rq_env.lrem("rq:queue:structure", 0, first.id) == 1
     second = enqueue_job("structure", FUNC, 26, dedupe=True)
     assert second is not None

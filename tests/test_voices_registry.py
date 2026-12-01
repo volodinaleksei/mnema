@@ -1,8 +1,8 @@
-"""Testy pererabotki reestra golosov (/voices): proslushivanie etalonov i
-klasteov, pravka profilya, ruchnaya pereproverka raspoznavaniya.
+"""Тесты переработки реестра голосов (/voices): прослушивание эталонов и
+кластеров, правка профиля, ручная перепроверка распознавания.
 
-Redis niedostupen (direct mode) — enqueue monkeypatch-atsya. Pyannote niedostupen —
-embedding-logika proveryaetsya s monkeypatch-backendom.
+Redis недоступен (direct mode) — enqueue monkeypatch-ится. Pyannote недоступен —
+embedding-логика проверяется с monkeypatch-бэкендом.
 """
 import datetime as dt
 import os
@@ -19,7 +19,7 @@ os.environ.setdefault("NOTIFY_EMAIL_TO", "ops@example.ru")
 os.environ.setdefault("ARCHIVE_DIR", "/tmp/test-archive-voices")
 os.environ.setdefault("DATA_DIR", "/tmp/test-data-voices")
 os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema-voices.sqlite")
-os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # zavedomo niet
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # заведомо нет
 os.environ["LLM_BASE_URL"] = ""
 os.environ["ASR_BASE_URL"] = ""
 
@@ -52,7 +52,7 @@ def _mk_profile(client, name="Ivanov I.I.", **kw):
 
 
 def _mk_sample_file(client, vid, name="sample_1.webm"):
-    """Fayl etalona na diske + zapis' v profile.sample_paths."""
+    """Файл эталона на диске + запись в profile.sample_paths."""
     d = Path(os.environ["DATA_DIR"]) / "voice_samples" / str(vid)
     d.mkdir(parents=True, exist_ok=True)
     p = d / name
@@ -151,7 +151,7 @@ def test_delete_sample_404_unknown_profile(client):
 
 # ---- PATCH /api/voice-profiles/{vid} ----------------------------------------
 def _mk_confirmed_cluster(client, name):
-    """Profil' + podtverzhdennaya review s imenovannymi segmentami + Protocol."""
+    """Профиль + подтверждённая review с именованными сегментами + Protocol."""
     from mnema.core.db import get_session
     from mnema.core.models import Job, Protocol, ReviewRequest, Segment, VoiceProfile
     with get_session() as s:
@@ -209,7 +209,7 @@ def test_patch_404_unknown_profile(client):
                         json={"employee_name": "X"}).status_code == 404
 
 
-# ---- dolzhnost' (vozvrashchena vmesto tabel'nogo v /voices) -------------------
+# ---- должность (возвращена вместо табельного в /voices) ------------------------
 def test_create_profile_with_position(client):
     r = client.post("/api/voice-profiles",
                     json={"employee_name": "Petrova P.P.",
@@ -367,7 +367,7 @@ def test_stats_text_renders_human_readable(client):
 
 # ---- worker: run_profile_reembed / run_reverify_profile -----------------------
 def _wf():
-    """Worker-test env: in-memory db v stile test_speaker_backfill."""
+    """Worker-test env: in-memory db в стиле test_speaker_backfill."""
     engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
                            connect_args={"check_same_thread": False})
     from mnema.core.db import Base, set_engine_for_test
@@ -379,7 +379,7 @@ def test_run_profile_reembed_skips_without_backend(monkeypatch):
     _wf()
     monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: None)
     from mnema.worker.tasks import run_profile_reembed
-    run_profile_reembed(1)  # bez issklyucheniy
+    run_profile_reembed(1)  # без исключений
 
 
 def test_recompute_profile_embedding_from_sample(db_voice, monkeypatch):
@@ -422,7 +422,7 @@ def test_reverify_profile_skips_without_backend(monkeypatch):
                         lambda *a: events.append(a))
     from mnema.worker.tasks import run_reverify_profile
     run_reverify_profile(1)
-    assert events == []  # no backend — nichego ne delaem
+    assert events == []  # нет backend — ничего не делаем
 
 
 def test_reverify_profile_flow(db_voice, monkeypatch):
@@ -497,7 +497,7 @@ def test_profile_event_writes_match_stats(db_voice):
 
 
 def test_sample_embedding_failure_removes_uploaded_file(client, monkeypatch):
-    """P3: esli pyannote ne postroil embedding, ne ostavlyaem orphan-fayl."""
+    """P3: если pyannote не построил embedding, не оставляем orphan-файл."""
     vid = _mk_profile(client)
     monkeypatch.setattr("mnema.core.speaker.quality_gate",
                         lambda p: (True, ""))
@@ -513,8 +513,8 @@ def test_sample_embedding_failure_removes_uploaded_file(client, monkeypatch):
 
 
 def test_delete_profile_clears_review_references(client):
-    """FK review_requests.candidate_profile_id bez ON DELETE: pered udaleniem
-    profilya ssylki nado obnulit' (inache Postgres otklonit DELETE)."""
+    """FK review_requests.candidate_profile_id без ON DELETE: перед удалением
+    профиля ссылки надо обнулить (иначе Postgres отклонит DELETE)."""
     vid = _mk_profile(client)
     jid = client.post("/api/jobs", json={"meeting_id": "620620620"}).json()["id"]
     _mk_review_row(client, vid, jid)

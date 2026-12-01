@@ -1,7 +1,7 @@
-"""Integracionnye testy api + konveyera cherez TestClient (FF-21, 22, 34, 41).
+"""Интеграционные тесты api + конвейера через TestClient (FF-21, 22, 34, 41).
 
-Redis niedostupen v testah — enqueue padayet v no-op (queue mode=direct);
-statusy menyaemsya cherez vnutrennie POST (kak web-bot).
+Redis недоступен в тестах — enqueue падает в no-op (queue mode=direct);
+статусы меняем через внутренние POST (как web-bot).
 """
 import datetime as dt
 import os
@@ -20,8 +20,8 @@ os.environ.setdefault("NOTIFY_EMAIL_TO", "ops@example.ru")
 os.environ.setdefault("ARCHIVE_DIR", "/tmp/test-archive")
 os.environ.setdefault("DATA_DIR", "/tmp/test-data")
 os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema.sqlite")
-os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # zavedomo niet
-# capability: pustye => not_configured (bez live-probe)
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # заведомо нет
+# capability: пустые => not_configured (без live-probe)
 os.environ["LLM_BASE_URL"] = ""
 os.environ["ASR_BASE_URL"] = ""
 
@@ -41,7 +41,7 @@ def client(tmp_path, monkeypatch):
 
 
 def test_health_shape(client, monkeypatch):
-    # P2-5: ne zavisim ot nalichiya real'nogo redis na poru REDIS_URL
+    # P2-5: не зависим от наличия реального redis по REDIS_URL
     import redis as _redis
     monkeypatch.setattr(_redis.Redis, "ping", lambda self, *a, **k: True)
     r = client.get("/health")
@@ -54,7 +54,7 @@ def test_health_shape(client, monkeypatch):
 
 
 def test_health_degraded_when_queue_down(client, monkeypatch):
-    # P2-5: defekt (redis lezhit) dolzhen byt' vidim monitoringu: 503/degraded
+    # P2-5: дефект (redis лежит) должен быть видим мониторингу: 503/degraded
     import redis as _redis
 
     def boom(self, *a, **k):
@@ -75,16 +75,16 @@ def test_create_job_from_invite_link(client):
     assert r.json()["status"] == "scheduled"
     g = client.get(f"/api/jobs/{jid}").json()
     assert g["zoom_meeting_id"] == "9814832357"
-    # pwd НЕ v public otvete
+    # pwd НЕ в public ответе
     assert "pwd" not in g
-    # no v nutrennem join-info
+    # но в внутреннем join-info
     ji = client.get(f"/api/jobs/{jid}/join-info").json()
     assert ji["meeting_id"] == "9814832357" and ji["pwd"] == "abc"
 
 
 def test_create_job_from_raw_meeting_id_keeps_join_link_empty(client):
-    """UI razreshaet vvodit' nomer vstrechi: on ne dolzhen popadat' v
-    join_link kak est' (web-bot togda delaet page.goto('123456789'))."""
+    """UI разрешает вводить номер встречи: он не должен попадать в
+    join_link как есть (web-bot тогда делает page.goto('123456789'))."""
     r = client.post("/api/jobs", json={
         "meeting_link": "123456789", "topic": "Po nomeru"})
     assert r.status_code == 200
@@ -103,7 +103,7 @@ def test_job_lifecycle_events(client):
     # web-bot: launching -> recording
     assert client.post(f"/api/jobs/{jid}/status", json={"status": "launching"}).status_code == 200
     assert client.post(f"/api/jobs/{jid}/status", json={"status": "recording"}).status_code == 200
-    # sobytie
+    # событие
     client.post(f"/api/jobs/{jid}/events", json={"event": "joined", "detail": "ok"})
     g = client.get(f"/api/jobs/{jid}").json()
     assert any(e["event"] == "joined" for e in g["events"])
@@ -112,7 +112,7 @@ def test_job_lifecycle_events(client):
 def test_invalid_status_transition_rejected(client):
     jid = client.post("/api/jobs", json={"meeting_id": "222333444"}).json()["id"]
     r = client.post(f"/api/jobs/{jid}/status", json={"status": "done"})
-    assert r.status_code >= 400  # scheduled -> done nie dopustimo
+    assert r.status_code >= 400  # scheduled -> done не допустимо
 
 
 def test_cancel_scheduled(client):
@@ -122,7 +122,7 @@ def test_cancel_scheduled(client):
 
 
 def test_cancel_processing_job(client):
-    """Kнопка «Отменить» est' i u processing: DELETE ne dolzhen davat' 500."""
+    """Кнопка «Отменить» есть и у processing: DELETE не должен давать 500."""
     jid = client.post("/api/jobs", json={"meeting_id": "555666778"}).json()["id"]
     for st in ("launching", "recording", "processing"):
         assert client.post(f"/api/jobs/{jid}/status",
@@ -194,7 +194,7 @@ def test_delete_job_not_found(client):
 def test_update_scheduled_job_params(client):
     jid = client.post("/api/jobs", json={
         "meeting_id": "111222401", "topic": "Staraia"}).json()["id"]
-    new_start = "2030-01-01T10:00"  # datetime-local = lokal'noe vremyo
+    new_start = "2030-01-01T10:00"  # datetime-local = локальное время
     r = client.post(f"/jobs/{jid}/update", follow_redirects=False, data={
         "topic": "Novaa", "meeting_link": "https://zoom.us/j/999888777"
                                         "?pwd=abcDEF123",
@@ -229,8 +229,8 @@ def test_update_job_end_before_start_rejected(client):
 
 
 def test_update_job_end_only_before_stored_start_rejected(client):
-    # update_job s odnim end_at (bez start_at): ranshe takoy end prokhodil,
-    # nesmotrya c on ran'she uzhe sokhrannogo nachala
+    # update_job с одним end_at (без start_at): раньше такой end проходил,
+    # несмотря на то что он раньше уже сохранённого начала
     import datetime as dt
     from mnema.core.jobs_api import create_job, update_job
     j = create_job(topic="T", meeting_id="111222406",
@@ -270,7 +270,7 @@ def test_leave_job_not_found(client):
 
 def test_leave_rejected_for_wrong_status(client):
     jid = client.post("/api/jobs", json={"meeting_id": "321321321"}).json()["id"]
-    r = client.post(f"/api/jobs/{jid}/leave")  # scheduled -> ne dolzhno razreshatsya
+    r = client.post(f"/api/jobs/{jid}/leave")  # scheduled -> не должно разрешаться
     assert r.status_code == 409
 
 
@@ -304,7 +304,7 @@ def test_web_leave_endpoint(client, monkeypatch):
 
 
 def test_health_bad_request_bad_format(client):
-    # sozdaem job s audio bez fila -> 404 na razdache
+    # создаем job с audio без файла -> 404 на раздаче
     r = client.get("/api/jobs/999999/audio")
     assert r.status_code == 404
 
@@ -365,7 +365,7 @@ END:VCALENDAR"""
 
 
 def test_voice_profile_gate_consent(client):
-    # bez soglasiya -> 400
+    # без согласия -> 400
     r = client.post("/api/voice-profiles", json={"employee_name": "X", "consent": False})
     assert r.status_code == 400
     r2 = client.post("/api/voice-profiles", json={"employee_name": "X", "consent": True})
@@ -430,7 +430,7 @@ def test_web_job_create_invalid_link_redirects_with_error(client):
 
 
 def test_web_job_create_start_at_is_moscow_time(client):
-    """datetime-local bez offset = vremya operatora (MSC), ne UTC."""
+    """datetime-local без offset = время оператора (МСК), не UTC."""
     naive = "2026-10-01T16:00"
     r = client.post("/jobs/create", data={
         "meeting_link": "https://us05web.zoom.us/j/777777771",
@@ -561,7 +561,7 @@ def test_web_job_create_plain_meeting_id_accepted(client):
 
 
 def test_reviews_page_with_pending(client):
-    """Regres: .limit() na scalars lomali stranicy /reviews pri nepustoich ochenereyah."""
+    """Регресс: .limit() на scalars ломали страницы /reviews при непустых очередях."""
     from mnema.core.db import get_session
     from mnema.core.models import Job, ReviewRequest, Segment
     jid = client.post("/api/jobs", json={"meeting_id": "810810810"}).json()["id"]
@@ -597,8 +597,8 @@ def test_reviews_page_filtered_by_job(client):
 
 
 def test_protocols_reviews_pages_show_topic_of_linked_job(client):
-    """Stranicy gruziat tol'ko svyazannye vstrechi — temy pri etom na meste,
-    chuzhie vstrechi v /protocols ne pasut."""
+    """Страницы грузят только связанные встречи — темы при этом на месте,
+    чужие встречи в /protocols не пасут."""
     from mnema.core.db import get_session
     from mnema.core.models import Protocol, ReviewRequest
     jid = client.post("/api/jobs", json={"meeting_id": "111222333",
@@ -617,7 +617,7 @@ def test_protocols_reviews_pages_show_topic_of_linked_job(client):
 
 
 def _make_review_fixture(client):
-    """Job v awaiting_review + pending review + segmenty + meeting.wav (3 s)."""
+    """Job в awaiting_review + pending review + сегменты + meeting.wav (3 s)."""
     from mnema.core.db import get_session
     from mnema.core.models import ReviewRequest, Segment
     jid = client.post("/api/jobs", json={"meeting_id": "900900900"}).json()["id"]
@@ -659,7 +659,7 @@ def test_reviews_profile_dropdown_sorted(client):
 
 
 def test_review_create_new_makes_voice_profile(client):
-    """Regres: 'Создать нового' v /reviews bez flaga create_new ne sozdaval profil'."""
+    """Регресс: 'Создать нового' в /reviews без флага create_new не создавал профиль."""
     from sqlalchemy import select
     from mnema.core.db import get_session
     from mnema.core.models import ReviewRequest, Segment
@@ -678,7 +678,7 @@ def test_review_create_new_makes_voice_profile(client):
 
 
 def test_review_create_new_embeds_cluster(client):
-    """Novyĭ profil' poluchaet embedding klastera, inache on nikogda ne smatsitsya."""
+    """Новый профиль получает embedding кластера, иначе он никогда не сматчится."""
     from sqlalchemy import select
     from mnema.core.db import get_session
     from mnema.core.models import VoiceProfile
@@ -690,11 +690,11 @@ def test_review_create_new_embeds_cluster(client):
         v = s.scalars(select(VoiceProfile).where(
             VoiceProfile.employee_name == "Петрова А. П.")).first()
         assert v is not None
-        assert v.embedding, "embedding klastera ne vypolsen"
+        assert v.embedding, "embedding кластера не вычислен"
 
 
 def test_review_name_only_without_create_new_makes_no_profile(client):
-    """Staroe povedenie: bez create_new imenuetsegmty, no profil' v reestr ne popadaet."""
+    """Старое поведение: без create_new именует сегменты, но профиль в реестр не попадает."""
     from mnema.core.db import get_session
     from mnema.core.models import VoiceProfile
     from sqlalchemy import select
@@ -709,7 +709,7 @@ def test_review_name_only_without_create_new_makes_no_profile(client):
 
 
 def test_review_create_new_reuses_profile_with_same_name(client):
-    """Povtornoe 'Создать novo' s tem zhe FIO ne sozdaet dubl v reestre."""
+    """Повторное 'Создать нового' с тем же ФИО не создаёт дубль в реестре."""
     jid1, rid1 = _make_review_fixture(client)
     client.post(f"/api/reviews/{rid1}",
                 json={"employee_name": "Дубль Д. Д.", "create_new": True})
@@ -724,7 +724,7 @@ def test_review_create_new_reuses_profile_with_same_name(client):
 
 
 def _make_two_segment_cluster(client):
-    """Job v awaiting_review + pending review + dva segmenta klastera."""
+    """Job в awaiting_review + pending review + два сегмента кластера."""
     from mnema.core.db import get_session
     from mnema.core.models import ReviewRequest, Segment
     jid = client.post("/api/jobs", json={"meeting_id": "710710710"}).json()["id"]
@@ -801,7 +801,8 @@ def test_exclude_segment_confirmed_review_rejected(client):
 
 
 def test_exclude_segment_twice_creates_one_duplicate_request(client):
-    """Повторное удаление фрагмента из уже выделенного кластера не создаёт second дублей заявок."""
+    """Повторное удаление фрагмента из уже выделенного кластера не создаёт
+    второй дубль заявок."""
     from mnema.core.db import get_session
     from sqlalchemy import func, select
     from mnema.core.models import ReviewRequest
@@ -827,8 +828,8 @@ def test_exclude_segment_twice_creates_one_duplicate_request(client):
 
 
 def test_reviews_page_shows_all_cluster_segments(client):
-    """Regres: v /reviews klaster rezalsya po limit(5) bez poryadka — posle
-    udaleniya fragmenta vniz vyskakivali raneye skrytye fragmenty."""
+    """Регресс: в /reviews кластер резался по limit(5) без порядка — после
+    удаления фрагмента вниз выскакивали ранее скрытые фрагменты."""
     from mnema.core.db import get_session
     from sqlalchemy import select
     from mnema.core.models import ReviewRequest, Segment
@@ -855,8 +856,8 @@ def test_reviews_page_shows_all_cluster_segments(client):
 
 
 def test_delete_last_segment_closes_empty_review(client, monkeypatch):
-    """Regres: udalenie edinstvennogo fragmenta zakryvaet pustuyu zayavku
-    (inache zayavka bez etalonnyh fragmentov naveschno visit v ocheredi)."""
+    """Регресс: удаление единственного фрагмента закрывает пустую заявку
+    (иначе заявка без эталонных фрагментов навечно висит в очереди)."""
     from mnema.core.db import get_session
     from sqlalchemy import select
     from mnema.core.models import Job, ReviewRequest
@@ -867,7 +868,7 @@ def test_delete_last_segment_closes_empty_review(client, monkeypatch):
     assert r.json()["review_closed"] is True
     with get_session() as s:
         assert s.get(ReviewRequest, rid).status == "superseded"
-        # fragmentysh v novom podklaster — zhov zhdyot utochneniya po nemu
+        # фрагменты в новом подкластере — job ждёт уточнения по нему
         assert s.get(Job, jid).status == "awaiting_review"
         assert len(s.scalars(select(ReviewRequest).where(
             ReviewRequest.job_id == jid,
@@ -875,7 +876,7 @@ def test_delete_last_segment_closes_empty_review(client, monkeypatch):
 
 
 def _make_single_segment_cluster(client):
-    """Job v awaiting_review + pending review + odin segment (posle exclusions)."""
+    """Job в awaiting_review + pending review + один сегмент (после exclusions)."""
     from mnema.core.db import get_session
     from mnema.core.models import ReviewRequest, Segment
     jid = client.post("/api/jobs", json={"meeting_id": "720720720"}).json()["id"]
@@ -894,7 +895,7 @@ def _make_single_segment_cluster(client):
 
 
 def test_exclude_from_analysis_marks_segment(client):
-    """POST .../exclude: segment excluded, needs_review snyat, klaster zhiv."""
+    """POST .../exclude: сегмент excluded, needs_review снят, кластер жив."""
     from mnema.core.db import get_session
     from mnema.core.models import Segment
     jid, rid, _s1, s2 = _make_two_segment_cluster(client)
@@ -909,7 +910,7 @@ def test_exclude_from_analysis_marks_segment(client):
 
 
 def test_exclude_from_analysis_closes_last_review_and_resumes(client, monkeypatch):
-    """Posledniy fragment klastera iskluchen — zakryvaet review i vozobnovlyaet LLM."""
+    """Последний фрагмент кластера исключён — закрывает review и возобновляет LLM."""
     from mnema.core.db import get_session
     from mnema.core.models import Job, ReviewRequest, Segment
     calls = []
@@ -935,7 +936,7 @@ def test_exclude_from_analysis_not_found_and_confirmed(client):
 
 
 def test_excluded_segments_skip_steno_and_protocol(client):
-    """Isklyuchennyy segment ne popadaet v steno.md i protokol'nyy transkript."""
+    """Исключённый сегмент не попадает в steno.md и протокольный транскрипт."""
     from mnema.core.db import get_session
     from mnema.core.models import Segment
     from sqlalchemy import select
@@ -957,11 +958,11 @@ def test_excluded_segments_skip_steno_and_protocol(client):
     assert "чужой" not in lines and "остался" in lines
 
 
-# ---- mix-voices: 'mikss dvukh golosov' vmesto raspoznavaniya ----------------
+# ---- mix-voices: 'микс двух голосов' вместо распознавания ----------------
 
 def test_mix_segment_marks_voice_mix_keeps_cluster_pending(client):
-    """POST .../mix: speaker_source=voice_mix, needs_review snyat, segment ne
-    excluded; v klastere eshchyo est' utochnyaemyy fragment — review zhiv."""
+    """POST .../mix: speaker_source=voice_mix, needs_review снят, сегмент не
+    excluded; в кластере ещё есть уточняемый фрагмент — review жив."""
     from mnema.core.db import get_session
     from mnema.core.models import Segment
     jid, rid, _s1, s2 = _make_two_segment_cluster(client)
@@ -976,13 +977,13 @@ def test_mix_segment_marks_voice_mix_keeps_cluster_pending(client):
 
 
 def test_mix_segment_clears_hint_name(client):
-    """Mix fragmentsa s hint-imenem: imya snyato — pod nim dva cheloveka."""
+    """Mix фрагмента с hint-именем: имя снято — под ним два человека."""
     from mnema.core.db import get_session
     from mnema.core.models import Segment
     jid, rid, _s1, s2 = _make_two_segment_cluster(client)
     with get_session() as s:
         seg = s.get(Segment, s2)
-        seg.speaker_name = "Sidorov S. S."  # kak posle verdicta hint
+        seg.speaker_name = "Sidorov S. S."  # как после verdict'а hint
         s.commit()
     assert client.post(f"/api/reviews/{rid}/segments/{s2}/mix").status_code == 200
     with get_session() as s:
@@ -993,8 +994,8 @@ def test_mix_segment_clears_hint_name(client):
 
 def test_mix_last_pending_segment_closes_review_as_mixed_and_resumes(client,
                                                                      monkeypatch):
-    """Posledniy utochnyaemyy fragment pomечён mikssom — review zakryvaetsya
-    (status=mixed), analiz vozobnovlyaetsya."""
+    """Последний уточняемый фрагмент помечен миксом — review закрывается
+    (status=mixed), анализ возобновляется."""
     from mnema.core.db import get_session
     from mnema.core.models import Job, ReviewRequest, Segment
     calls = []
@@ -1026,8 +1027,8 @@ def test_mix_excluded_segment_rejected(client):
 
 
 def test_mixed_segment_stays_in_steno_with_two_voices_tag(client):
-    """Mikss-ne-golos ostyotsya v stenograme i vhode LLM s pometskoy dvukh
-    golosov (v otlichie ot excluded)."""
+    """Микс-не-голос остаётся в стенограмме и входе LLM с пометкой двух
+    голосов (в отличие от excluded)."""
     from mnema.core.db import get_session
     from mnema.core.models import Segment
     from sqlalchemy import select
@@ -1053,7 +1054,7 @@ def _to_status(client, jid, chain):
 
 
 def test_rerun_llm_from_done_requeues_analysis(client, monkeypatch):
-    """done -> rerun-llm: zhov vozvraschaetsya v processing i stavitsya run_structure."""
+    """done -> rerun-llm: job возвращается в processing и ставится run_structure."""
     from mnema.core.db import get_session
     from mnema.core.models import SessionEvent
     enq = []
@@ -1109,8 +1110,8 @@ def test_running_detail_page_has_no_rerun_button(client):
 # ---- protocol detail: source_ts + fresh names in export (FF: markdown fix) --
 
 def _make_done_protocol(client, meeting_id):
-    """Job done + Protocol s zaranee zapisannym md (kak iz _build_protocol):
-    v faile 'Golos SPEAKER_00', v BDB imena utochneny."""
+    """Job done + Protocol с заранее записанным md (как из _build_protocol):
+    в файле 'Голос SPEAKER_00', в БД имена уточнены."""
     from mnema.core.db import get_session
     from mnema.core.models import Job, Protocol, Segment
     jid = client.post("/api/jobs", json={"meeting_id": meeting_id,
@@ -1150,14 +1151,14 @@ def test_protocol_md_download_refreshes_speaker_names(client):
     assert r.status_code == 200
     assert "Ivanov I. I." in r.text
     assert "Голос SPEAKER_00" not in r.text
-    # fail na diske toze perezapisan
+    # файл на диске тоже перезаписан
     assert "Ivanov I. I." in md_path.read_text(encoding="utf-8")
 
 
 def test_protocol_md_keeps_source_ts_with_names(client):
     _jid, pid, _md = _make_done_protocol(client, "820820820")
     text = client.get(f"/api/protocols/{pid}?format=md").text
-    assert "01:02:05" in text  # Source kolonka sokhranena
+    assert "01:02:05" in text  # Source-колонка сохранена
 
 
 def test_patch_segments_refreshes_protocol_md(client):
@@ -1177,8 +1178,8 @@ def test_patch_segments_refreshes_protocol_md(client):
 
 
 def test_patch_segments_skips_bad_speaker_names(client):
-    """dict/list/pustoe imya i necely id — molcha propuskayutsya, a ne 500
-    (InterfaceError/ArgumentError pri binde v String-kolonku)."""
+    """dict/list/пустое имя и нецелый id — молча пропускаются, а не 500
+    (InterfaceError/ArgumentError при бинде в String-колонку)."""
     from mnema.core.db import get_session
     from mnema.core.models import Segment
     jid, pid, _md = _make_done_protocol(client, "831831831")
@@ -1202,9 +1203,9 @@ def test_protocol_detail_page_has_source_links_and_playat(client):
     _jid, pid, _md = _make_done_protocol(client, "840840841")
     r = client.get(f"/protocols/{pid}")
     assert r.status_code == 200
-    assert "Основание" in r.text          # kolonka Source v tablice zadach
-    assert "playAt(1,2,5)" in r.text     # ssylka source_ts 01:02:05
-    assert "playAt(0,2,5)" in r.text     # ssylka na segment 125 s
+    assert "Основание" in r.text          # колонка Source в таблице задач
+    assert "playAt(1,2,5)" in r.text     # ссылка source_ts 01:02:05
+    assert "playAt(0,2,5)" in r.text     # ссылка на сегмент 125 с
     assert "playAt(1,2,5)" in r.text and "pervaya replika" in r.text
 
 
@@ -1219,17 +1220,17 @@ def test_protocol_detail_page_bad_source_ts_not_a_link(client):
         p.json_data = data
         s.commit()
     r = client.get(f"/protocols/{pid}")
-    assert "??</a>" not in r.text  # ne validnoe vremya — ne ssylka
+    assert "??</a>" not in r.text  # не валидное время — не ссылка
 
 
 def test_protocol_download_missing_still_404(client):
     assert client.get("/api/protocols/999999?format=md").status_code == 404
 
 
-# ---- koalescencia: bez pustyh reperok i povtorov odnogo golosa -----------
+# ---- коалесценция: без пустых реплик и повторов одного голоса -----------
 
 def _make_messy_protocol(client, meeting_id):
-    """Protocol s artefaktami: pustye segmenty + podryad idushchie 'Golos 2'."""
+    """Protocol с артефактами: пустые сегменты + подряд идущие 'Голос 2'."""
     from mnema.core.db import get_session
     from mnema.core.models import Protocol, Segment
     jid = client.post("/api/jobs", json={"meeting_id": meeting_id,
@@ -1239,7 +1240,7 @@ def _make_messy_protocol(client, meeting_id):
         s.add(Segment(job_id=jid, speaker_id="SPEAKER_01",
                       t_start=0.0, t_end=10.0, text="slovo"))
         s.add(Segment(job_id=jid, speaker_id="SPEAKER_01", t_start=10.0, t_end=20.0,
-                      text=""))  # ASR ne rasponal — pustaya reperika
+                      text=""))  # ASR не распознал — пустая реплика
         s.add(Segment(job_id=jid, speaker_id="SPEAKER_01", t_start=20.0, t_end=30.0,
                       text="eshcho slovo"))
         s.add(Segment(job_id=jid, speaker_id="SPEAKER_02", t_start=30.0, t_end=40.0,
@@ -1257,8 +1258,8 @@ def _make_messy_protocol(client, meeting_id):
 def test_protocol_md_drops_empty_and_merges_same_speaker(client):
     _jid, pid = _make_messy_protocol(client, "860860860")
     text = client.get(f"/api/protocols/{pid}?format=md").text
-    assert text.count("Голос SPEAKER_01") == 1  # bylo 2 nenulye + 1 pustaya
-    assert "slovo eshcho slovo" in text         # skleena odna reperika
+    assert text.count("Голос SPEAKER_01") == 1  # было 2 непустые + 1 пустая
+    assert "slovo eshcho slovo" in text         # склеена одна реплика
     assert "replika drugogo" in text
 
 
@@ -1270,11 +1271,11 @@ def test_protocol_page_drops_empty_and_merges_same_speaker(client):
     assert "slovo eshcho slovo" in r.text
 
 
-# ---- multi_voice: 'dva golosa' vmesto 'nuzhno utochnenie' ------------------
+# ---- multi_voice: 'два голоса' вместо 'нужно уточнение' ------------------
 
 def _make_two_voices_protocol(client, meeting_id):
-    """Protocol s podtverzhdannym klasterom + multi_voice fragment (kak job 31:
-    otvet operatora est', no fragment s nalozheniem dvuh golosov ostayotsya)."""
+    """Protocol с подтверждённым кластером + multi_voice фрагмент (как job 31:
+    ответ оператора есть, но фрагмент с наложением двух голосов остаётся)."""
     from mnema.core.db import get_session
     from mnema.core.models import Protocol, Segment
     jid = client.post("/api/jobs", json={"meeting_id": meeting_id,
@@ -1318,8 +1319,8 @@ def _touch(tmp_path, jid, name):
 
 
 def test_finished_rejects_path_outside_job_dir(client, tmp_path):
-    """P1: /finished ne dolzhen registrirovat' proizvol'nye puti — inache
-    GET /audio otdaet lyuboy fayl servera."""
+    """P1: /finished не должен регистрировать произвольные пути — иначе
+    GET /audio отдаёт любой файл сервера."""
     jid = client.post("/api/jobs", json={"meeting_id": "551155112"}).json()["id"]
     client.post(f"/api/jobs/{jid}/status", json={"status": "launching"})
     client.post(f"/api/jobs/{jid}/status", json={"status": "recording"})
@@ -1337,8 +1338,8 @@ def test_finished_rejects_path_outside_job_dir(client, tmp_path):
 
 
 def test_audio_route_rejects_outside_path_from_db(client, tmp_path):
-    """Zashchita v glubinu: dazhe podlozhennaya v BDD AudioFile.path vne
-    kataloga joba ne otdaetsya."""
+    """Защита в глубину: даже подложенная в БД AudioFile.path вне
+    каталога job'а не отдаётся."""
     jid = client.post("/api/jobs", json={"meeting_id": "551155113"}).json()["id"]
     outside = tmp_path / "secret.wav"
     outside.write_bytes(b"secret")
@@ -1351,8 +1352,8 @@ def test_audio_route_rejects_outside_path_from_db(client, tmp_path):
 
 
 def test_finished_idempotent_no_duplicate_rows(client, tmp_path):
-    """Povtorny POST /finished (retry po seti) ne dadet 409 i ne udvoit
-    audio_files: vtoryj otvet already=true, storok po kazhdomu kind — odna."""
+    """Повторный POST /finished (retry по сети) не даст 409 и не удвоит
+    audio_files: второй ответ already=true, строк по каждому kind — одна."""
     jid = client.post("/api/jobs", json={"meeting_id": "551155111"}).json()["id"]
     client.post(f"/api/jobs/{jid}/status", json={"status": "launching"})
     client.post(f"/api/jobs/{jid}/status", json={"status": "recording"})
@@ -1371,8 +1372,8 @@ def test_finished_idempotent_no_duplicate_rows(client, tmp_path):
 
 
 def test_finished_from_scheduled_recovers_audio(client, tmp_path):
-    """Salvage do /status launching: syrye segmenty na diske est', status
-    ostalsya scheduled — finished ne dolzhen davat' 500."""
+    """Salvage до /status launching: сырые сегменты на диске есть, статус
+    остался scheduled — finished не должен давать 500."""
     jid = client.post("/api/jobs", json={"meeting_id": "552255221"}).json()["id"]
     webm = _touch(tmp_path, jid, "raw-sched.webm")
     r = client.post(f"/api/jobs/{jid}/finished",
@@ -1382,8 +1383,8 @@ def test_finished_from_scheduled_recovers_audio(client, tmp_path):
 
 
 def test_finished_posle_failed_vozvrashchaet_v_processing(client, tmp_path):
-    """Salvage upavshej zdachi: /finished iz failed -> processing +
-    sobytie recording_recovered (dannye na diske — ASR prohodim)."""
+    """Salvage упавшей задачи: /finished из failed -> processing +
+    событие recording_recovered (данные на диске — ASR пройдёт)."""
     jid = client.post("/api/jobs", json={"meeting_id": "552255222"}).json()["id"]
     client.post(f"/api/jobs/{jid}/status", json={"status": "launching"})
     client.post(f"/api/jobs/{jid}/status", json={"status": "recording"})
@@ -1399,7 +1400,7 @@ def test_finished_posle_failed_vozvrashchaet_v_processing(client, tmp_path):
 
 
 def test_finished_done_status_ne_vozvraschaet_v_processing(client, tmp_path):
-    """Iz done (ne failed) — prosto already:true, bez transition."""
+    """Из done (не failed) — просто already:true, без transition."""
     jid = client.post("/api/jobs", json={"meeting_id": "553355333"}).json()["id"]
     client.post(f"/api/jobs/{jid}/status", json={"status": "launching"})
     client.post(f"/api/jobs/{jid}/status", json={"status": "recording"})

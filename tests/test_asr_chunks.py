@@ -1,4 +1,4 @@
-"""Testy chankovaniya gigastt-uploadov (HTTP 400 invalid_multipart na >~48 MB)."""
+"""Тесты чанкования gigastt-upload'ов (HTTP 400 invalid_multipart на >~48 MB)."""
 import io
 import wave
 
@@ -42,21 +42,21 @@ def test_big_file_chunked_and_shifted(tmp_path, monkeypatch, fake_post):
     from mnema.core.asr_client import _gigastt_chunks
     monkeypatch.setenv("ASR_MAX_UPLOAD_MB", "1")
     wav = tmp_path / "b.wav"
-    _make_wav(wav, 60)  # 60 s = 1.92 MB -> minimum 2 chanka
+    _make_wav(wav, 60)  # 60 s = 1.92 MB -> минимум 2 чанка
     out = _gigastt_chunks(wav)
     assert len(fake_post) >= 2
     assert all(c["size"] <= 1024 * 1024 + 1024 for c in fake_post)
     ends = [s["end"] for s in out["segments"]]
-    assert max(ends) > 55  # segment konca filya sohranil absolyutnoe vremya
+    assert max(ends) > 55  # сегмент конца файла сохранил абсолютное время
 
 
 def test_large_limit_single_request_no_chunking(tmp_path, monkeypatch, fake_post):
-    """gigastt 2.21 (GIGASTT_BODY_LIMIT_BYTES=1 GiB): fail 48 MB bar'er,
-    pri ASR_MAX_UPLOAD_MB>=razmeru filya-upload idet odnim zaprosom."""
+    """gigastt 2.21 (GIGASTT_BODY_LIMIT_BYTES=1 GiB): снят 48 MB барьер,
+    при ASR_MAX_UPLOAD_MB>=размеру файла upload идёт одним запросом."""
     from mnema.core.asr_client import _gigastt_chunks
     monkeypatch.setenv("ASR_MAX_UPLOAD_MB", "1024")
     wav = tmp_path / "big.wav"
-    _make_wav(wav, 30 * 60)  # 30 min = 57.6 MB > stalevshie 48 MB
+    _make_wav(wav, 30 * 60)  # 30 min = 57.6 MB > устаревшие 48 MB
     out = _gigastt_chunks(wav)
     assert len(fake_post) == 1
     assert fake_post[0]["size"] > 48 * 1024 * 1024
@@ -99,7 +99,7 @@ def test_empty_wav_raises(tmp_path):
 
 
 def test_retrofit_moves_punctuation_into_segments():
-    """gigastt verbose_text: segments[].text syrye, punktuacia/registr v top-level text."""
+    """gigastt verbose_text: segments[].text сырые, пунктуация/регистр в top-level text."""
     from mnema.core.asr_client import _retrofit_punctuation
     payload = {
         "text": "Привет, как дела? Потом продолжим.",
@@ -122,7 +122,7 @@ def test_retrofit_no_top_text_keeps_raw():
 
 
 def test_retrofit_poor_match_keeps_raw():
-    """Esli top-level text sovsem ne pro eto (sboy vravnivaniya) — ne portim segmenty."""
+    """Если top-level text совсем не про это (сбой выравнивания) — не портим сегменты."""
     from mnema.core.asr_client import _retrofit_punctuation
     payload = {
         "text": "sovershenno drugoy tekst sovsem",
@@ -133,8 +133,8 @@ def test_retrofit_poor_match_keeps_raw():
 
 
 def test_retrofit_partial_itn_word_insertion():
-    """ITN menyaet slova (ciframi): nesovpavshie syrye slova ostayutsya,
-    punktuaciya perenositsya tam, gde slovo sovpadalo."""
+    """ITN меняет слова (цифрами): несовпавшие сырые слова остаются,
+    пунктуация переносится там, где слово совпадало."""
     from mnema.core.asr_client import _retrofit_punctuation
     payload = {
         "text": "24, хорошо.",
@@ -163,7 +163,7 @@ def test_retrofit_empty_segment_keeps_empty_text():
 
 
 def test_gigastt_transcribe_applies_retrofit(tmp_path, monkeypatch):
-    """Regressiya: stenogramma poluchaet punktuaciu iz top-level text gigastt."""
+    """Регрессия: стенограмма получает пунктуацию из top-level text gigastt."""
     from mnema.core import asr_client
 
     def fake_post(base, headers, model, body):
@@ -179,7 +179,7 @@ def test_gigastt_transcribe_applies_retrofit(tmp_path, monkeypatch):
 
 
 def test_chunked_path_retrofits_each_chunk(tmp_path, monkeypatch):
-    """Punktuaciya ne teryaetsya pri chunkovanii bolshogo fajla."""
+    """Пунктуация не теряется при чанковании большого файла."""
     from mnema.core import asr_client
 
     def fake_post(base, headers, model, body):
@@ -217,9 +217,9 @@ def test_shift_segment_time_drops_invalid_words_keeps_segment():
 
 
 def test_chunked_words_get_absolute_times(tmp_path, monkeypatch):
-    """Poslovnye timeshampy chanka sdvigayutsya vmeste s segmentom: inache
-    diar turns sravnivayutsya s otnositel'nymi vremenami i rezka po golosam
-    popadaet ne v te repliki."""
+    """Пословные таймстампы чанка сдвигаются вместе с сегментом: иначе
+    diar turns сравниваются с относительными временами и резка по голосам
+    попадает не в те реплики."""
     from mnema.core import asr_client
 
     def fake_post(base, headers, model, body):
@@ -276,8 +276,8 @@ def test_attach_top_level_words_keeps_nested_words():
 
 
 def test_retrofit_keeps_raw_words_when_token_counts_differ():
-    """Chislo words i tokenov segmenta mozhet ne sovpadat' (punktuaciya/ITN);
-    tajmstampy slov dlya rezki po govoryashchim nuzhno sokhranit'."""
+    """Число words и токенов сегмента может не совпадать (пунктуация/ITN);
+    таймстампы слов для резки по говорящим нужно сохранить."""
     from mnema.core.asr_client import _retrofit_punctuation
     payload = {"text": "Privet, mir, segodnya.",
                "segments": [{"start": 0.0, "end": 3.0,

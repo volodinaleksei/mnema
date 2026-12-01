@@ -1,9 +1,9 @@
-"""Poslovnaya rezka ASR-fraz na granitsakh smeny govoryashchego (B + C).
+"""Пословная резка ASR-фраз на границах смены говорящего (B + C).
 
-Pri chastikh perebivaniyakh smena golosa popadaet vnutr' odnoy ASR-frazy:
-poslovnye timeshampy (asr_json[].w) + diar turns rezhut yeyo na repliki
-raznykh govoryashchikh. TurnTimeline — bystryy indeks pokrytiya;
-_phrase_resort dopolnitel'no obrabatyvayet multi_voice stroki.
+При частых перебиваниях смена голоса попадает внутрь одной ASR-фразы:
+пословные таймстампы (asr_json[].w) + diar turns режут её на реплики
+разных говорящих. TurnTimeline — быстрый индекс покрытия;
+_phrase_resort дополнительно обрабатывает multi_voice строки.
 """
 import os
 from types import SimpleNamespace
@@ -14,7 +14,7 @@ os.environ.setdefault("NOTIFY_EMAIL_TO", "ops@example.ru")
 os.environ.setdefault("ARCHIVE_DIR", "/tmp/test-archive-wordsplit")
 os.environ.setdefault("DATA_DIR", "/tmp/test-data-wordsplit")
 os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema-wordsplit.sqlite")
-os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # zavedomo niet
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # заведомо нет
 os.environ["LLM_BASE_URL"] = ""
 os.environ["ASR_BASE_URL"] = ""
 
@@ -123,7 +123,7 @@ def test_split_parts_alternating_voices():
 def test_split_parts_low_coverage_word_stays_base():
     from mnema.core.coalesce import split_parts_by_turns
     from mnema.core.diarize import TurnTimeline
-    # chuzhoy turn pokryvayet slovo lish' na 0.2 iz 1.0 (< 0.35) — ne rezhem
+    # чужой turn покрывает слово лишь на 0.2 из 1.0 (< 0.35) — не режем
     turns = [[0.0, 10.0, "A"], [5.0, 5.2, "B"]]
     p = _part(0.5, 9.5, "a b",
               [_w(0.5, 4.9, "a"), _w(5.0, 6.0, "b")])
@@ -149,7 +149,7 @@ def test_word_split_kill_switch(monkeypatch):
     assert word_split_enabled() is False
 
 
-# ---- expand_segments: poslovnaya rezka pri rendere --------------------------
+# ---- expand_segments: пословная резка при рендере --------------------------
 
 def _line_with_words():
     return SimpleNamespace(
@@ -187,7 +187,7 @@ def test_expand_word_split_single_speaker_keeps_line():
 
 
 def test_expand_phrase_level_regression_without_words():
-    """Staroye povedeniye: frazy bez slov rezhutsya po granitsam parts."""
+    """Старое поведение: фразы без слов режутся по границам parts."""
     from mnema.core.coalesce import expand_segments
     line = SimpleNamespace(
         t_start=0.0, t_end=15.0, text="pervaya vtornaya",
@@ -200,7 +200,7 @@ def test_expand_phrase_level_regression_without_words():
     assert [p.speaker_id for p in out] == ["SPEAKER_00", "SPEAKER_01"]
 
 
-# ---- ASR: sbor poslovnykh timeshampov ---------------------------------------
+# ---- ASR: сбор пословных таймстампов ---------------------------------------
 
 def _ws(start, end, word):
     return SimpleNamespace(start=start, end=end, word=word)
@@ -279,7 +279,7 @@ def test_retrofit_punctuation_without_words_regression():
     assert "words" not in out["segments"][0]
 
 
-# ---- DB-fixture dlya resort/rebase (kak v test_phrase_resort) ---------------
+# ---- DB-fixture для resort/rebase (как в test_phrase_resort) ----------------
 
 @pytest.fixture()
 def db(monkeypatch, tmp_path):
@@ -359,7 +359,7 @@ def _set_source(job_id, seg_id, source, needs_review=True):
         s.commit()
 
 
-# ---- _phrase_resort: poslovnaya rezka ---------------------------------------
+# ---- _phrase_resort: пословная резка ---------------------------------------
 
 def test_resort_splits_single_part_by_words(db, monkeypatch):
     _script_embeddings(monkeypatch, {(0.5, 3.9): [1.0, 0.0],
@@ -377,8 +377,8 @@ def test_resort_splits_single_part_by_words(db, monkeypatch):
 
 
 def test_resort_short_interjection_uses_turn_label(db, monkeypatch):
-    """Korotkaya vstavka (< PHRASE_VERIFY_MIN_S) ne doslushivaetsya, no
-    poluchayet metku iz diar turns, a ne bazy stroke."""
+    """Короткая вставка (< PHRASE_VERIFY_MIN_S) не дослушивается, но
+    получает метку из diar turns, а не базы строки."""
     _script_embeddings(monkeypatch, {(0.5, 4.9): [1.0, 0.0],
                                      (6.1, 9.5): [1.0, 0.0]})
     turns = [[0.0, 5.0, "SPEAKER_00"], [5.0, 6.0, "SPEAKER_01"],
@@ -399,12 +399,12 @@ def test_resort_word_split_disabled_keeps_coarse(db, monkeypatch):
     monkeypatch.setenv("DIAR_WORD_SPLIT", "0")
     _script_embeddings(monkeypatch, {(0.5, 7.0): [1.0, 0.0]})
     _mk_job(202, [(0.0, 8.0, [_mixed_part()], "SPEAKER_00")], turns=TURNS_AB)
-    # odna chast' -> rezki net, stroka ne tronuta
+    # одна часть -> резки нет, строка не тронута
     assert _resort(202, {"SPEAKER_00": [1.0, 0.0]}) == 0
     assert len(_all_segs(202)) == 1
 
 
-# ---- _phrase_resort: multi_voice (chast' C) ----------------------------------
+# ---- _phrase_resort: multi_voice (часть C) -----------------------------------
 
 def test_resort_multi_voice_resorted_and_flag_cleared(db, monkeypatch):
     _script_embeddings(monkeypatch, {(0.5, 3.9): [1.0, 0.0],
@@ -421,8 +421,8 @@ def test_resort_multi_voice_resorted_and_flag_cleared(db, monkeypatch):
 
 
 def test_resort_multi_voice_without_turns_still_resorted(db, monkeypatch):
-    """multi_voice bol'she ne propuskayetsya: dazhe bez turns frazy
-    proverayutsya po embeddingam (kak obychnye stroki)."""
+    """multi_voice больше не пропускается: даже без turns фразы
+    проверяются по эмбеддингам (как обычные строки)."""
     _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
                                      (4.0, 6.0): [0.0, 1.0]})
     ids = _mk_job(204, [(0.0, 6.0, [_part(1.0, 3.0, "a"), _part(4.0, 6.0, "b")],
@@ -446,7 +446,7 @@ def test_resort_voice_mix_still_skipped(db, monkeypatch):
     assert len(_all_segs(205)) == 1
 
 
-# ---- split.py: rebase poslovnykh timeshampov --------------------------------
+# ---- split.py: rebase пословных таймстампов --------------------------------
 
 def test_rebase_child_asr_json_rebases_words(db):
     from mnema.core.db import get_session
@@ -489,11 +489,11 @@ def test_rebase_child_asr_json_drops_empty_words(db):
     assert "w" not in parts[0]
 
 
-# ---- itogovyy protokol: perebivayushchiy golos otdel'noy replikoy -------------
+# ---- итоговый протокол: перебивающий голос отдельной репликой ----------------
 
 def test_protocol_markdown_marks_interrupting_voice_separately():
-    """Final protocol transcript: smena golosa vnutri odnoy ASR-frazy daet
-    otdel'nye repliki s raznymi govoryashchimi, a ne odnu frazu dominante."""
+    """Финальный транскрипт протокола: смена голоса внутри одной ASR-фразы даёт
+    отдельные реплики с разными говорящими, а не одну фразу доминанте."""
     from mnema.core.protocol_md import render_markdown
     job = SimpleNamespace(topic="T", diar_turns=TURNS_AB)
     md = render_markdown(job, {"date": ""}, [_line_with_words()])
@@ -506,10 +506,10 @@ def test_protocol_markdown_marks_interrupting_voice_separately():
 
 
 def test_resort_keeps_two_unknown_interrupting_voices_apart(db, monkeypatch):
-    """Dva raznykh neraspznannykh golosa vnutri odnoy VAD-stroki: rezk po
-    diar turns dayet B i C, no voiceprint ne znayet nikogo iz nikh. Metki
-    ne dolzhny skhlopyvat'sya v odin sinteticheskiy klaster (inache v
-    protokole eto odin 'golos')."""
+    """Два разных нераспознанных голоса внутри одной VAD-строки: резка по
+    diar turns даёт B и C, но voiceprint не знает никого из них. Метки
+    не должны схлопываться в один синтетический кластер (иначе в
+    протоколе это один «голос»)."""
     turns = [[0.0, 4.0, "SPEAKER_00"], [4.0, 6.0, "SPEAKER_01"],
              [6.0, 8.0, "SPEAKER_02"], [8.0, 10.0, "SPEAKER_00"]]
     p = _part(0.5, 9.5, "a b c a",
@@ -554,8 +554,8 @@ def test_protocol_keeps_two_unknown_interrupting_voices_apart(db, monkeypatch):
 
 
 def test_split_zero_duration_word_inherits_neighbor_voice():
-    """Punktuacionnye/empty-tokeny s nulevoy dlitel'nost'yu ne imeyut
-    coverage i ne dolzhny stanovit'sya otdel'noy replikoy base-golosa."""
+    """Пунктуационные/empty-токены с нулевой длительностью не имеют
+    coverage и не должны становиться отдельной репликой base-голоса."""
     from mnema.core.coalesce import split_parts_by_turns
     from mnema.core.diarize import TurnTimeline
     turns = [[0.0, 4.0, "SPEAKER_00"], [4.0, 8.0, "SPEAKER_01"]]

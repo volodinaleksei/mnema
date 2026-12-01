@@ -1,8 +1,8 @@
-"""Fallback i retri zagruzki pyannote v mnema/core/diarize.py.
+"""Fallback и ретраи загрузки pyannote в mnema/core/diarize.py.
 
-Testiruet nevremenno-sboysya diariizatsiyu bez real'nogo pyannote/HF:
-sboy logiruyetsya, `False` memoiziruetsya tol'ko na DIAR_RETRY_SEC,
-posle okna popytka povtoryaetsya, DIARIZER=off — bez povtorov vovse.
+Тестирует недоступную/сбойную диаризацию без реального pyannote/HF:
+сбой логируется, `False` мемоизируется только на DIAR_RETRY_SEC,
+после окна попытка повторяется, DIARIZER=off — без повторов вообще.
 """
 import sys
 import types
@@ -29,8 +29,8 @@ def _reset_state(monkeypatch):
 
 
 class _Loader:
-    """Zamenya Pipeline.from_pretrained schetchika popytok:
-    do `fail_times` popytok padaet, dal'ше vernyaet marker."""
+    """Заменяет Pipeline.from_pretrained счётчика попыток:
+    до `fail_times` попыток падает, дальше вернёт маркер."""
 
     def __init__(self, monkeypatch, fail_times=1):
         self.calls = 0
@@ -69,7 +69,7 @@ def test_failure_not_retried_within_window(monkeypatch):
     monkeypatch.setenv("DIAR_RETRY_SEC", "600")
     dz.diarize("x.wav", SEGS)
     dz.diarize("x.wav", SEGS)
-    assert loader.calls == 1, "v okne retry novykh popytok byt' ne dolzhno"
+    assert loader.calls == 1, "в окне retry новых попыток быть не должно"
 
 
 def test_retry_after_window_and_recovers(monkeypatch):
@@ -80,7 +80,7 @@ def test_retry_after_window_and_recovers(monkeypatch):
                         lambda pipe, wav, segs: ["SPEAKER_00", "SPEAKER_01"])
     assert dz.diarize("x.wav", SEGS) == ["SPEAKER_00", "SPEAKER_01"]
     assert loader.calls == 2
-    assert dz._pipe == "PIPE", "uspeh dolzhen zakeshirovat'sya i snyat' False"
+    assert dz._pipe == "PIPE", "успех должен закешироваться и снять False"
 
 
 def test_success_clears_failed_state(monkeypatch):
@@ -104,7 +104,7 @@ def test_runtime_failure_logged_during_diarize(monkeypatch, caplog):
         assert dz.diarize("x.wav", SEGS) == ["SPEAKER_UNKNOWN"] * 2
     out = caplog.text
     assert "cuda oom" in out and "2 segments" in out
-    assert dz._pipe == "PIPE", "sboy vypolneniya ne dolzhen lomat' keshe"
+    assert dz._pipe == "PIPE", "сбой выполнения не должен ломать кеш"
 
 
 def test_diarizer_off_never_loads(monkeypatch):

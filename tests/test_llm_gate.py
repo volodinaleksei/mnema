@@ -1,9 +1,9 @@
-"""Testy exklyuzivnogo zamyka LLM (odin analiz za raz, FIFO-ochered') i
-parametra razmyshleniy (think=false po umolchaniyu, fallback pri otvete).
+"""Тесты эксклюзивного замка LLM (один анализ за раз, FIFO-очередь) и
+параметра размышлений (think=false по умолчанию, fallback при ответе).
 
-Zamyok testiruetsya na zhivom redis-server (Lua eval): epizodicheskiy protsess
-na svobodnom portu, skip yesli redis-server nedostupen. Bez redis (zavedomo
-pustoy port) llm_turn — no-op, cto tozhe proveryaetsya.
+Замок тестируется на живом redis-server (Lua eval): эпизодический процесс
+на свободном порту, skip если redis-server недоступен. Без redis (заведомо
+пустой порт) llm_turn — no-op, что тоже проверяется.
 """
 import os
 import shutil
@@ -16,7 +16,7 @@ import pytest
 os.environ.setdefault("ARCHIVE_DIR", "/tmp/test-archive-gate")
 os.environ.setdefault("DATA_DIR", "/tmp/test-data-gate")
 os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema-gate.sqlite")
-os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # zavedomo niet
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # заведомо нет
 
 REDIS_BIN = shutil.which("redis-server")
 GATE_PORT = 6398
@@ -24,9 +24,9 @@ GATE_PORT = 6398
 
 @pytest.fixture()
 def gate_env(monkeypatch):
-    """Zhivoy redis + korotkiy poll dlya bystrykh testov."""
+    """Живой redis + короткий poll для быстрых тестов."""
     if REDIS_BIN is None:
-        pytest.skip("redis-server nedostupen")
+        pytest.skip("redis-server недоступен")
     proc = subprocess.Popen(
         [REDIS_BIN, "--port", str(GATE_PORT), "--save", "",
          "--appendonly", "no"],
@@ -41,7 +41,7 @@ def gate_env(monkeypatch):
             except Exception:
                 time.sleep(0.05)
         else:
-            pytest.skip("redis-server ne podnyalsya")
+            pytest.skip("redis-server не поднялся")
         r.flushdb()
         monkeypatch.setenv("REDIS_URL", f"redis://127.0.0.1:{GATE_PORT}/0")
         monkeypatch.setenv("LLM_LOCK_POLL_S", "0.05")
@@ -56,12 +56,12 @@ def _active(r):
     return r.execute_command("EXISTS", "mnema:llm:current") == 1
 
 
-# ------------------------------------------------------------------ zamyok
+# ------------------------------------------------------------------ замок
 def test_turn_without_redis_is_noop(monkeypatch):
-    # zavdomo svobodnyy port (6399 v etoy srede zhiv: sluchaynyy redis-server)
+    # заведомо свободный порт (6399 в этой среде жив: случайный redis-server)
     monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:6501/0")
     from mnema.core.llm_gate import llm_turn
-    with llm_turn():  # ne podnimaet isklyucheniy, ne blokiruet
+    with llm_turn():  # не поднимает исключений, не блокирует
         pass
 
 
@@ -79,14 +79,14 @@ def test_turn_exclusive_and_released(gate_env):
     t = threading.Thread(target=holder)
     t.start()
     assert entered.wait(timeout=5)
-    assert _active(r), "token zanyat poka vladelec vnutri bloka"
+    assert _active(r), "token занят пока владелец внутри блока"
     release.set()
     t.join(timeout=5)
-    assert not _active(r), "token otpushchen pri vyhode"
+    assert not _active(r), "token отпущен при выходе"
 
 
 def test_turn_mutual_exclusion_many_threads(gate_env):
-    """Odnovremenno vnutri bloka — rovno odin (max concurrence == 1)."""
+    """Одновременно внутри блока — ровно один (max concurrence == 1)."""
     from mnema.core.llm_gate import llm_turn
     r = gate_env
     done = []
@@ -119,7 +119,7 @@ def test_turn_mutual_exclusion_many_threads(gate_env):
 
 
 def test_turn_fifo_order(gate_env):
-    """Kto ranshe zanyal ochered' — tot ranshe poluchit token."""
+    """Кто раньше занял очередь — тот раньше получит token."""
     from mnema.core.llm_gate import llm_turn
     entered = threading.Event()
     release = threading.Event()
@@ -144,7 +144,7 @@ def test_turn_fifo_order(gate_env):
         t = threading.Thread(target=waiter, args=(i,))
         t.start()
         ws.append(t)
-        time.sleep(0.3)  # garanta poryadka vstupleniya v ochered'
+        time.sleep(0.3)  # гарант порядка вступления в очередь
     release.set()
     for t in ws + [th]:
         t.join(timeout=20)
@@ -162,11 +162,11 @@ def test_turn_wait_timeout(gate_env, monkeypatch):
 
 
 def test_turn_releases_ticket_of_dead_waiter(gate_env):
-    """Bilet bez zhivogo heartbeat vymetaetsya iz ocheredi (net golopaniya)."""
+    """Билет без живого heartbeat выметается из очереди (нет голодания)."""
     from mnema.core.llm_gate import QUEUE_KEY, llm_turn
     r = gate_env
-    r.rpush(QUEUE_KEY, "mertvyy-bilet")  # bez hb klyucha
-    with llm_turn():  # dolzhen proyti, a ne zhdat neproyodnogo
+    r.rpush(QUEUE_KEY, "mertvyy-bilet")  # без hb-ключа
+    with llm_turn():  # должен пройти, а не ждать непроходного
         pass
     assert r.lrange(QUEUE_KEY, 0, -1) == []
 
@@ -176,7 +176,7 @@ def test_turn_release_on_exception(gate_env):
     r = gate_env
     with pytest.raises(RuntimeError):
         with llm_turn():
-            raise RuntimeError("job upal")
+            raise RuntimeError("job упал")
     assert not _active(r)
     assert r.llen(QUEUE_KEY) == 0
 
@@ -230,7 +230,7 @@ def test_think_on_when_env_enabled(monkeypatch):
 
 
 def test_think_rejected_fallback_once(monkeypatch):
-    """400 'Unknown field think' -> povtor bez poly think, dalshe bez nego."""
+    """400 'Unknown field think' -> повтор без поля think, дальше без него."""
     sent = []
 
     def fake_post(payload):
@@ -244,7 +244,7 @@ def test_think_rejected_fallback_once(monkeypatch):
     import mnema.core.llm_client as lc
     assert lc._chat([{"role": "user", "content": "x"}], retries=1) == "ok"
     assert "think" not in sent[-1]
-    # vtoroy zapros uzhe bez think (flag zapomnen)
+    # второй запрос уже без think (флаг запомнен)
     assert lc._chat([{"role": "user", "content": "y"}], retries=0) == "ok"
     assert "think" not in sent[-1]
 
@@ -261,7 +261,7 @@ def test_max_tokens_in_payload_and_zero_off(monkeypatch):
     _chat([{"role": "user", "content": "x"}], retries=0)
     assert sent[0]["max_tokens"] == 16000
     assert sent[0]["num_predict"] == 16000
-    monkeypatch.setenv("LLM_MAX_TOKENS", "0")  # 0 = poly ne peredautsya
+    monkeypatch.setenv("LLM_MAX_TOKENS", "0")  # 0 = поля не передаются
     _chat([{"role": "user", "content": "y"}], retries=0)
     assert "max_tokens" not in sent[-1] and "num_predict" not in sent[-1]
 
@@ -277,8 +277,8 @@ def test_http_error_still_raises(monkeypatch):
 
 
 def test_native_ollama_route_and_unwrap(monkeypatch):
-    """Ollama (otvechayet /api/tags) -> rodnoy /api/chat s think/options;
-    otvet razvertyvaetsya v OpenAI-formu; /v1 ne trogaetsya."""
+    """Ollama (отвечает /api/tags) -> родной /api/chat с think/options;
+    ответ развертывается в OpenAI-форму; /v1 не трогается."""
     import mnema.core.llm_client as lc
 
     calls = []
@@ -352,7 +352,7 @@ def test_non_ollama_server_uses_openai_endpoint(monkeypatch):
 
 
 def test_post_chat_wraps_gate(monkeypatch):
-    """LLMGateTimeout -> LLMError (konveyer: awaiting_llm, a ne padeniye)."""
+    """LLMGateTimeout -> LLMError (конвейер: awaiting_llm, а не падение)."""
     from contextlib import contextmanager
 
     from mnema.core import llm_gate
@@ -360,10 +360,10 @@ def test_post_chat_wraps_gate(monkeypatch):
 
     @contextmanager
     def failing_turn():
-        raise llm_gate.LLMGateTimeout("zhdal dolgo")
+        raise llm_gate.LLMGateTimeout("ждал долго")
         yield
 
     monkeypatch.setattr(llm_gate, "llm_turn", failing_turn)
     monkeypatch.setenv("LLM_BASE_URL", "http://example.invalid/v1")
-    with pytest.raises(lc.LLMError, match="zhdal dolgo"):
+    with pytest.raises(lc.LLMError, match="ждал долго"):
         lc._post_chat({"model": "m", "messages": []})

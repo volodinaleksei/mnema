@@ -13,7 +13,7 @@ def _msk(monkeypatch):
 
 
 def test_to_local_naive_utc_becomes_msk():
-    naive = dt.datetime(2026, 9, 23, 13, 0)  # kak SQLite otdaёт UTC
+    naive = dt.datetime(2026, 9, 23, 13, 0)  # как SQLite отдаёт UTC
     local = to_local(naive)
     assert local.hour == 16
     assert local.utcoffset() == dt.timedelta(hours=3)
@@ -65,7 +65,7 @@ def test_local_utc_offset():
 
 
 def test_archive_day_uses_local_date_evening_utc(monkeypatch):
-    """23:30 MSK = 20:30 UTC sleduyushchego... kataloh arhiva — po MSK-dnyu."""
+    """23:30 MSK = 20:30 UTC следующего... каталог архива — по MSK-дню."""
     monkeypatch.setenv("APP_TZ", "Europe/Moscow")
     from mnema.worker.tasks import _archive_day
     naive_utc_2030 = dt.datetime(2026, 9, 29, 20, 30)  # = 23:30 MSK 29.09

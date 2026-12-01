@@ -40,7 +40,7 @@ def env(tmp_path, monkeypatch):
 
 def _mk_job(segs_count: int = 16, topic: str = "Планёрка", duration_s: float = 60.0,
             status: str = "processing", source: str = "upload"):
-    """Job сsegments по duration_s секунд каждый (t = i*duration .. +0.8*duration)."""
+    """Job с сегментами по duration_s секунд каждый (t = i*duration .. +0.8*duration)."""
     import mnema.core.models as m
     from mnema.core.db import get_session
     with get_session() as s:

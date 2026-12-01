@@ -1,7 +1,7 @@
-"""Kontrol' drejfa migracij: posle `alembic upgrade head` v sheme dolzhny byt'
-vse tablitsy i kolonki ORM. Bez testa takoj drejf tih (ed7180e): api pri zapuske
-delaet create_all (novie tablitsy), no kolonki v sushchestvuyushchih tablitsah
-nie sozdayutsya — pervoe zhe chtenie padaet 'no such column' na zhivoy BDD."""
+"""Контроль дрейфа миграций: после `alembic upgrade head` в схеме должны быть
+все таблицы и колонки ORM. Без теста такой дрейф тихий (ed7180e): api при запуске
+делает create_all (новые таблицы), но колонки в существующих таблицах
+не создаются — первое же чтение падает 'no such column' на живой БД."""
 from pathlib import Path
 
 from sqlalchemy import create_engine, inspect
@@ -13,7 +13,7 @@ def test_migrations_cover_orm_metadata(tmp_path, monkeypatch):
     from alembic import command
     from alembic.config import Config
     from mnema.core.db import Base
-    import mnema.core.models  # noqa: F401 — registraciya vseh tablits v metadata
+    import mnema.core.models  # noqa: F401 — регистрация всех таблиц в metadata
 
     db = tmp_path / "drift.sqlite"
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db}")
@@ -32,9 +32,9 @@ def test_migrations_cover_orm_metadata(tmp_path, monkeypatch):
 
 
 def test_migrations_do_not_silence_app_loggers(tmp_path, monkeypatch):
-    # in-process `command.upgrade` vyzyvaet fileConfig(alembic.ini), kotoryy po
-    # defaultu glushit uzhe sozdannye loggery prilozheniya (mnema.*): ot syrogo
-    # caplog-flake do molchaniya v-process utility posle migraciy
+    # in-process `command.upgrade` вызывает fileConfig(alembic.ini), который по
+    # умолчанию глушит уже созданные логгеры приложения (mnema.*): от сырого
+    # caplog-flake до молчания in-process утилит после миграций
     import logging
 
     from alembic import command

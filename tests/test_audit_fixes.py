@@ -1,7 +1,8 @@
-"""Testy ispravleniya nahodok audita (P1-1, P1-3, P1-4, P2-6, P2-8, P2-13, P3-17, P3-18).
+"""Тесты исправления находок аудита (P1-1, P1-3, P1-4, P2-6, P2-8, P2-13, P3-17,
+P3-18).
 
-Kazhdiy test zakreplyayet konkretnuyu nahodku iz spiska «Regress 18 nahodok».
-Redis v testah nasted (REDIS_URL na zavedomo pustykh 6399), gde nado — monkeypatch.
+Каждый тест закрепляет конкретную находку из списка «Регресс 18 находок».
+Redis в тестах недоступен (REDIS_URL на заведомо пустом 6399), где надо — monkeypatch.
 """
 import datetime as dt
 import os
@@ -15,14 +16,14 @@ os.environ.setdefault("NOTIFY_EMAIL_TO", "ops@example.ru")
 os.environ.setdefault("ARCHIVE_DIR", "/tmp/test-archive-audit")
 os.environ.setdefault("DATA_DIR", "/tmp/test-data-audit")
 os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema-audit.sqlite")
-os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # zavedomo niet
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # заведомо нет
 os.environ["LLM_BASE_URL"] = ""
 os.environ["ASR_BASE_URL"] = ""
 
 
 @pytest.fixture()
 def db(tmp_path, monkeypatch):
-    import mnema.core.models  # noqa: F401 — modeli DO create_all
+    import mnema.core.models  # noqa: F401 — модели ДО create_all
     engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
                            connect_args={"check_same_thread": False})
     from mnema.core.db import Base, set_engine_for_test
@@ -60,10 +61,10 @@ def _mkjob(status="scheduled"):
         return j.id
 
 
-# ---------------------------------------------------------- P2-8: gonka /finished
+# ---------------------------------------------------------- P2-8: гонка /finished
 def test_transition_to_same_status_is_race_not_valueerror(db):
-    # dva /finished: vtoroy vidit uze «processing» — eto TransitionRace
-    # (otvet 'already'), a ne ValueError/500
+    # два /finished: второй видит уже «processing» — это TransitionRace
+    # (ответ 'already'), а не ValueError/500
     from mnema.core.pipeline import TransitionRace, transition
     jid = _mkjob("recording")
     transition(jid, "processing")
@@ -72,7 +73,7 @@ def test_transition_to_same_status_is_race_not_valueerror(db):
 
 
 def test_transition_invalid_still_valueerror(db):
-    # real'no nevalidnyy perekhod — kak ran'she ValueError (409 v api)
+    # реально невалидный переход — как раньше ValueError (409 в api)
     from mnema.core.pipeline import transition
     jid = _mkjob("scheduled")
     with pytest.raises(ValueError):
@@ -80,9 +81,9 @@ def test_transition_invalid_still_valueerror(db):
 
 
 def test_finished_parallel_cancel_returns_already_not_500(client, monkeypatch):
-    # mezhdu chteniem statusa (recording) i transition parallelnyy cancel
-    # zakommitil svoy perekhod: nash stal nedopustimym (ValueError) —
-    # otvet 'already', a ne 500 (retry web-bot ne dolzhen padat')
+    # между чтением статуса (recording) и transition параллельный cancel
+    # закоммитил свой переход: наш стал недопустимым (ValueError) —
+    # ответ 'already', а не 500 (retry web-bot не должен падать)
     jid = _mkjob("recording")
     import mnema.api.main as api_main
 
@@ -95,7 +96,7 @@ def test_finished_parallel_cancel_returns_already_not_500(client, monkeypatch):
     assert r.json().get("already") is True
 
 
-# ------------------------------------------------------- P3-18: fallback komand
+# ------------------------------------------------------- P3-18: fallback команд
 def test_request_stop_writes_pending_command_when_redis_down(db, monkeypatch):
     monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
     from mnema.core import jobs_launch
@@ -231,8 +232,8 @@ def test_retention_disabled_when_zero(db):
 
 
 def test_retention_skips_parents_with_children(db, monkeypatch):
-    # roditel so hranimsym rebenkom split ne udalyaetsya (FK whole);
-    # rebenok-starshe — da.
+    # родитель со хранимым ребёнком split не удаляется (FK whole);
+    # ребёнок-старше — да.
     from mnema.core.db import get_session
     from mnema.core.models import Job
     old = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=400)
@@ -247,13 +248,13 @@ def test_retention_skips_parents_with_children(db, monkeypatch):
         pid, cid = parent.id, child.id
     monkeypatch.setenv("RETENTION_DAYS", "180")
     from mnema.core.pipeline import retention_purge
-    assert retention_purge() == 1  # rebenok udalen, roditel propushchen
+    assert retention_purge() == 1  # ребёнок удалён, родитель пропущен
     with get_session() as s:
         assert s.get(Job, pid) is not None
         assert s.get(Job, cid) is None
 
 
-# ------------------------------------------------------------ P2-13: TTL kesh
+# ------------------------------------------------------------ P2-13: TTL кеш
 def test_queue_cache_expires_after_ttl(monkeypatch):
     import time
     from mnema.core import queue as q
@@ -262,10 +263,10 @@ def test_queue_cache_expires_after_ttl(monkeypatch):
     monkeypatch.setattr(q, "_queues_ttl", lambda: 0.05)
     assert q.get_queue("asr")[1] == "direct"
     time.sleep(0.08)
-    # posle TTL zapros idet zanovo (nesmotrya na kesh — no itog tot zhe,
-    # klyuchevo: kesh ne vechnyy)
+    # после TTL запрос идёт заново (несмотря на кеш — но итог тот же,
+    # ключевое: кеш не вечный)
     assert q.get_queue("asr")[1] == "direct"
-    # pri ttl=0 keshiuet navsegda (kak ran'she)
+    # при ttl=0 кеширует навсегда (как раньше)
     q.reset_queue_cache()
     monkeypatch.setattr(q, "_queues_ttl", lambda: 0)
     assert q.get_queue("asr")[1] == "direct"
@@ -284,7 +285,7 @@ def test_queue_cache_zero_ttl_keeps_entry(monkeypatch):
         calls["n"] += 1
         return real_get(name)
     second = q.get_queue("asr")
-    assert second is first  # pri ttl=0 vtoroy vyzov beretsya iz kesha bez podklyucheniya
+    assert second is first  # при ttl=0 второй вызов берётся из кеша без подключения
 
 
 # --------------------------------------------------------------- P1-1: sweeper
@@ -308,7 +309,7 @@ def test_sweeper_skips_fresh_processing(db, monkeypatch):
 
 
 def test_sweeper_fails_job_after_max_requeues(db, monkeypatch):
-    # redis est' (fake), no konveyer pust; stale-dostatochno
+    # redis есть (fake), но конвейер пуст; stale-достаточно
     monkeypatch.setenv("PROCESSING_STALL_MIN", "0")
     monkeypatch.setenv("PROCESSING_MAX_REQUEUES", "2")
     from mnema.core import queue as q
@@ -331,7 +332,7 @@ def test_sweeper_fails_job_after_max_requeues(db, monkeypatch):
     monkeypatch.setattr(q, "enqueue_job", lambda *a, **k: None)
     jid = _mkjob("processing")
     with get_session() as s:
-        for i in range(2):  # 2 sweepa uze bylo
+        for i in range(2):  # 2 sweep'а уже было
             s.add(SessionEvent(job_id=jid, event="processing_requeued_full",
                                detail="x", ts=dt.datetime.now(dt.timezone.utc)))
         s.commit()
@@ -360,13 +361,13 @@ def test_sweeper_requeues_full_when_conveyor_empty(db, monkeypatch):
     from mnema.core.pipeline import stalled_processing_watch
     out = stalled_processing_watch()
     assert out["requeued_full"] == 1
-    assert enq and enq[0][0] == "prep"  # P3-15: entrance v prep-ochered'
+    assert enq and enq[0][0] == "prep"  # P3-15: вход в prep-очередь
 
 
 # ----------------------------------------------------- P1-3: retry launch push
 def test_schedule_job_for_push_retry_on_redis_down(db, monkeypatch):
-    # P1-3: pri nastuplenii vremeni push ne teryaetsya pri redis-blip,
-    # a peresozdayotsya s retry-cherez-60s
+    # P1-3: при наступлении времени push не теряется при redis-blip,
+    # а пересоздаётся с retry-через-60s
     from mnema.core import jobs_launch
     monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
     added: list[dict] = []
@@ -380,17 +381,17 @@ def test_schedule_job_for_push_retry_on_redis_down(db, monkeypatch):
     future = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5)
     assert jobs_launch.enqueue_launch(jid, future) is True
     assert any(i["id"] == f"launch:{jid}" for i in added)
-    # simulyuem srabatyvanie APScheduler: vyzovaem postavlennuyu fn s ee kwargs
+    # эмулируем срабатывание APScheduler: вызываем поставленную fn с её kwargs
     item = next(i for i in added if i["id"] == f"launch:{jid}")
     item["fn"](**item["kwargs"])
-    # redis niz — vmesto propuska zadacha perezadana s retry-kwargs
+    # redis низ — вместо пропуска задача перезадана с retry-kwargs
     retries = [i for i in added if i["id"] == f"launch:{jid}:retry"]
     assert len(retries) == 1
     assert retries[0]["kwargs"]["remaining"] == 29
 
 
 def test_schedule_job_for_past_direct_push_failure_no_raise(db, monkeypatch):
-    # prossrochenny start + redis nizu — ne padayet (vozvrat False)
+    # просроченный start + redis низу — не падает (возврат False)
     monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
     from mnema.core import jobs_launch
     jid = _mkjob("scheduled")
@@ -399,7 +400,7 @@ def test_schedule_job_for_past_direct_push_failure_no_raise(db, monkeypatch):
 
 
 def test_push_launch_fallback_after_retries_exhausted(db, monkeypatch):
-    # P1-3: posle исcherpaniya popytok — ne tishiy loss, a fallback v BDD
+    # P1-3: после исчерпания попыток — не тихий loss, а fallback в БД
     from mnema.core import jobs_launch
     monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
     jid = _mkjob("scheduled")
@@ -485,8 +486,8 @@ def test_auth_login_sets_cookie(client, monkeypatch):
 
 
 def test_auth_login_cookie_secure_only_on_https(client, monkeypatch):
-    # http (dev/doverennaya set') — bez Secure (inache vkhod ne rabotaet voobshche);
-    # https (TLS reverse-proxy) — cookie ne utekaet v plaintext
+    # http (dev/доверенная сеть) — без Secure (иначе вход не работает вообще);
+    # https (TLS reverse-proxy) — cookie не утекает в plaintext
     from fastapi.testclient import TestClient
     from mnema.api.main import app
     monkeypatch.setenv("API_TOKEN", "sekrit")
@@ -506,10 +507,10 @@ def test_web_redirects_to_login_when_token_set(client, monkeypatch):
 
 
 def test_confirm_end_exempt_with_own_token(client, monkeypatch):
-    # samodostatochnyy unikal'nyy token — ne otkryvaem perimetr, no i ne lonim
+    # самодостаточный уникальный token — не открываем периметр, но и не лоним
     monkeypatch.setenv("API_TOKEN", "sekrit")
     r = client.get("/confirm-end/nonexistent-token")
-    # ne 401 (izyato iz-perimetre); naprimer 404/410/302 — ne vkhod
+    # не 401 (изъято из периметра); например 404/410/302 — не вход
     assert r.status_code != 401
 
 
@@ -521,7 +522,7 @@ def test_check_free_space_uses_concurrent_reserve(monkeypatch, tmp_path):
     monkeypatch.setenv("UPLOAD_CONCURRENT_RESERVE", "2")
     with pytest.raises(ValueError):
         uploads._check_free_space(600)  # 600*2 > 1000
-    uploads._check_free_space(400)  # 400*2 <= 1000 — prohodit
+    uploads._check_free_space(400)  # 400*2 <= 1000 — проходит
 
 
 # ------------------------------------------------ P2-9: notify configurable max
@@ -540,7 +541,7 @@ def test_notify_max_attempts_configurable(db, monkeypatch):
     n.dispatch_pending(limit=1)
     with get_session() as s:
         row = s.get(Notification, rec.id)
-        assert row.status == "error"  # posle 2 popytok
+        assert row.status == "error"  # после 2 попыток
 
 
 def test_notify_dispatch_async_does_not_block(db, monkeypatch):
@@ -548,16 +549,16 @@ def test_notify_dispatch_async_does_not_block(db, monkeypatch):
     sent = []
     n = NotifyService(sender=lambda m: sent.append(m))
     n.enqueue("job_failed", "s", "b", dedup_key="k2")
-    n.dispatch_pending_async(limit=1)  # ne dolzhno lonit' vyzyvayushchiy
+    n.dispatch_pending_async(limit=1)  # не должно лонить вызывающий
     import time
     for _ in range(50):
         time.sleep(0.05)
         if sent:
             break
-    assert len(sent) == 1  # pismo poshlo v fone
+    assert len(sent) == 1  # письмо пошло в фоне
 
 
-# ------------------------------------------------ P3-15: prep ochered' v workere
+# ------------------------------------------------ P3-15: prep-очередь в worker'е
 def test_worker_queue_names_always_include_prep(monkeypatch):
     monkeypatch.setenv("WORKER_QUEUES", "asr,speaker,structure")
     import importlib
@@ -572,7 +573,7 @@ def test_worker_queue_names_default_prep_first(monkeypatch):
     assert wm._queue_names() == ["prep", "asr", "speaker", "structure"]
 
 
-# ------------------------------------------- P1-4 (docs): security scheme v OpenAPI
+# ------------------------------------------- P1-4 (docs): security scheme в OpenAPI
 def test_openapi_advertises_api_token_security(client):
     r = client.get("/openapi.json")
     assert r.status_code == 200
@@ -608,7 +609,7 @@ def test_retention_purges_auxiliary_tables(db, monkeypatch):
         s.commit()
     monkeypatch.setenv("RETENTION_DAYS", "180")
     from mnema.core.pipeline import retention_purge
-    assert retention_purge() == 0  # job svezhiy
+    assert retention_purge() == 0  # job свежий
     with get_session() as s:
         assert s.query(Notification).count() == 0
         assert s.query(SessionHealth).count() == 0

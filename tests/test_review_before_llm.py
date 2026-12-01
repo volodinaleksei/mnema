@@ -1,8 +1,8 @@
-"""LLM-analiz idet POSLE opredeleniya govoryashchihih (portirovka konveyera).
+"""LLM-анализ идёт ПОСЛЕ определения говорящих (портировка конвейера).
 
-run_join ostanavlivaet job v awaiting_review pri neraspoznannyh golosah;
-posle zapresheniya vseh review (otvet ili taym-aut) konveyer vozvraschaetsya
-v processing i vypolnyaet step strukturirovaniya (LLM).
+run_join останавливает job в awaiting_review при нераспознанных голосах;
+после разрешения всех review (ответ или тайм-аут) конвейер возвращается
+в processing и выполняет шаг структурирования (LLM).
 """
 import os
 
@@ -24,7 +24,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setenv("ARCHIVE_DIR", str(tmp_path / "archive"))
     monkeypatch.setenv("LLM_BASE_URL", "")
-    # direct mode + zaglushka enqueue, chtoby videt' fakt postanovki v ochered'
+    # direct mode + заглушка enqueue, чтобы видеть факт постановки в очередь
     import mnema.core.queue as q
     monkeypatch.setattr(q, "_queues", {}, raising=False)
     monkeypatch.setattr(q, "get_queue", lambda name: (None, "direct"))
@@ -50,7 +50,7 @@ def _mkjob(segs_count: int = 2, with_review: bool = True):
 
 
 def test_join_stops_before_llm_when_speakers_unresolved(env):
-    """Neraspznannye golosa -> awaiting_review, step strukturirovaniya NE zapeschen."""
+    """Нераспознанные голоса -> awaiting_review, шаг структурирования НЕ запущен."""
     from mnema.core.db import get_session
     from mnema.core.models import Job, Protocol, SessionEvent
     from mnema.worker.tasks import run_join
@@ -68,7 +68,7 @@ def test_join_stops_before_llm_when_speakers_unresolved(env):
 
 
 def test_join_runs_llm_when_all_speakers_resolved(env):
-    """Net pending review -> strukturirovanie vypolnyaetsya srazu (done/awaiting_llm)."""
+    """Нет pending review -> структурирование выполняется сразу (done/awaiting_llm)."""
     from mnema.core.db import get_session
     from mnema.core.models import Job
     from mnema.worker.tasks import run_join
@@ -76,12 +76,12 @@ def test_join_runs_llm_when_all_speakers_resolved(env):
     jid = _mkjob(with_review=False)
     run_join(jid)
     with get_session() as s:
-        # LLM not_configured -> awaiting_llm (shag protyden, golosa opredeleny)
+        # LLM not_configured -> awaiting_llm (шаг пройден, голоса определены)
         assert s.get(Job, jid).status == "awaiting_llm"
 
 
 def test_resume_after_last_review_enqueues_structure(env, monkeypatch):
-    """Posledniy otvet -> processing + enqueue run_structure (analiz LLM posle utochneniya)."""
+    """Последний ответ -> processing + enqueue run_structure (анализ LLM после уточнения)."""
     from mnema.core.db import get_session
     from mnema.core.models import Job
     from mnema.core.pipeline import resume_after_reviews
@@ -94,7 +94,7 @@ def test_resume_after_last_review_enqueues_structure(env, monkeypatch):
 
     jid = _mkjob()
     run_join(jid)
-    # otvechen ne posledniy — eshche est' pending? odin klaster: zakryvaem ego
+    # отвечен не последний — ещё есть pending? один кластер: закрываем его
     from mnema.core.models import ReviewRequest
     with get_session() as s:
         rr = s.scalars(select(ReviewRequest).where(
@@ -106,7 +106,7 @@ def test_resume_after_last_review_enqueues_structure(env, monkeypatch):
     assert resume_after_reviews(jid) is False
     assert called == []
     with get_session() as s:
-        s.get(Job, jid).status = "awaiting_review"  # posle False nikto ne dvigal
+        s.get(Job, jid).status = "awaiting_review"  # после False никто не двигал
         s.commit()
     with get_session() as s:
         rr1 = s.scalars(select(ReviewRequest).where(
@@ -122,7 +122,7 @@ def test_resume_after_last_review_enqueues_structure(env, monkeypatch):
 
 
 def test_review_timeout_releases_job_into_llm(env, monkeypatch):
-    """Taym-aut review ne publikuet kak done: job uhoit v processing s enqueue."""
+    """Тайм-аут review не публикует как done: job уходит в processing с enqueue."""
     import datetime as dt
 
     from mnema.core.db import get_session

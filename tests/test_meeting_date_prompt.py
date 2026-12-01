@@ -1,8 +1,8 @@
-"""Testy peredachi daty sovieshchaniya v LLM-prompt (real'nyye sroki porucheniy).
+"""Тесты передачи даты совещания в LLM-prompt (реальные сроки поручений).
 
-DATA SOVESHCHEANIYA dolzhna popast' v user-soobshchenie (odin okno i map-reduce),
-bez nei prompt ne menyayetsya; pustom date v protokole zamolyaetsya fakticheskoy
-dataoy vstrechi."""
+ДАТА СОВЕЩАНИЯ должна попасть в user-сообщение (одно окно и map-reduce),
+без неё prompt не меняется; пустая date в протоколе заполняется фактической
+датой встречи."""
 import json
 import os
 
@@ -24,10 +24,10 @@ def _protocol_json(**overrides):
 
 @pytest.fixture()
 def replies(monkeypatch):
-    """Lovit soobshcheniya; otvet — JSON protokola iz state['content'].
+    """Ловит сообщения; ответ — JSON протокола из state['content'].
 
-    Chitat' content pri kazhdom zaprose, chtoby test mog podmenit' otvet
-    (napr. s zapolnennoy datey) do ili miedu vysovy."""
+    Читать content при каждом запросе, чтобы тест мог подменить ответ
+    (напр. с заполненной датой) до или между вызовами."""
     calls = []
 
     state = {"content": [_protocol_json()]}
@@ -76,7 +76,7 @@ def test_meeting_date_in_map_reduce_windows_and_reduce(replies, monkeypatch):
     from mnema.core.llm_client import structure_transcript
     text = "\n".join(f"{i}:00 Ivanov: slovo {i} " * 3 for i in range(10))
     structure_transcript(text, topic="T", meeting_date="23.10.2026")
-    assert len(replies) >= 3  # neskol'ko okon + reduce
+    assert len(replies) >= 3  # несколько окон + reduce
     for msgs in replies:
         assert "ДАТА СОВЕЩАНИЯ: 23.10.2026" in msgs[1]["content"]
 

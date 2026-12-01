@@ -1,4 +1,4 @@
-// Diagnostika ne dolzhna utaskivat' pwd iz URL vhoda v sozvon.
+// Диагностика не должна утаскивать pwd из URL входа в созвон.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { redactUrl, redactText } from "../src/redact.js";

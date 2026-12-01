@@ -47,8 +47,8 @@ def test_default_events_include_alert(monkeypatch):
 
 
 def test_fallback_default_matches_registry(monkeypatch):
-    """Defolty-zaas v parse_notify_events ne dolzhen rashoditsya s reestrom:
-    pri pustom NOTIFY_EVENTS pis'ma ne trebom droptsya (sm. job_export_failed)."""
+    """Дефолты-запас в parse_notify_events не должен расходиться с реестром:
+    при пустом NOTIFY_EVENTS письма не требуем дропать (см. job_export_failed)."""
     from mnema.core.registry import KEY_INDEX
     monkeypatch.delenv("NOTIFY_EVENTS", raising=False)
     registry_default = parse_notify_events(KEY_INDEX["NOTIFY_EVENTS"].default)
@@ -375,7 +375,7 @@ def test_no_pwd_anywhere_in_email(env_base, session):
     assert "pwd" not in msg.as_string().lower()
 
 
-# ------------------------------------------------- VNC-ssylka v pish'mah sboya
+# ------------------------------------------------- VNC-ссылка в письмах сбоя
 
 
 class FakeVncRedis:
@@ -473,8 +473,8 @@ def test_enqueue_job_failed_respects_notify_events(session, env_base,
 
 
 def test_dispatch_is_serialized(monkeypatch):
-    """Dva potoka (maintenance + async) ne dolzhny odnovremenno vybirat' i
-    otpravlyat' odnu i tu zhe pending-stroku."""
+    """Два потока (maintenance + async) не должны одновременно выбирать и
+    отправлять одну и ту же pending-строку."""
     import threading
     import time
     ns = NotifyService(sender=lambda m: None)
@@ -502,7 +502,7 @@ def test_dispatch_is_serialized(monkeypatch):
 
 
 class _FakeSMTP:
-    """smtplib.SMTP-zaglushka: starttls podderzhivan ili net (klass-level)."""
+    """smtplib.SMTP-заглушка: starttls поддерживается или нет (class-level)."""
     supports_tls = True
     instances: list = []
 

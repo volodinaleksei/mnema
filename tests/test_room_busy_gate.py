@@ -1,8 +1,8 @@
-"""Gate komnaty: novaya vstrecha NE zakhodit v Zoom-ID, gde uzhe idet zapis'.
+"""Gate комнаты: новая встреча НЕ заходит в Zoom-ID, где уже идёт запись.
 
-Zanyatost' = sushchestvuet drugoy job s tem zhe zoom_meeting_id v statuse
-launching/recording. Zapusk novoy otlozhdennoy/semrazu job gasitsya failom
-s fail_reason=room_busy.
+Занятость = существует другой job с тем же zoom_meeting_id в статусе
+launching/recording. Запуск новой отложенной/сразу job гасится fail-ом
+с fail_reason=room_busy.
 """
 import datetime as dt
 import os
@@ -19,7 +19,7 @@ def db(monkeypatch):
     engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
                            connect_args={"check_same_thread": False})
     from mnema.core.db import Base, set_engine_for_test
-    import mnema.core.models  # registraciya tablits
+    import mnema.core.models  # регистрация таблиц
     Base.metadata.create_all(engine)
     set_engine_for_test(engine)
     return engine
@@ -86,7 +86,7 @@ def test_find_room_busy_detects_launching(db):
 
 
 def test_find_room_busy_ignores_itself(db):
-    """Job v recording ne schitaet sam sebya zanyatym (svoj zhe sozvon)."""
+    """Job в recording не считает сам себя занятым (свой же созвон)."""
     from mnema.core import jobs_launch
     jid = _mk_job("111", "recording")
     assert jobs_launch.find_room_busy(jid) is None
@@ -121,8 +121,8 @@ def test_fail_if_room_busy_free_room_noop(db, fake_redis):
 
 
 def test_fail_if_room_busy_swallows_db_error(db, fake_redis, monkeypatch):
-    """Sboy BDD pri perehode v failed: isklyuchenie ne lonit scheduler,
-    no zapusk vsyo ravno gasitsya (True, bez push)."""
+    """Сбой БД при переходе в failed: исключение не роняет scheduler,
+    но запуск всё равно гасится (True, без push)."""
     from mnema.core import jobs_launch
 
     def boom(*a, **k):
@@ -148,7 +148,7 @@ def test_fail_if_room_busy_kill_switch_off(db, fake_redis, monkeypatch):
 
 
 def test_enqueue_launch_immediate_blocked_when_busy(db, fake_redis):
-    """Prossrochennyj start: komnata zanyata -> NE push, job failed."""
+    """Просроченный старт: комната занята -> НЕ push, job failed."""
     from mnema.core import jobs_launch
     from mnema.core.db import get_session
     from mnema.core.models import Job
@@ -173,9 +173,9 @@ def test_enqueue_launch_immediate_pushes_when_free(db, fake_redis):
 
 
 def test_enqueue_launch_future_gate_runs_at_push(db, fake_redis, monkeypatch):
-    """Otlozhennyj start: APScheduler v nuzhnoye vremya vyzyvaet _push, kotoryy
-    SNova proveryaet komnatu. Modelliruem nastuplenie vremeni: k momentu push
-    komnata zanyata -> ne popadaet v ochered' i failed."""
+    """Отложенный старт: APScheduler в нужное время вызывает _push, который
+    Снова проверяет комнату. Моделируем наступление времени: к моменту push
+    комната занята -> не попадает в очередь и failed."""
     from mnema.core import jobs_launch
     from mnema.core.db import get_session
     from mnema.core.models import Job
@@ -193,10 +193,10 @@ def test_enqueue_launch_future_gate_runs_at_push(db, fake_redis, monkeypatch):
     run_at = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)
     ok = jobs_launch.enqueue_launch(new_id, run_at)
     assert ok is True
-    # v momentu planirovaniya push esche ne byl (otlozhennyj)
+    # в момент планирования push ещё не был (отложенный)
     assert fake_redis.pushes == []
-    # pri nastuplenii vremeni vyzyvaetsya _push (s kwargs kak APScheduler) —
-    # on gasit zapusk
+    # при наступлении времени вызывается _push (с kwargs как APScheduler) —
+    # он гасит запуск
     scheduled["fn"](**scheduled["kw"].get("kwargs", {}))
     assert [k for (k, _) in fake_redis.pushes
             if k == jobs_launch.LAUNCH_QUEUE_KEY] == []

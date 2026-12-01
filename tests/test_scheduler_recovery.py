@@ -1,4 +1,4 @@
-"""Recovery otlozhennyh zapuskov posle restarta api (in-memory APScheduler)."""
+"""Recovery отложенных запусков после рестарта api (in-memory APScheduler)."""
 import datetime as dt
 import json
 import os
@@ -15,7 +15,7 @@ def db(monkeypatch):
     engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
                            connect_args={"check_same_thread": False})
     from mnema.core.db import Base, set_engine_for_test
-    import mnema.core.models  # registraciya tablits
+    import mnema.core.models  # регистрация таблиц
     Base.metadata.create_all(engine)
     set_engine_for_test(engine)
     return engine
@@ -32,8 +32,8 @@ def _mk_job(status: str, start_at=None):
 
 
 def _mk_naive_utc(dt_value: dt.datetime) -> dt.datetime:
-    """SQLite (DateTime(timezone=True)) otdaet sohrannyy aware UTC naivno,
-    v tom vide kak ego real'no vозvraschaet БД."""
+    """SQLite (DateTime(timezone=True)) отдаёт сохранённый aware UTC наивно,
+    в том виде, как его реально возвращает БД."""
     return(dt_value.replace(tzinfo=None))
 
 
@@ -66,8 +66,8 @@ def _ics(start: str, end: str) -> str:
 
 
 def test_parse_ics_floating_times_use_app_tz(monkeypatch):
-    """Floating (bez Z i TZID) DTSTART/DTEND = lokal'noe vremya (MSK):
-    14:00-15:00 -> start 11:00 UTC, dlitel'nost' 60 min, a ne 3+1=4 chasa."""
+    """Floating (без Z и TZID) DTSTART/DTEND = локальное время (MSK):
+    14:00-15:00 -> start 11:00 UTC, длительность 60 min, а не 3+1=4 часа."""
     from mnema.core import scheduler
     monkeypatch.setenv("APP_TZ", "Europe/Moscow")
     evs = scheduler.parse_ics(_ics("20261001T140000", "20261001T150000"))
@@ -95,12 +95,12 @@ def test_reschedule_survives_single_failure(db, monkeypatch):
         if jid == boom_id:
             raise RuntimeError("boom")
     monkeypatch.setattr(scheduler, "schedule_job_for", flaky)
-    # padeniye odnoy job ne dolzhno lonit' obrabotku ostal'nyh
+    # падение одной job не должно ронять обработку остальных
     assert scheduler.reschedule_missed_jobs() == 2
 
 
 def test_enqueue_launch_past_goes_to_redis(db, monkeypatch):
-    """Prossrochennyy start_at -> pryamoy lpush v mnema:launch (bez APScheduler)."""
+    """Просроченный start_at -> прямой lpush в mnema:launch (без APScheduler)."""
     from mnema.core import jobs_launch
 
     class FakeRedis:
@@ -123,8 +123,8 @@ def test_enqueue_launch_past_goes_to_redis(db, monkeypatch):
 
 
 def test_enqueue_launch_skips_cancelled(db, monkeypatch):
-    """Otmenennaya vstrecha ne dolzhna popast' v ochered' dazhe esli date-job
-    APScheduler po chej-to prichine ostalsya."""
+    """Отменённая встреча не должна попасть в очередь, даже если date-job
+    APScheduler по чей-то причине остался."""
     from mnema.core import jobs_launch
 
     class FakeRedis:
@@ -183,11 +183,11 @@ def test_schedule_job_for_future_respects_prejoin(db, monkeypatch):
     scheduler.schedule_job_for(jid)
     assert len(called) == 1
     delta = abs((called[0][1] - (expected - dt.timedelta(seconds=120))).total_seconds())
-    assert delta < 1  # naivnyy datetime iz SQLite = UTC, bez povornogo SDVIGA
+    assert delta < 1  # наивный datetime из SQLite = UTC, без повторного СДВИГА
 
 
 def test_schedule_job_for_default_prejoin_is_five_minutes(db, monkeypatch):
-    """Bez BOT_PREJOIN_SECONDS bot podklyuchaetsya za 300 s do start_at."""
+    """Без BOT_PREJOIN_SECONDS bot подключается за 300 с до start_at."""
     from mnema.core import scheduler, jobs_launch
     called: list[tuple[int, dt.datetime]] = []
     monkeypatch.delenv("BOT_PREJOIN_SECONDS", raising=False)
@@ -202,14 +202,14 @@ def test_schedule_job_for_default_prejoin_is_five_minutes(db, monkeypatch):
 
 
 def test_schedule_job_for_naive_utc_not_shifted_by_app_tz(db, monkeypatch):
-    """Regressiya vstrechi 56: 14:00 MSK -> run_at 13:58 UTC, a ne na 3 chasa ranshe."""
+    """Регрессия встречи 56: 14:00 MSK -> run_at 13:58 UTC, а не на 3 часа раньше."""
     from mnema.core import scheduler, jobs_launch
     called: list[tuple[int, dt.datetime]] = []
     monkeypatch.setenv("APP_TZ", "Europe/Moscow")
     monkeypatch.setenv("BOT_PREJOIN_SECONDS", "120")
     monkeypatch.setattr(jobs_launch, "enqueue_launch",
                         lambda jid, run_at: called.append((jid, run_at)) or True)
-    start = dt.datetime(2099, 1, 1, 14, 0, tzinfo=dt.timezone.utc)  # hranitsya kak UTC
+    start = dt.datetime(2099, 1, 1, 14, 0, tzinfo=dt.timezone.utc)  # хранится как UTC
     jid = _mk_job("scheduled", start.replace(tzinfo=None))
     scheduler.schedule_job_for(jid)
     assert len(called) == 1
@@ -217,7 +217,7 @@ def test_schedule_job_for_naive_utc_not_shifted_by_app_tz(db, monkeypatch):
 
 
 def test_reschedule_end_to_end_past_job_pushes_launch(db, monkeypatch):
-    """Prossrochennaya scheduled job posle «restarta» popadaet v ochered' zapuska."""
+    """Просроченная scheduled job после «рестарта» попадает в очередь запуска."""
     from mnema.core import scheduler, jobs_launch
 
     pushed: list[dict] = []
@@ -266,8 +266,8 @@ def test_fresh_launching_not_failed(db, monkeypatch):
 
 
 def test_maintenance_tick_survives_failing_step(db, monkeypatch):
-    """Otkaz odnogo shaga (napr. BDD zablokirovana) ne dolzhen propuskat'
-    ostatok tika: drain komand, GC zagruzok, retention, retri exporta."""
+    """Отказ одного шага (напр. БД заблокирована) не должен пропускать
+    остаток тика: drain команд, GC загрузок, retention, ретраи экспорта."""
     import mnema.core.pipeline as pipeline
     import mnema.core.jobs_launch as jl
     calls: list[str] = []

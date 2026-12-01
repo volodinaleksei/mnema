@@ -1,8 +1,8 @@
-"""Testy peredachi dolzhnostey (roster) v LLM-prompt.
+"""Тесты передачи должностей (roster) в LLM-prompt.
 
-Spravka 'FIО — dolzhnost' dolzhna popast' v user-soobshchenie i v map-reduce
-okna; bez rostera prompt ne menyayetsya. V protokole dolzhnosti ne dolzhny
-otrazhat'sya (shema ne menyalsya).
+Справка 'ФИО — должность' должна попасть в user-сообщение и в map-reduce
+окна; без ростера prompt не меняется. В протоколе должности не должны
+отражаться (схема не менялась).
 """
 import json
 import os
@@ -22,7 +22,7 @@ VALID = json.dumps({"topic": "T", "date": "", "duration": 0, "attendees": [],
 
 @pytest.fixture()
 def replies(monkeypatch):
-    """Lovit soobshcheniya, otvechaet valid JSON-om protokola."""
+    """Ловит сообщения, отвечает валидным JSON-ом протокола."""
     calls = []
 
     def fake_post(url, headers=None, json=None, timeout=None):
@@ -62,7 +62,7 @@ def test_roster_in_map_reduce_windows(replies, monkeypatch):
     from mnema.core.llm_client import structure_transcript
     text = "\n".join(f"{i}:00 Ivanov I.I.: slovo {i} " * 3 for i in range(10))
     structure_transcript(text, topic="T", roster="Ivanov I.I. — Director")
-    assert len(replies) >= 3  # neskol'ko okon + reduce
+    assert len(replies) >= 3  # несколько окон + reduce
     for msgs in replies[:-1]:
         assert "Ivanov I.I. — Director" in msgs[1]["content"]
 

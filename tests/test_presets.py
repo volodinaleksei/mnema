@@ -1,4 +1,4 @@
-"""Testy predopredelennyh ssylok Zoom (CRUD + vybor pri sozdanii vstrechi)."""
+"""Тесты предопределённых ссылок Zoom (CRUD + выбор при создании встречи)."""
 import os
 
 import pytest
@@ -81,8 +81,8 @@ def test_create_job_from_preset_substitutes_link_and_pwd(client):
 
 
 def test_create_job_from_preset_uses_preset_pwd_when_link_prefilled(client):
-    """applyPreset() kopiruet ssylku v formu: пароль dolzhen vzyatsya iz
-    presaeta, a ne teryat'sya (vstrecha 56: pwd_ref=NULL, bot na pinesscode)."""
+    """applyPreset() копирует ссылку в форму: пароль должен взяться из
+    пресета, а не теряться (встреча 56: pwd_ref=NULL, bot на пин-коде)."""
     client.post("/presets/add", data={
         "title": "VIP",
         "meeting_link": "https://us06web.zoom.us/my/corp.vip?pwd=pin.42"})

@@ -114,10 +114,10 @@ def _get_pyannote():
                     pipe._segmentation.step = step
                     log.info("pyannote: segmentation step %.2f s (was default)", step)
                 else:
-                    log.warning("DIAR_SEG_STEP=%s вне диапазона (0; %.1f) — игнорируется",
+                    log.warning("DIAR_SEG_STEP=%s out of range (0; %.1f) — ignored",
                                 step, dur)
             except Exception as e:  # noqa: BLE001
-                log.warning("DIAR_SEG_STEP не применено: %r", e)
+                log.warning("DIAR_SEG_STEP not applied: %r", e)
         if use_gpu:
             device = torch.device(os.environ.get("ASR_DEVICE", "cuda:0"))
             pipe.to(device)

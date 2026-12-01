@@ -66,7 +66,7 @@ def _alembic_upgrade_head() -> None:
             log.error("alembic upgrade head rc=%s: %s",
                       r.returncode, (r.stderr or r.stdout or "")[-500:])
     except Exception:  # noqa: BLE001 — миграции не роняют api (см. выше)
-        log.exception("alembic upgrade не выполнился")
+        log.exception("alembic upgrade failed")
 
 
 @asynccontextmanager
@@ -94,8 +94,8 @@ async def _lifespan(_app: FastAPI):
         from ..core.planer_sync import missing_room_presets
         absent = missing_room_presets()
         if absent:
-            log.warning("planer integration: нет пресетов ссылок для комнат: %s — "
-                        "POST /api/planer/meetings для них вернёт 409", ", ".join(absent))
+            log.warning("planer integration: no preset links for rooms: %s — "
+                        "POST /api/planer/meetings will return 409 for them", ", ".join(absent))
     except Exception as e:  # noqa: BLE001
         log.error("planer presets check failed: %s", e)
     yield

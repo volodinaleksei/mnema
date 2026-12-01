@@ -348,7 +348,7 @@ def _prepare_wav(job_id: int, p: dict) -> None:
                    else decoded_duration_s(raw))
         if _wav_looks_complete(p["wav"], raw_dur):
             return
-        log.warning("job %s: wav обрезан (%.0f s против ~%.0f s) — пересобираем",
+        log.warning("job %s: wav truncated (%.0f s vs ~%.0f s) — rebuilding",
                     job_id, wav_duration_s(p["wav"]), raw_dur)
         p["wav"].unlink(missing_ok=True)
     is_webm = raw.suffix.lower() == ".webm"

@@ -555,7 +555,7 @@ def test_smtp_plaintext_fallback_warns(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING, logger="mnema.notify"):
         notify._smtp_send(EmailMessage())
     assert _FakeSMTP.instances[0].sent is True
-    assert any("открытым" in r.message for r in caplog.records)
+    assert any("clear text" in r.message for r in caplog.records)
 
 
 def test_smtp_require_tls_rejects_plaintext(monkeypatch):

@@ -93,7 +93,7 @@ def _start_kid_supervisor(kids: list, names: list[str]) -> None:
             for i, k in enumerate(kids):
                 if k.is_alive():
                     continue
-                log.error("worker horse #%d умер (exit=%s) — перезапускаем",
+                log.error("worker horse #%d died (exit=%s) — restarting",
                           i, k.exitcode)
                 try:
                     new = type(k)(target=_worker_loop, args=(names,), daemon=True)

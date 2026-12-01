@@ -291,9 +291,9 @@ def import_ics(text: str) -> int:
             count += 1
             del job
         except Exception as e:  # noqa: BLE001 — пропускаем некорректные события
-            log.warning("ics: пропущено событие %r (%s): %s",
+            log.warning("ics: skipped event %r (%s): %s",
                         ev.get("topic"), ev.get("uid"), e)
             continue
     if skipped:
-        log.info("ics: пропущено дублей по UID: %s", skipped)
+        log.info("ics: skipped duplicates by UID: %s", skipped)
     return count

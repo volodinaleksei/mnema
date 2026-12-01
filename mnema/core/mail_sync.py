@@ -107,7 +107,7 @@ def _env_int(name: str, default: int, minimum: int = 0) -> int:
     try:
         value = int(raw)
     except ValueError:
-        log.warning("mail: %s=%r — не число, использую %s", name, raw, default)
+        log.warning("mail: %s=%r is not a number, using %s", name, raw, default)
         return default
     return max(minimum, value)
 
@@ -115,7 +115,7 @@ def _env_int(name: str, default: int, minimum: int = 0) -> int:
 def _security() -> str:
     value = (os.environ.get("MAIL_IMAP_SECURITY", "ssl") or "ssl").strip().lower()
     if value not in ("ssl", "starttls", "none"):
-        log.warning("mail: MAIL_IMAP_SECURITY=%r неизвестен, использую ssl", value)
+        log.warning("mail: unknown MAIL_IMAP_SECURITY=%r, using ssl", value)
         return "ssl"
     return value
 
@@ -176,7 +176,7 @@ def _write_state(state: dict) -> None:
             tmp.unlink(missing_ok=True)
             raise
     except OSError as e:
-        log.warning("mail: не удалось сохранить состояние %s: %s", path, e)
+        log.warning("mail: failed to save state %s: %s", path, e)
 
 
 def status() -> dict:
@@ -263,7 +263,7 @@ def _search_uids(conn: imaplib.IMAP4, cfg: MailConfig,
     prev = int(state.get("uid_validity") or 0)
     last_uid = int(state.get("last_uid") or 0)
     if uidvalidity and prev and uidvalidity != prev:
-        log.info("mail: UIDVALIDITY %s -> %s, сканирую ящик заново",
+        log.info("mail: UIDVALIDITY %s -> %s, rescanning mailbox",
                  prev, uidvalidity)
         last_uid = 0
     if uidvalidity:
@@ -324,7 +324,7 @@ def _fetch_size(conn: imaplib.IMAP4, uid: int) -> int | None:
 def _mark_seen(conn: imaplib.IMAP4, uid: int) -> None:
     typ, data = conn.uid("STORE", str(uid), "+FLAGS", "(\\Seen)")
     if typ != "OK":
-        log.warning("mail: UID %s не помечен прочитанным: %s %r",
+        log.warning("mail: UID %s not marked as read: %s %r",
                     uid, typ, data)
 
 
@@ -446,7 +446,7 @@ def _resolve_room(room: str) -> tuple[str, str | None] | None:
         from .planer_sync import preset_join_for_room
         return preset_join_for_room(room)
     except Exception as e:  # noqa: BLE001 — карта комнат не должна ронять опрос
-        log.warning("mail: комната %r не разрешена: %s", room, e)
+        log.warning("mail: room %r not allowed: %s", room, e)
         return None
 
 
@@ -484,7 +484,7 @@ def _add_event(job_id: int, event: str, detail: str) -> None:
                                detail=detail[:1000]))
             s.commit()
     except Exception as e:  # noqa: BLE001 — журнал не должен ронять импорт
-        log.warning("mail: не записал событие %s для #%s: %s",
+        log.warning("mail: failed to record event %s for #%s: %s",
                     event, job_id, e)
 
 
@@ -634,7 +634,7 @@ def _process_message(cfg: MailConfig, mail: dict, result: dict) -> bool:
         return False
     if mail.get("errors"):
         result["errors"] += len(mail["errors"])
-        log.warning("mail: битый ICS в письме %r: %s",
+        log.warning("mail: broken ICS in message %r: %s",
                     mail.get("subject"), "; ".join(mail["errors"]))
     events = mail.get("events") or []
     if not events:
@@ -646,7 +646,7 @@ def _process_message(cfg: MailConfig, mail: dict, result: dict) -> bool:
             outcome, detail = _apply_event(cfg, mail, ev)
         except Exception as e:  # noqa: BLE001 — одно событие не роняет письмо
             result["errors"] += 1
-            log.warning("mail: событие %r не обработано: %s: %s",
+            log.warning("mail: event %r not processed: %s: %s",
                         ev.get("uid") or ev.get("topic"),
                         type(e).__name__, e)
             continue
@@ -688,7 +688,7 @@ def _poll_locked(cfg: MailConfig) -> dict:
                         continue
                     if len(raw) > MAX_MESSAGE_BYTES:
                         result["errors"] += 1
-                        log.warning("mail: UID %s больше %s МБ — пропущен",
+                        log.warning("mail: UID %s exceeds %s MB — skipped",
                                     uid, MAX_MESSAGE_BYTES // (1024 * 1024))
                         continue
                     mail = parse_email(raw)
@@ -700,12 +700,12 @@ def _poll_locked(cfg: MailConfig) -> dict:
                             log.warning("mail: UID %s STORE: %s", uid, e)
                 except Exception as e:  # noqa: BLE001 — остальные письма важнее
                     result["errors"] += 1
-                    log.warning("mail: UID %s не обработан: %s: %s",
+                    log.warning("mail: UID %s not processed: %s: %s",
                                 uid, type(e).__name__, e)
     except Exception as e:  # noqa: BLE001 — сеть/логин/папка
         result["ok"] = False
         result["error"] = f"{type(e).__name__}: {e}"[:500]
-        log.warning("mail: опрос не удался: %s", result["error"])
+        log.warning("mail: poll failed: %s", result["error"])
     result["ok"] = bool(result.get("ok")) and result["errors"] == 0
     result["last_uid"] = state.get("last_uid")
     state.update({
@@ -767,5 +767,5 @@ def recent_jobs(limit: int = 20) -> list[Job]:
                 select(Job).where(Job.created_by == MAIL_CREATED_BY)
                 .order_by(Job.id.desc()).limit(limit)).all())
     except Exception as e:  # noqa: BLE001 — страница не должна падать
-        log.warning("mail: не прочитал встречи: %s", e)
+        log.warning("mail: failed to read meetings: %s", e)
         return []

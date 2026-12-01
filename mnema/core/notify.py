@@ -352,8 +352,8 @@ def _smtp_send(msg: EmailMessage) -> None:
                 raise RuntimeError(
                     f"SMTP {host}:{port} не поддерживает STARTTLS "
                     "(SMTP_REQUIRE_TLS=1) — отправка запрещена")
-            log.warning("SMTP %s:%s без STARTTLS: письмо и логин идут открытым "
-                        "текстом; включите TLS на релее или SMTP_REQUIRE_TLS=1",
+            log.warning("SMTP %s:%s without STARTTLS: message and credentials are sent in "
+                        "clear text; enable TLS on the relay or set SMTP_REQUIRE_TLS=1",
                         host, port)
         if user and password:
             c.login(user, password)

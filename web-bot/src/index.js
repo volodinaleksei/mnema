@@ -31,7 +31,7 @@ process.on("unhandledRejection", (e) => {
 process.on("uncaughtException", (e) => {
   log.error("uncaughtException:", e && e.stack || e);
   if (++fatalCount >= 5) {
-    log.error("слишком много фатальных исключений — выход");
+    log.error("too many fatal exceptions — exiting");
     process.exit(1);
   }
 });
@@ -44,7 +44,7 @@ function installShutdown() {
   const onSig = async (sig) => {
     if (draining) return;
     draining = true;
-    log.info(`${sig}: останавливаю ${recorders.size} записей, даю 25 с на finalize`);
+    log.info(`${sig}: stopping ${recorders.size} recorders, 25 s to finalize`);
     for (const [id, h] of recorders) {
       try {
         if (h.requestStop) h.requestStop("drain");
@@ -118,7 +118,7 @@ async function startupSalvageScan() {
     try { files = fs.readdirSync(d); } catch { continue; }
     if (!files.some((f) => /^raw\.\d+_w\d+\.webm$/.test(f))) continue;
     if (files.includes("raw.webm")) continue;
-    log.info(`salvage сироты при старте: job ${name}`);
+    log.info(`salvage orphans on start: job ${name}`);
     await handleSalvage({ job_id: parseInt(name, 10), reason: "startup" });
   }
 }
@@ -138,12 +138,12 @@ function validJobId(v) {
 function parseJob(raw, redis, queueLabel) {
   let obj;
   try { obj = JSON.parse(raw); } catch {
-    log.error(`неразбираемый payload в ${queueLabel} — в DLQ`);
+    log.error(`unparseable payload in ${queueLabel} — to DLQ`);
     redis.lPush("mnema:dlq", JSON.stringify({ q: queueLabel, raw: String(raw).slice(0, 2000), ts: new Date().toISOString() })).catch(() => {});
     return null;
   }
   if (!validJobId(obj.job_id)) {
-    log.error(`отказан job_id ${JSON.stringify(obj.job_id)} в ${queueLabel} — в DLQ`);
+    log.error(`rejected job_id ${JSON.stringify(obj.job_id)} in ${queueLabel} — to DLQ`);
     redis.lPush("mnema:dlq", JSON.stringify({ q: queueLabel, reason: "bad_job_id", raw: String(raw).slice(0, 2000), ts: new Date().toISOString() })).catch(() => {});
     return null;
   }
@@ -186,7 +186,7 @@ async function main() {
             // не теряем задачу: возврат в очередь (LPUSH = в голову), отдадим
             // попозже когда освободится slot; отрыв не будет, но и OOM нет
             await redis.lPush("mnema:launch", item.element);
-            log.warn("запас записей (cap", MAX_CONCURRENT, ") — возврат в очередь");
+            log.warn("recording backlog (cap", MAX_CONCURRENT, ") — back to queue");
             await sleep(3000);
           } else {
             processing.add(task.job_id);
@@ -220,12 +220,12 @@ async function main() {
       if (vncCmd) {
         let obj = null;
         try { obj = JSON.parse(vncCmd); } catch {
-          log.error("vnc command: неразбираемый JSON");
+          log.error("vnc command: unparseable JSON");
         }
         if (obj) {
           // vnc-команды ключаются не только по job_id (есть setup-команды)
           if (obj.job_id !== undefined && obj.job_id !== null && !validJobId(obj.job_id)) {
-            log.error("vnc command: отказан job_id", obj.job_id);
+            log.error("vnc command: rejected job_id", obj.job_id);
           } else {
             handleVncCommand(obj).catch((e) => log.error("vnc command:", e.message));
           }
@@ -366,7 +366,8 @@ async function postFinished(jobId, run) {
     sizes: run.sizes || {},
   });
   if (!r.ok) {
-    log.error(`finished post ${jobId} -> ${r.status} ${r.text || ""} — запись на диске, watchdog спасёт`);
+    log.error(`finished post ${jobId} -> ${r.status} ${r.text || ""} — ` +
+              `recording on disk, watchdog will retry`);
     // сигнализируем о невозможности сообщить о завершении — это именно тот
     // случай, когда молоток+watchdog единственный путь к данным
     apiPost(`${API}/api/alert`, {

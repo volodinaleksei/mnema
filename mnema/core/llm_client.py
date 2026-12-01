@@ -430,8 +430,8 @@ def _map_reduce(transcript: str, topic: str, max_chars: int, roster: str = "",
             merged["action_items"].append(ai)
     reduce_input = _bounded_json(merged, max_chars)
     if failed_windows:
-        log.warning("map-reduce: %d/%d окон давали ошибку (содержание вышло "
-                    "из протокола): %s", len(failed_windows), len(windows),
+        log.warning("map-reduce: %d/%d windows returned an error (content dropped "
+                    "from the protocol): %s", len(failed_windows), len(windows),
                     failed_windows[:20])
     reply = _chat([
         {"role": "system", "content": SYSTEM_PROMPT},

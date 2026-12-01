@@ -102,7 +102,7 @@ def _push_launch(job_id: int, run_at: dt.datetime,
     import logging
     log = logging.getLogger("mnema.jobs_launch")
     if not _job_is_scheduled(job_id):
-        log.info("launch #%s: status не scheduled — push отменён", job_id)
+        log.info("launch #%s: status is not scheduled — push cancelled", job_id)
         return
     if fail_if_room_busy(job_id):
         return
@@ -110,8 +110,8 @@ def _push_launch(job_id: int, run_at: dt.datetime,
                    {"job_id": job_id, "run_at": run_at.isoformat()}):
         return
     if remaining > 1:
-        log.warning("launch #%s: redis недоступен, попытка re-push через 60 s "
-                    "(осталось %s)", job_id, remaining - 1)
+        log.warning("launch #%s: redis unavailable, re-push in 60 s "
+                    "(attempts left: %s)", job_id, remaining - 1)
         from .scheduler import get_scheduler
         try:
             get_scheduler().add_job(
@@ -123,12 +123,12 @@ def _push_launch(job_id: int, run_at: dt.datetime,
         except Exception:  # noqa: BLE001 — нет планировщика: идём в fallback
             _fallback_command("launch", job_id,
                               "push исчерпан: нет планировщика")
-            log.error("launch #%s: нет APScheduler — fallback в БД", job_id)
+            log.error("launch #%s: no APScheduler — DB fallback", job_id)
     else:
         _fallback_command("launch", job_id,
                           f"push исчерпан ({remaining} попыток)")
-        log.error("launch #%s: redis недоступен 30 попыток — перенесено в "
-                  "pending_commands (будет доставлено при восстановлении)",
+        log.error("launch #%s: redis unavailable after 30 attempts — moved to "
+                  "pending_commands (delivered on recovery)",
                   job_id)
 
 

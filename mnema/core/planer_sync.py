@@ -126,8 +126,8 @@ def load_room_map() -> tuple[dict[str, str], list[str]]:
             try:
                 norm, keys = _parse_rooms_file(path)
             except (OSError, ValueError) as e:
-                log.warning("planer rooms: не читается %s (%s) — "
-                            "использую встроенную карту комнат", path, e)
+                log.warning("planer rooms: cannot read %s (%s) — "
+                            "using built-in room map", path, e)
                 norm, keys = _norm_presets(DEFAULT_ROOM_PRESETS)
         _rooms_cache = (stamp, norm, keys)
         return norm, keys

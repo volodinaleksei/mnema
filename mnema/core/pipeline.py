@@ -421,7 +421,7 @@ def _requeue_failed(r, job_id: int) -> int:
                     reg.requeue(jid)
                     requeued += 1
                 except Exception:  # noqa: BLE001
-                    log.exception("failed registry: не удалось requeue %s", jid)
+                    log.exception("failed registry: failed to requeue %s", jid)
     return requeued
 
 
@@ -634,5 +634,5 @@ def retention_purge() -> int:
             s.delete(ce)
         s.commit()
     if purged:
-        log.info("retention: удалено job'ов старше %s дней: %s", days, purged)
+        log.info("retention: deleted jobs older than %s days: %s", days, purged)
     return purged

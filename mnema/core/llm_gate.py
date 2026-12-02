@@ -25,7 +25,14 @@ log = logging.getLogger("mnema.llm_gate")
 CURRENT_KEY = "mnema:llm:current"   # id билета текущего владельца
 QUEUE_KEY = "mnema:llm:queue"       # FIFO очередь билетов (head — след.)
 HB_PREFIX = "mnema:llm:hb:"         # heartbeat живого ожидающего
-HB_TTL_S = 30                       # живой ожидающий обновляет каждый poll
+HB_TTL_S = 30                       # базовый TTL живого ожидающего
+
+
+def _hb_ttl_s() -> int:
+    """TTL heartbeat не меньше 3× интервала опроса: иначе при poll>30 с
+    билет вычищается чужим prune и ожидающий висит до таймаута."""
+    import math
+    return max(HB_TTL_S, int(math.ceil(_poll_s() * 3)))
 
 # атомарные Lua: без гонок между get/set
 _LUA_CLAIM = """
@@ -104,10 +111,10 @@ def llm_turn():
     deadline = time.monotonic() + _wait_timeout_s()
     acquired = False
     unlocked = False
-    r.set(HB_PREFIX + ticket, "1", ex=HB_TTL_S)  # до rpush: чтобы нас не выпрунили
+    r.set(HB_PREFIX + ticket, "1", ex=_hb_ttl_s())  # до rpush: чтобы нас не выпрунили
     r.rpush(QUEUE_KEY, ticket)
     while True:
-        r.set(HB_PREFIX + ticket, "1", ex=HB_TTL_S)  # heartbeat живого ожидания
+        r.set(HB_PREFIX + ticket, "1", ex=_hb_ttl_s())  # heartbeat живого ожидания
         try:
             if r.eval(_LUA_CLAIM, 2, CURRENT_KEY, QUEUE_KEY,
                       ticket, lease, HB_PREFIX) == 1:

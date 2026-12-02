@@ -375,3 +375,10 @@ def test_post_chat_wraps_gate(monkeypatch):
     monkeypatch.setenv("LLM_BASE_URL", "http://example.invalid/v1")
     with pytest.raises(lc.LLMError, match="ждал долго"):
         lc._post_chat({"model": "m", "messages": []})
+
+
+def test_heartbeat_ttl_scales_with_poll(monkeypatch):
+    from mnema.core import llm_gate, settings
+    monkeypatch.setenv("LLM_LOCK_POLL_S", "60")
+    settings.clear_cache()
+    assert llm_gate._hb_ttl_s() >= 180

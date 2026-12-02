@@ -44,8 +44,9 @@ def _alembic_upgrade_head() -> None:
     up` на своём месте раньше оставлял щёлку в старой схеме ("no such
     column" при первом же чтении). Включается переменной
     ALEMBIC_UPGRADE_ON_START=1 (стоит в compose для api; в тестах выключено,
-    чтобы не тянуть subprocess × 600 тестов). Ошибка не роняет start:
-    create_all и legacy-порядок работают как раньше."""
+    чтобы не тянуть subprocess × 600 тестов). Ошибка миграции роняет старт:
+    create_all не добавляет колонки, и api на старой схеме выглядел бы
+    здоровым до первого запроса."""
     import subprocess
     import sys
     if os.environ.get("ALEMBIC_UPGRADE_ON_START", "0").strip() != "1":
@@ -57,13 +58,14 @@ def _alembic_upgrade_head() -> None:
         r = subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],
                            cwd=str(root), capture_output=True, text=True,
                            timeout=180)
-        if r.returncode == 0:
-            log.info("alembic upgrade head: ok")
-        else:
-            log.error("alembic upgrade head rc=%s: %s",
-                      r.returncode, (r.stderr or r.stdout or "")[-500:])
-    except Exception:  # noqa: BLE001 — миграции не роняют api (см. выше)
+        if r.returncode != 0:
+            raise RuntimeError(
+                f"alembic upgrade head rc={r.returncode}: "
+                f"{(r.stderr or r.stdout or '')[-500:]}")
+        log.info("alembic upgrade head: ok")
+    except Exception:
         log.exception("alembic upgrade failed")
+        raise
 
 
 @asynccontextmanager

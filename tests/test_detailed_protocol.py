@@ -299,3 +299,11 @@ def test_real_duration_uses_last_segment_end():
 def test_real_duration_empty_zero():
     from mnema.worker.tasks import _real_duration
     assert _real_duration([]) == 0.0
+
+
+def test_protocol_md_write_is_atomic(tmp_path):
+    from mnema.core.protocol_md import _write_text_atomic
+    p = tmp_path / "protocol.md"
+    _write_text_atomic(p, "hello")
+    assert p.read_text(encoding="utf-8") == "hello"
+    assert not p.with_name(p.name + ".part").exists()

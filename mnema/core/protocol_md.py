@@ -10,6 +10,17 @@ from .coalesce import coalesce_segments, expand_segments, speaker_display
 from .fmt import fmt_ts as _fmt
 
 
+def _write_text_atomic(path: Path, text: str) -> None:
+    """md не должен оставаться половинным после kill посреди записи."""
+    import os
+    tmp = path.with_name(path.name + ".part")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _humanize_duration(sec: float) -> str:
     sec = int(sec or 0)
     h, m, s = sec // 3600, (sec % 3600) // 60, sec % 60
@@ -194,7 +205,7 @@ def assemble_protocol(job, data: dict, segments: list, out_dir: Path) -> tuple[s
     """Пиши md и docx в архив; возвращает пути."""
     out_dir.mkdir(parents=True, exist_ok=True)
     md = out_dir / "protocol.md"
-    md.write_text(render_markdown(job, data, segments), encoding="utf-8")
+    _write_text_atomic(md, render_markdown(job, data, segments))
     docx = out_dir / "protocol.docx"
     try:
         write_docx(job, data, segments, docx)
@@ -226,7 +237,7 @@ def refresh_protocol(pid: int) -> bool:
     if job is None:
         return False
     md_path.parent.mkdir(parents=True, exist_ok=True)
-    md_path.write_text(render_markdown(job, data, segs), encoding="utf-8")
+    _write_text_atomic(md_path, render_markdown(job, data, segs))
     if docx_path_str:
         try:
             write_docx(job, data, segs, Path(docx_path_str))

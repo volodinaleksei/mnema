@@ -1,7 +1,25 @@
+"""Общие тестовые условия (аудит 12.2026).
+
+1. Канонические env задаются ЗДЕСЬ: conftest импортируется раньше всех
+   модулей, поэтому setdefault в тестовых модулях больше не устраивает
+   «лотерею порядка коллекции» (кто первый по алфавиту — тот и победил).
+   Значения совпадают с прежними фактически победившими.
+2. Изоляция фоновых потоков и планировщика (bg_thread_isolation) — из
+   коммита 0586a63; сохранена без изменений.
+"""
 import os
 import threading
 
 import pytest
+
+os.environ.setdefault("ZOOM_PROFILE_DIR", "/tmp/test-zp")
+os.environ.setdefault("SMTP_HOST", "localhost")
+os.environ.setdefault("NOTIFY_EMAIL_TO", "ops@example.ru")
+os.environ.setdefault("ARCHIVE_DIR", "/tmp/test-archive")
+os.environ.setdefault("DATA_DIR", "/tmp/test-data")
+os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema.sqlite")
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")  # заведомо нет
+os.environ.setdefault("APP_TZ", "Europe/Moscow")
 
 
 @pytest.fixture(autouse=True)
@@ -56,3 +74,13 @@ def bg_thread_isolation(request, monkeypatch):
             pass
         if sch.running:
             sch.shutdown(wait=True)
+
+
+@pytest.fixture(autouse=True)
+def _reset_engine_after_test():
+    """После теста глобальный движок БД сбрасывается (аудит 12.2026):
+    следующий тест без собственного движка не увидит чужих данных.
+    set_engine_for_test — глобальная переменная модуля mnema.core.db."""
+    yield
+    from mnema.core.db import set_engine_for_test
+    set_engine_for_test(None)

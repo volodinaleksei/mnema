@@ -140,11 +140,19 @@ def test_turn_fifo_order(gate_env):
     th.start()
     assert entered.wait(timeout=5)
     ws = []
+    QUEUE_KEY = "mnema:llm:queue"
     for i in range(3):
         t = threading.Thread(target=waiter, args=(i,))
         t.start()
         ws.append(t)
-        time.sleep(0.3)  # гарант порядка вступления в очередь
+        # детерминизм вместо sleep(0.3): ждём, пока билет потока реально
+        # окажется в redis-очереди (каждый waiter делает ровно один rpush)
+        for _ in range(200):
+            if gate_env.llen(QUEUE_KEY) >= i + 1:
+                break
+            time.sleep(0.01)
+        else:
+            pytest.fail(f"waiter {i} не встал в очередь за 2 c")
     release.set()
     for t in ws + [th]:
         t.join(timeout=20)

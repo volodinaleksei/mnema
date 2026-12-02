@@ -1,0 +1,5 @@
+# Тестовые зависимости (не входят в runtime-образы). УСТАНАВЛИВАЕТСЯ:
+# pip install -r requirements-dev.txt
+# Версия = та, на которой прогнан полный tests/ в этом репо.
+pytest==8.4.2
+httpx==0.28.1  # TestClient (дублирует requirements.txt — для dev-окружений без runtime-зависимостей)

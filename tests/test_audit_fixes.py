@@ -256,20 +256,42 @@ def test_retention_skips_parents_with_children(db, monkeypatch):
 
 # ------------------------------------------------------------ P2-13: TTL кеш
 def test_queue_cache_expires_after_ttl(monkeypatch):
-    import time
+    from redis import Redis
     from mnema.core import queue as q
     monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
     q.reset_queue_cache()
     monkeypatch.setattr(q, "_queues_ttl", lambda: 0.05)
+    # фейковые часы вместо time.sleep(0.08): на загруженной машине реальный
+    # sleep давал reconnect раньше/позже TTL (аудит 12.2026)
+    class _FakeClock:
+        t = 1000.0
+        def monotonic(self):
+            return self.t
+    clock = _FakeClock()
+    monkeypatch.setattr(q, "time", clock)
+    calls = {"n": 0}
+    orig_from_url = Redis.from_url
+
+    def spy_from_url(*a, **k):
+        calls["n"] += 1
+        return orig_from_url(*a, **k)
+
+    monkeypatch.setattr(Redis, "from_url",
+                        classmethod(lambda cls, *a, **k: spy_from_url(*a, **k)))
     assert q.get_queue("asr")[1] == "direct"
-    time.sleep(0.08)
-    # после TTL запрос идёт заново (несмотря на кеш — но итог тот же,
-    # ключевое: кеш не вечный)
+    assert calls["n"] == 1
+    # до истечения TTL — из кеша, без новой попытки подключения
+    clock.t += 0.01
     assert q.get_queue("asr")[1] == "direct"
-    # при ttl=0 кеширует навсегда (как раньше)
-    q.reset_queue_cache()
+    assert calls["n"] == 1
+    # после TTL — попытка подключения заново (кеш не вечный)
+    clock.t += 0.1
+    assert q.get_queue("asr")[1] == "direct"
+    assert calls["n"] == 2
+    # при ttl=0 запись живёт вечно: подключения больше не нужны
     monkeypatch.setattr(q, "_queues_ttl", lambda: 0)
     assert q.get_queue("asr")[1] == "direct"
+    assert calls["n"] == 2
 
 
 def test_queue_cache_zero_ttl_keeps_entry(monkeypatch):
@@ -278,12 +300,6 @@ def test_queue_cache_zero_ttl_keeps_entry(monkeypatch):
     q.reset_queue_cache()
     monkeypatch.setattr(q, "_queues_ttl", lambda: 0)
     first = q.get_queue("asr")
-    calls = {"n": 0}
-    real_get = q._queues.get
-
-    def spy(name):
-        calls["n"] += 1
-        return real_get(name)
     second = q.get_queue("asr")
     assert second is first  # при ttl=0 второй вызов берётся из кеша без подключения
 

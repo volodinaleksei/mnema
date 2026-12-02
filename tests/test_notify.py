@@ -3,7 +3,7 @@ import json
 from email.message import EmailMessage
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import sessionmaker
 
 from mnema.core.db import Base, set_engine_for_test
@@ -15,10 +15,14 @@ from mnema.core.notify import (NotifyService, build_job_failed_body,
 
 @pytest.fixture()
 def session(monkeypatch, tmp_path):
-    engine = create_engine("sqlite:///:memory:")
+    # StaticPool обязателен: без него фоновый поток notify-dispatch получает
+    # другую пустую in-memory БД (аудит 12.2026)
+    engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
+                           connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     set_engine_for_test(engine)
     yield sessionmaker(bind=engine)
+    set_engine_for_test(None)
 
 
 @pytest.fixture()

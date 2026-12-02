@@ -223,3 +223,10 @@ def test_deploy_scripts_are_valid_bash():
             capture_output=True, text=True,
         )
         assert res.returncode == 0, "%s: %s" % (name, res.stderr)
+
+
+def test_deploy_fails_when_health_does_not_come_up():
+    text = (Path(__file__).resolve().parent.parent
+            / "scripts" / "deploy-gpu.sh").read_text(encoding="utf-8")
+    assert 'if ! HEALTH="\\$(curl -fsS' in text
+    assert "api /health не поднялся" in text

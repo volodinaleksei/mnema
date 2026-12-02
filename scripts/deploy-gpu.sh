@@ -198,7 +198,11 @@ fi
 echo "    проверка запуска:"
 \$COMPOSE ps --format "{{.Name}} {{.Status}}"
 sleep 8
-echo "    health: \$(curl -sf localhost:8000/health || echo 'NOT READY')"
+if ! HEALTH="\$(curl -fsS --max-time 10 localhost:8000/health)"; then
+    echo "ERROR: api /health не поднялся после deploy — контейнеры могут быть в crash-loop" >&2
+    exit 1
+fi
+echo "    health: \$HEALTH"
 rm -f "/tmp/$BUNDLE_NAME"
 EOF
 

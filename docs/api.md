@@ -21,8 +21,9 @@ REST API сервиса `api` (FastAPI). Реализация: `mnema/api/main.p
   `400`/`422` — некорректные данные, `413` — превышен лимит размера.
 - CSRF (12.2026): значим только для запросов с cookie-сессией `mnema_token`
   (браузер UI) — требуется same-origin (`Origin`/`Referer`) или заголовок
-  `X-CSRF-Token` против cookie `mnema_csrf` (double-submit). Клиенты с
-  `X-API-Key`/`Bearer` и запросы без cookie сессии — без CSRF-проверки.
+  `X-CSRF-Token` против cookie `mnema_csrf` (double-submit). Проверка идёт
+  **до** выполнения handler: при `403` действие уже не выполняется. Клиенты
+  с `X-API-Key`/`Bearer` и запросы без cookie сессии — без CSRF-проверки.
 - Если на сервере задан `API_TOKEN` — все маршруты (кроме изъятий) требуют
   ключ; см. «Авторизация». В Swagger UI (`/docs`) ключ вводится через
   Authorize (ApiKeyAuth / Bearer / cookie).
@@ -83,13 +84,20 @@ REST API сервиса `api` (FastAPI). Реализация: `mnema/api/main.p
 
 ### `GET /api/jobs`
 
-Список встреч (до 200, по `start_at DESC`).
+Список встреч (по `start_at DESC`, по умолчанию до 200).
 
 | Параметр (query) | Тип | Описание |
 |---|---|---|
 | `status` | string, opt | фильтр по статусу |
+| `limit` | int, opt | размер страницы, 1..1000 (по умолчанию 200) |
+| `offset` | int, opt | смещение (по умолчанию 0) |
 
 Ответ: `[{id, zoom_meeting_id, topic, start_at, status, fail_reason, started_ts, ended_ts}]`
+
+### `GET /api/jobs/active`
+
+Все активные встречи (`launching`, `recording`, `uploading`, `processing`)
+без лимита 200 — используется deploy-guard'ом и мониторингом.
 
 ### `POST /api/jobs`
 

@@ -290,6 +290,12 @@ def refresh() -> dict[str, str]:
             for row in s.scalars(select(AppSetting)).all():
                 data[row.key] = row.value
     except Exception:  # noqa: BLE001 — нет таблицы/БД: работаем на env
+        import logging
+        logging.getLogger("mnema.settings").warning(
+            "settings: DB overlay read failed; keeping last known values",
+            exc_info=True)
+        if _overlay_cache is not None:
+            return _overlay_cache[1]
         data = {}
     _overlay_cache = (time.monotonic(), data)
     return data

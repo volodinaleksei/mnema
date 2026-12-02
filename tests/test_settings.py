@@ -221,3 +221,14 @@ def test_no_spec_key_is_still_read_via_os_environ():
                 continue
             assert not pattern.search(path.read_text(encoding="utf-8")), (
                 f"{path}: {spec.name} читается мимо settings")
+
+
+def test_refresh_keeps_last_overlay_when_db_fails(store, monkeypatch):
+    settings.apply(values={"MAIL_POLL_MIN": "9"}, actor="test")
+
+    def broken():
+        raise RuntimeError("db locked")
+
+    monkeypatch.setattr(settings, "get_session", broken)
+    settings.refresh()
+    assert settings._overlay().get("MAIL_POLL_MIN") == "9"

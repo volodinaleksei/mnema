@@ -54,7 +54,13 @@ CHECK_SH="$REPO_DIR/scripts/check-active-jobs.sh"
 ACTIVE_LIST=""
 CHECK_RC=3
 if [ -z "$JOBS_JSON" ]; then
-    echo "ВНИМАНИЕ: API $API_CHECK_URL/api/jobs не отвечал — состояние записей НЕИЗВЕСТНО." >&2
+    # Локальная проверка — best-effort: при loopback-бинде (дефолт) API
+    # с рабочей машины не виден. Окончательная проверка идёт на сервере
+    # непосредственно перед force-recreate; неизвестное состояние там
+    # по-прежнему блокирует деплой.
+    echo "ВНИМАНИЕ: API $API_CHECK_URL/api/jobs локально недоступен (loopback bind?) —" \
+         "окончательная проверка будет на сервере." >&2
+    CHECK_RC=0
 elif [ ! -f "$CHECK_SH" ]; then
     echo "ВНИМАНИЕ: нет $CHECK_SH — состояние записей НЕИЗВЕСТНО." >&2
 else

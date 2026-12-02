@@ -1,0 +1,15 @@
+"""Безопасные дефолты публикации api/noVNC (loopback, не 0.0.0.0)."""
+from pathlib import Path
+
+
+def test_compose_publishes_api_and_vnc_on_loopback_by_default():
+    compose = (Path(__file__).resolve().parent.parent
+               / "docker-compose.yml").read_text(encoding="utf-8")
+    assert '"${API_PUBLISH_BIND:-127.0.0.1:}8000:8000"' in compose
+    assert '"${VNC_PUBLISH_BIND:-127.0.0.1:}8080-8100:6080-6100"' in compose
+
+
+def test_registry_defaults_are_loopback():
+    from mnema.core.registry import KEY_INDEX
+    assert KEY_INDEX["API_PUBLISH_BIND"].default == "127.0.0.1:"
+    assert KEY_INDEX["VNC_PUBLISH_BIND"].default == "127.0.0.1:"

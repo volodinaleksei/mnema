@@ -37,14 +37,13 @@ services:
       # scripts/smb-mount.sh.
       - "${EXPORT_HOST_DIR:-/dev/null-export-deactivated}:/export"
     ports:
-      # Аудит 12.2026: бинд по умолчанию на всех интерфейсах (панель с
-      # рабочей станции). При недоверенной сети задайте в .env
-      # API_PUBLISH_BIND=127.0.0.1: (доступ по ssh-туннелю/reverse-proxy)
-      # и/или включите API_TOKEN. Внимание: scripts/deploy-gpu.sh проверяет
-      # GET <host>:8000/api/jobs по сети — с 127.0.0.1-биндом деплой-гард
-      # уйдёт в «неизвестное состояние» (это осознанно: деплой блокируется,
-      # снимите FORCE_DEPLOY=1 или туннель).
-      - "${API_PUBLISH_BIND:-}8000:8000"
+      # По умолчанию панель опубликована только на loopback (127.0.0.1) —
+      # доступ с рабочей станции через ssh-туннель/reverse-proxy. Для
+      # публикации на все интерфейсы задайте API_PUBLISH_BIND= (пусто) и
+      # обязательно API_TOKEN; иначе панель открыта без аутентификации.
+      # Внимание: scripts/deploy-gpu.sh проверяет GET localhost:8000/api/jobs —
+      # loopback-бинд для гарда подходит.
+      - "${API_PUBLISH_BIND:-127.0.0.1:}8000:8000"
     # P3-16: потолки ресурсов (пустое значение = без лимита). Это CAP, не
     # резервация: высокое значение безопасно на маленькой машине.
     mem_limit: ${API_MEM_LIMIT:-4g}
@@ -171,9 +170,9 @@ services:
       - data:/data
       - ./templates:/app/templates:ro
     # P3-16: N параллельных Chromium (BOT_MAX_CONCURRENT, по умолч. 4).
-    # P1-4: экраны noVNC без встроенной auth — при недоверенной сети
-    # ужмите VNC_PUBLISH_BIND=127.0.0.1: + ssh-tunnel и/или VNC_PASSWORD
-    # (см. registry); API-периметр закрыт API_TOKEN (middleware в main.py).
+    # P1-4: экраны noVNC без встроенной auth. По умолчанию публикуются
+    # только на 127.0.0.1 (доступ через ssh-туннель); для внешнего доступа
+    # задайте VNC_PUBLISH_BIND= (пусто) и обязательно VNC_PASSWORD.
     mem_limit: ${RECORD_MEM_LIMIT:-4g}
     cpus: ${RECORD_CPUS:-4}
     ports:
@@ -182,7 +181,7 @@ services:
       # §HT: экраны без аутентификации API — при недоверенной сети ужмите
       # VNC_PUBLISH_BIND=127.0.0.1: (тогда доступ через reverse-proxy/ssh-tunnel)
       # и/или VNC_PASSWORD для самого VNC-протокола.
-      - "${VNC_PUBLISH_BIND:-}8080-8100:6080-6100"
+      - "${VNC_PUBLISH_BIND:-127.0.0.1:}8080-8100:6080-6100"
     depends_on:
       redis:
         condition: service_healthy

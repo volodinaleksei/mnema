@@ -73,8 +73,9 @@
   `tests/test_migrations_drift.py` покажет расхождение моделей и head.
 - Секреты — в `.env` (untracked), `mnema/core/secrets_store.py` (пароли встреч)
   и `mnema/core/app_secrets.py` (UI-секреты, `DATA_DIR/secrets/app_secrets.json`);
-  `.env` не коммитить. Периметр закрывается `API_TOKEN`, noVNC без встроенной
-  авторизации: `VNC_PUBLISH_BIND=127.0.0.1:` и/или `VNC_PASSWORD`.
+  `.env` не коммитить. Панель и noVNC по умолчанию слушают только
+  `127.0.0.1` (`API_PUBLISH_BIND`/`VNC_PUBLISH_BIND`); для внешнего доступа —
+  reverse-proxy/ssh-туннель, `API_TOKEN` и/или `VNC_PASSWORD`.
 - Линтеров в проекте нет (нет ruff/flake8/pyproject): критерий качества — pytest,
   `node --test` и стиль окружающего кода.
 

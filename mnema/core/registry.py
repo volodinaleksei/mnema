@@ -87,6 +87,11 @@ REGISTRY: tuple[Block, ...] = (
             if_empty="auth выключен (доверенная сеть/reverse-proxy)",
             comment="ключи: X-API-Key или Bearer; браузер — /auth/login?token=... "
                     "(cookie). /health, /confirm-end/*, /static всегда открыты"),
+        Key("API_PUBLISH_BIND", DEFAULTED, "127.0.0.1:",
+            readers="docker-compose", when="публикация api на хосте",
+            if_empty="все интерфейсы (небезопасно: задайте API_TOKEN)",
+            comment="127.0.0.1: — только локально/через ssh-туннель; "
+                    "пусто — все интерфейсы"),
         Key("QUEUE_CACHE_TTL_S", DEFAULTED, "30",
             readers="api/worker (queue)", when="P2-13: переоценка rq/direct режима",
             if_empty="30 s (0 = кеш навсегда, как раньше)"),
@@ -172,6 +177,11 @@ REGISTRY: tuple[Block, ...] = (
             readers="web-bot", when="пароль VNC-протокола (rfbauth) для экранов",
             if_empty="без пароля (rfb закрыт -localhost, доступ через websockify)",
             comment="рекоменд. при публикации 8080-8100 на недоверенную сеть"),
+        Key("VNC_PUBLISH_BIND", DEFAULTED, "127.0.0.1:",
+            readers="docker-compose", when="публикация noVNC на хосте",
+            if_empty="все интерфейсы (небезопасно: задайте VNC_PASSWORD)",
+            comment="127.0.0.1: — только локально/через ssh-туннель; "
+                    "пусто — все интерфейсы"),
         Key("VNC_BIND_ADDR", DEFAULTED, None,
             readers="web-bot", when="bind-адрес websockify внутри контейнера",
             if_empty="все интерфейсы (0.0.0.0)",

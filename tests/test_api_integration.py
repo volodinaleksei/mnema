@@ -53,6 +53,13 @@ def test_health_shape(client, monkeypatch):
     assert "zoom_session" in j and "queue" in j
 
 
+def test_request_body_limit(client, monkeypatch):
+    monkeypatch.setenv("MAX_REQUEST_MB", "1")
+    r = client.post("/api/jobs", content=b"x" * (2 * 1024 * 1024),
+                    headers={"content-type": "application/json"})
+    assert r.status_code == 413
+
+
 def test_security_headers_on_pages_and_health(client):
     r = client.get("/")
     assert r.status_code == 200

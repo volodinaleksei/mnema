@@ -250,6 +250,23 @@ async def csrf_middleware(request: Request, call_next):
 
 
 @app.middleware("http")
+async def request_size_guard(request: Request, call_next):
+    """Потолок Content-Length обычных запросов: огромный JSON/multipart
+    иначе занимает диск/память до валидации в handler. Чанки архива
+    (/api/uploads/*) имеют собственный cap."""
+    if request.method.upper() in ("POST", "PUT", "PATCH") \
+            and not request.url.path.startswith("/api/uploads/"):
+        raw = request.headers.get("content-length", "")
+        if raw.isdigit():
+            limit = settings.get_int("MAX_REQUEST_MB", 80) * 1024 * 1024
+            if int(raw) > limit:
+                return JSONResponse(
+                    {"detail": f"Запрос больше {limit // 1024 // 1024} MB"},
+                    status_code=413)
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def security_headers(request: Request, call_next):
     """Базовые security-заголовки (CSP не ставим: в UI много inline-JS)."""
     resp = await call_next(request)

@@ -230,6 +230,7 @@ SPECS: tuple[Spec, ...] = (
     # --- ядро ----------------------------------------------------------
     _s("MNEMA_PUBLIC_URL", "core", label="Публичный URL",
        help="Используется в ссылках писем"),
+    _s("MAX_REQUEST_MB", "core", "int", label="Потолок запроса, MB", minimum=1),
     _s("FFMPEG_TIMEOUT_S", "core", "float", label="Таймаут ffmpeg, с", minimum=1),
     _s("DECODE_GUARD_S", "core", "float", label="Лимит полного PCM-декода, с",
        minimum=0, help="0 — без лимита"),

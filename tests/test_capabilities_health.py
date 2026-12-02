@@ -148,3 +148,17 @@ def test_probe_auth_error_is_misconfigured(monkeypatch):
     ok, detail = capabilities._probe("http://llm.example/v1", "key")
     assert ok is False
     assert "401" in detail
+
+
+def test_health_caches_redis_and_db_for_short_ttl(web, monkeypatch):
+    import redis as _redis
+    calls = {"ping": 0}
+
+    def ping(self, *a, **k):
+        calls["ping"] += 1
+        return True
+
+    monkeypatch.setattr(_redis.Redis, "ping", ping)
+    assert web.get("/health").status_code == 200
+    assert web.get("/health").status_code == 200
+    assert calls["ping"] == 1

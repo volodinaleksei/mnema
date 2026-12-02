@@ -34,6 +34,14 @@ def _path_injob_dir(path: str | Path, job_id: int) -> bool:
         return False
 
 
+def path_in_data_dir(path: str | Path) -> bool:
+    """True если путь (после resolve) лежит внутри DATA_DIR."""
+    try:
+        return Path(path).resolve().is_relative_to(data_root())
+    except OSError:
+        return False
+
+
 def safe_job_audio_path(value: str | None, job_id: int) -> str | None:
     """Принимаем только пути внутри каталога этого job (защита от чтения
     произвольных файлов через /finished -> /audio)."""

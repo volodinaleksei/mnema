@@ -14,7 +14,7 @@ from ..core.db import get_session
 from ..core.models import AudioFile, Job, Protocol, ReviewRequest, Segment, VoiceProfile
 from ..core import uploads as uploads_svc  # noqa: F401
 from .common import log
-from .media import SAMPLE_MIME, serve_path as _serve_path
+from .media import SAMPLE_MIME, path_in_data_dir, serve_path as _serve_path
 from ..core.log_setup import setup_logging
 
 log = setup_logging("api")
@@ -193,6 +193,8 @@ def api_profile_sample_file(request: Request, vid: int, idx: int):
     if idx < 0 or idx >= len(paths) or not Path(paths[idx]).is_file():
         raise HTTPException(404, "Эталон отсутствует")
     path = Path(paths[idx])
+    if not path_in_data_dir(path):
+        raise HTTPException(404, "Эталон отсутствует")
     return _serve_path(path, SAMPLE_MIME.get(path.suffix.lower(),
                                              "application/octet-stream"), request)
 

@@ -365,3 +365,18 @@ def test_upload_concurrency_cap(client, monkeypatch):
         "filename": "third.mp4", "bytes_total": 100, "topic": "T3"})
     assert r.status_code == 400
     assert "одновременных" in r.json()["detail"]
+
+
+def test_source_serves_only_paths_inside_data_dir(client, monkeypatch):
+    monkeypatch.setenv("UPLOAD_MAX_GB", "1")
+    r = client.post("/api/uploads", json={
+        "filename": "a.mp4", "bytes_total": 10, "topic": "T"})
+    jid = r.json()["job_id"]
+    from mnema.core.db import get_session
+    from mnema.core.models import Upload
+    with get_session() as s:
+        up = s.query(Upload).filter_by(job_id=jid).one()
+        up.path = "/etc/passwd"
+        up.status = "complete"
+        s.commit()
+    assert client.get(f"/api/jobs/{jid}/source").status_code == 404

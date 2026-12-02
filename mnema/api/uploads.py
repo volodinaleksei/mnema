@@ -12,7 +12,7 @@ from sqlalchemy import select
 from ..core.db import get_session
 from ..core.models import Job, Upload
 from ..core import uploads as uploads_svc
-from .media import ORIG_MIME, serve_path as _serve_path
+from .media import ORIG_MIME, path_in_data_dir, serve_path as _serve_path
 
 router = APIRouter()
 
@@ -133,5 +133,7 @@ def api_job_source(request: Request, jid: int):
     if up is None or not Path(up.path).exists():
         raise HTTPException(404, "Исходный файл отсутствует")
     path = Path(up.path)
+    if not path_in_data_dir(path):
+        raise HTTPException(404, "Исходный файл отсутствует")
     mime = ORIG_MIME.get(path.suffix.lower(), "application/octet-stream")
     return _serve_path(path, mime, request)

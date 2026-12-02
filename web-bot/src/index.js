@@ -9,6 +9,7 @@ import { salvageFromDisk, salvageFailure } from "./salvage.js";
 import { loadConfig, apiHeaders, apiTimeoutMs } from "./config.js";
 import { createLogger } from "./log.js";
 import { redactText } from "./redact.js";
+import { shouldIgnoreVncClose } from "./vnc_guard.js";
 import {
   VNC_QUEUE, setVncDeps, handleVncCommand, ensureSetup, startHeartbeat,
   startupCleanup, ensureJobVnc, releaseJobVnc,
@@ -227,6 +228,9 @@ async function main() {
           // vnc-команды ключаются не только по job_id (есть setup-команды)
           if (obj.job_id !== undefined && obj.job_id !== null && !validJobId(obj.job_id)) {
             log.error("vnc command: rejected job_id", obj.job_id);
+          } else if (shouldIgnoreVncClose(obj.action, obj.job_id,
+                                          recorders.has(obj.job_id))) {
+            log.warn(`vnc close ${obj.job_id}: запись активна — команда проигнорирована`);
           } else {
             handleVncCommand(obj).catch((e) => log.error("vnc command:", e.message));
           }

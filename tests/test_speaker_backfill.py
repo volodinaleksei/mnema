@@ -188,7 +188,8 @@ def _mk_segments(job_id, n, cluster="SPEAKER_00"):
 
 def _speaker_env(monkeypatch, verdict, profile_id, sim):
     import mnema.core.speaker as sp
-    monkeypatch.setattr("mnema.worker.tasks._cluster_embedding",
+    # run_speaker живёт в core/speaker_match (аудит 12.2026) — глушим там
+    monkeypatch.setattr("mnema.core.speaker_match.cluster_embedding",
                         lambda wav, segs, turns=None: [1.0, 0.0])
     monkeypatch.setattr(sp, "match_cluster",
                         lambda emb: (verdict, s_profile(profile_id), sim))

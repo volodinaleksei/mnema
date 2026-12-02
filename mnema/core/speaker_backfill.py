@@ -207,9 +207,8 @@ def rematch_job(job_id: int) -> None:
     """Пере-матчинг кластеров job'а по новым эмбеддингам (_run_speaker сама
     закрывает pending review при verdict=auto). Если уточнений больше нет и
     job стоял в awaiting_review — возобновляем LLM-анализ."""
-    # H-остаётся (аудит 12.2026): _run_speaker — тяжёлая оркестрация
-    # voiceprint-матчинга, живёт в worker; её вынос — отдельный ремонт.
-    from ..worker.tasks import _run_speaker
+    # Аудит 12.2026: run_speaker переехал в core (слойка исправлена)
+    from .speaker_match import run_speaker as _run_speaker
     _run_speaker(job_id)
     with get_session() as s:
         s.add(SessionEvent(job_id=job_id, event="voiceprint_rematch",

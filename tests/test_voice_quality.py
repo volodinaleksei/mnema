@@ -173,7 +173,7 @@ def test_run_speaker_id_marks_overlap_multi_voice(db, tmp_path, monkeypatch):
 # ---- multi_voice не получает имени при матчинге/оператором ----------------------
 def _speaker_cluster_env(monkeypatch, verdict, profile_id, sim):
     import mnema.core.speaker as sp
-    monkeypatch.setattr("mnema.worker.tasks._cluster_embedding",
+    monkeypatch.setattr("mnema.core.speaker_match.cluster_embedding",
                         lambda wav, segs, turns=None: [1.0, 0.0])
     monkeypatch.setattr(sp, "match_cluster",
                         lambda emb: (verdict, _prof(profile_id), sim))

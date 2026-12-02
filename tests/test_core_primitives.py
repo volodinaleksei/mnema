@@ -114,18 +114,17 @@ def test_log_event_writes_and_truncates(db):
 
 
 def test_core_does_not_import_worker_privates():
-    # слойка: core не тянет _job_paths/_fmt/_cluster_embedding из worker
+    # слойка: core не тянет приватные хелперы из worker (в т.ч. _run_speaker
+    # после переноса voiceprint-матчинга в core/speaker_match.py)
     import subprocess
     import sys
     code = (
-        "import pathlib, re, sys\n"
+        "import pathlib, sys\n"
         "root = pathlib.Path('mnema/core')\n"
         "bad = []\n"
         "for f in root.glob('*.py'):\n"
         "    for i, line in enumerate(f.read_text().splitlines(), 1):\n"
         "        if 'worker.tasks import' in line and not line.strip().startswith('#'):\n"
-        "            if '_run_speaker' in line:\n"
-        "                continue\n"
         "            bad.append(f'{f}:{i}: {line.strip()}')\n"
         "print('\\n'.join(bad))\n"
         "sys.exit(1 if bad else 0)\n"

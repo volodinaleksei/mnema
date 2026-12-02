@@ -530,7 +530,7 @@ def test_run_speaker_invokes_resort(db, monkeypatch):
                                     {"s": 4.0, "e": 8.0, "t": "ne moya"}],
                         "SPEAKER_00")])
     import mnema.core.speaker as sp
-    monkeypatch.setattr("mnema.worker.tasks._cluster_embedding",
+    monkeypatch.setattr("mnema.core.speaker_match.cluster_embedding",
                         lambda wav, segs, turns=None:
                         ([1.0, 0.0] if segs and segs[0].speaker_id == "SPEAKER_00"
                          else None))

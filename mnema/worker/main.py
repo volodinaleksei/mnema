@@ -121,7 +121,7 @@ def _start_scheduler(r, names: list[str]) -> None:
 
 
 def run_worker_sync() -> None:
-    """Single-shot: отделить по одной задаче из каждой очереди (для тестов)."""
+    """Single-shot: выполнить по одной задаче из каждой очереди (для тестов)."""
     from rq import Queue, SimpleWorker
     names = _queue_names()
     r = Redis.from_url(redis_url())
@@ -133,7 +133,10 @@ def run_worker_sync() -> None:
             if len(q) == 0:
                 continue
             worker = SimpleWorker([q], connection=r, job_timeout="4h")
-            worker.dequeue_job_and_maintain_ttl(0)
+            job, queue = worker.dequeue_job_and_maintain_ttl(0)
+            if job is None:
+                continue
+            worker.perform_job(job, queue)
             progressed += 1
         if progressed == 0:
             break

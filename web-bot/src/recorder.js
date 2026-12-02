@@ -12,6 +12,7 @@ import { decideSilence, shouldAskConfirmEnd, shouldAlertSilence } from "./silenc
 import { segKey, MIN_SEGMENT_BYTES } from "./seg_key.js";
 import { finalize } from "./salvage.js";
 import { chunkWritePlan, writeAllSync } from "./record_guard.js";
+import { withTimeout } from "./async_guard.js";
 import { redactUrl, redactText } from "./redact.js";
 import { cooldownAllowed } from "./alert_cooldown.js";
 import {
@@ -24,6 +25,9 @@ import { freshProfileCopy, profilesRoot, publicVncPort } from "./vnc_manager.js"
 
 const log = createLogger("recorder");
 const API_TIMEOUT = apiTimeoutMs();
+const EVAL_TIMEOUT_MS = 30000;
+const ACK_TIMEOUT_MS = 10000;
+const STOP_EVAL_TIMEOUT_MS = 5000;
 
 // Fake-audio-device Chrome (fake-device-for-media-stream) генерирует
 // периодические бип-ы — их слышат все участники встречи, и они же
@@ -67,7 +71,7 @@ export async function healthCheckSession(cfg) {
     log.error("health: check failed:", e.message);
     return false;
   } finally {
-    if (ctx) { try { await ctx.close(); } catch { /* */ } }
+    if (ctx) { try { await withTimeout(ctx.close(), 15000, "ctx.close"); } catch { /* */ } }
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* нет */ }
   }
 }
@@ -251,7 +255,7 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     try {
       let tracks = 0;
       const statuses = await Promise.all(page.frames().map(async (fr) => {
-        const st = await fr.evaluate(() => {
+        const st = await withTimeout(fr.evaluate(() => {
           // после reload новый контекст не armed — re-arm (окно 1 с новой эпохой)
           if (window.__mnemaDrain && !window.__mnemaGlobalArm && window.__mnemaArm) {
             try { window.__mnemaArm(); } catch (e) { /* */ }
@@ -265,7 +269,7 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
           const d = window.__mnemaDrain();
           const s = window.__mnemaStatus ? window.__mnemaStatus() : {};
           return { d, s, revived };
-        }).catch(() => null);
+        }), EVAL_TIMEOUT_MS, "flush").catch(() => null);
         return { fr, st };
       }));
       for (const { fr, st } of statuses) {
@@ -308,9 +312,9 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
           // ack только успешно записанное; в случае ошибки страница
           // хранит остальное до следующего flush-а
           try {
-            await fr.evaluate(({ w, upTo }) => {
+            await withTimeout(fr.evaluate(({ w, upTo }) => {
               try { window.__mnemaAck && window.__mnemaAck({ [w]: upTo }); } catch (e) { /* */ }
-            }, { w, upTo: ackTo }).catch(() => {});
+            }, { w, upTo: ackTo }), ACK_TIMEOUT_MS, "ack").catch(() => {});
           } catch { /* */ }
           if (err) {
             onEvent(EVENT.ERROR, `запись ${path.basename(rec.p)}: ${err.message.slice(0, 140)} — чанки остаются в памяти страницы`);
@@ -351,8 +355,9 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     let got = false;
     for (const fr of page.frames()) {
       try {
-        const d = await fr.evaluate(() =>
-          window.__mnemaDrain ? window.__mnemaDrain() : null).catch(() => null);
+        const d = await withTimeout(fr.evaluate(() =>
+          window.__mnemaDrain ? window.__mnemaDrain() : null),
+          EVAL_TIMEOUT_MS, "drain").catch(() => null);
         if (!d || !d.wins) continue;
         for (const [wStr, entries] of Object.entries(d.wins)) {
           const w = parseInt(wStr, 10);
@@ -364,9 +369,9 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
           for (const e of entries) {
             try { ackTo = writeEntry(rec, e); got = true; } catch { break; }
           }
-          await fr.evaluate(({ w: wN, upTo }) => {
+          await withTimeout(fr.evaluate(({ w: wN, upTo }) => {
             try { window.__mnemaAck && window.__mnemaAck({ [wN]: upTo }); } catch (e) { /* */ }
-          }, { w, upTo: ackTo }).catch(() => {});
+          }, { w, upTo: ackTo }), ACK_TIMEOUT_MS, "ack").catch(() => {});
         }
       } catch { /* страница уже могла утонуть */ }
     }
@@ -386,11 +391,10 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     // маркер и для новых документов: если Zoom перегрузит фрейм во время
     // выхода, новый пайплайн рождается уже остановленным
     await page.addInitScript(() => { window.__mnemaStopped = true; }).catch(() => {});
-    for (const fr of page.frames()) {
-      await fr.evaluate(() => {
+    await Promise.allSettled(page.frames().map((fr) =>
+      withTimeout(fr.evaluate(() => {
         try { window.__mnemaStopAll && window.__mnemaStopAll(); } catch (e) { /* */ }
-      }).catch(() => {});
-    }
+      }), STOP_EVAL_TIMEOUT_MS, "stopAll").catch(() => {})));
     // досборка b64 последнего чанка (arrayBuffer()->then асинхронна)
     await new Promise((r) => setTimeout(r, 1500));
     await drainAllFrames();
@@ -423,9 +427,9 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     // не шумел в конференции до конца записи.
     await muteMicrophone(page, onEvent);
     for (const fr of page.frames()) {
-      await fr.evaluate(() => {
+      await withTimeout(fr.evaluate(() => {
         try { if (window.__mnemaArm) window.__mnemaArm(); } catch (e) { /* */ }
-      }).catch(() => {});
+      }), STOP_EVAL_TIMEOUT_MS, "arm").catch(() => {});
     }
     recording = true;
     state.lastChunksTs = Date.now();
@@ -659,7 +663,7 @@ export async function classifyPage(page) {
     info = {};
     const frames = page.frames();
     for (const fr of frames) {
-      const loc = await fr.evaluate(({ endRe, micJoinSel, joinedSel, noAudioSel, inMeetRe, endedRe, removedRe }) => {
+      const loc = await withTimeout(fr.evaluate(({ endRe, micJoinSel, joinedSel, noAudioSel, inMeetRe, endedRe, removedRe }) => {
         const txt = document.body ? (document.body.textContent || "") : "";
         const has = (s) => txt.toLowerCase().includes(s.toLowerCase());
         const endReObj = new RegExp(endedRe, "i");
@@ -712,7 +716,7 @@ export async function classifyPage(page) {
         endRe: END_CONTROL_SRC, micJoinSel: "#join_with_audio_link, #mic-button",
         joinedSel: JOINED_DOM_SEL, noAudioSel: NO_AUDIO_SEL, inMeetRe: IN_MEETING_SRC,
         endedRe: ENDED_MEETING_SRC, removedRe: REMOVED_SRC,
-      }).catch(() => null);
+      }), EVAL_TIMEOUT_MS, "classify").catch(() => null);
       if (!loc) continue;
       for (const k of Object.keys(loc)) info[k] = (info[k] || loc[k]);
     }
@@ -1276,7 +1280,9 @@ async function waitForEnd(page, cfg, state, onEvent) {
     }
     if (v === "pending") {
       // страница могла упасть: проверка живой ли recorder
-      const alive = await page.evaluate(() => !!window.__mnemaDrain).catch(() => false);
+      const alive = await withTimeout(page.evaluate(() => !!window.__mnemaDrain),
+                                      STOP_EVAL_TIMEOUT_MS, "alive")
+        .catch(() => false);
       if (!alive) {
         state.reloads++;
         if (state.reloads > cfg.pageReloadRetries) {
@@ -1293,8 +1299,9 @@ async function waitForEnd(page, cfg, state, onEvent) {
     // после грейса без звука >= silenceEndTimeoutMin подряд — автовыход
     let levelDb = null;
     for (const fr of page.frames()) {
-      const l = await fr.evaluate(() =>
-        window.__mnemaLevel ? window.__mnemaLevel() : null).catch(() => null);
+      const l = await withTimeout(fr.evaluate(() =>
+        window.__mnemaLevel ? window.__mnemaLevel() : null),
+        STOP_EVAL_TIMEOUT_MS, "level").catch(() => null);
       if (l !== null && l !== undefined && (levelDb === null || l > levelDb)) levelDb = l;
     }
     if (levelDb === null) {
@@ -1381,7 +1388,8 @@ async function waitForEnd(page, cfg, state, onEvent) {
 
 
 async function cleanupContext(ctx, jobId, cfg, onEvent) {
-  try { await ctx.close(); } catch (e) { onEvent(EVENT.ERROR, `ctx close: ${redactText(e.message)}`); }
+  try { await withTimeout(ctx.close(), 15000, "ctx.close"); }
+  catch (e) { onEvent(EVENT.ERROR, `ctx close: ${redactText(e.message)}`); }
 }
 
 // ------------------------------------------------------------- объявление FT-10

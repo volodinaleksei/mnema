@@ -97,7 +97,7 @@ def test_fail_branch_noop_on_terminal_statuses():
         with get_session() as s:
             job = s.get(Job, jid)
             assert job.status == status, status
-            assert job.error is None or status != "failed" or True
+            assert job.error is None
 
 
 def test_fail_branch_noop_when_failed_not_allowed():

@@ -73,7 +73,16 @@ def run_prep(job_id: int) -> list[dict]:
         s.commit()
     from ..core.vad import segment_speech
     wav = p["wav"]
-    raw_segs = segment_speech(wav) if wav.exists() else []
+    if not wav.exists() or wav.stat().st_size <= 44:
+        raise RuntimeError(
+            f"аудио для job {job_id} отсутствует: нет ни raw, ни wav")
+    raw_segs = segment_speech(wav)
+    if not raw_segs:
+        # Ноль сегментов на реальном аудио — это не «пустая встреча», а
+        # сбой VAD/очень тихая запись. Иначе job дошёл бы до done с пустым
+        # протоколом, а старые сегменты были бы уже удалены.
+        raise RuntimeError(
+            f"VAD вернул 0 сегментов на непустом аудио (job {job_id})")
     with get_session() as s:
         s.query(Segment).filter(Segment.job_id == job_id).delete()
         for seg in raw_segs:
@@ -106,6 +115,13 @@ def _fail_branch(job_id: int, e: Exception, event: str) -> None:
                error=str(e)[:1000], event=event)
 
 
+def _ensure_asr_text(results: list[dict]) -> None:
+    """Полностью пустой ASR-результат — сбой, а не «успешная» стенограмма."""
+    if results and not any((r.get("text") or "").strip() for r in results):
+        raise RuntimeError(
+            "ASR не распознал ни одной реплики: стенограмма пуста")
+
+
 def run_asr_text(job_id: int) -> None:
     """Ветка транскрибирования: VAD-сегменты -> text (gigastt/faster-whisper)."""
     settings.refresh_if_stale()
@@ -115,6 +131,9 @@ def run_asr_text(job_id: int) -> None:
         segs = _job_segments(job_id)
         if not segs:
             return
+        if not wav.exists():
+            raise RuntimeError(
+                f"аудио для job {job_id} отсутствует на этапе ASR")
         from ..core.asr_client import transcribe_segments, engine_name
         engine = engine_name()
         with get_session() as s:
@@ -122,7 +141,8 @@ def run_asr_text(job_id: int) -> None:
                                detail=f"движок: {engine}"))
             s.commit()
         vad = [{"t_start": s.t_start, "t_end": s.t_end} for s in segs]
-        results = transcribe_segments(wav, vad) if wav.exists() else []
+        results = transcribe_segments(wav, vad)
+        _ensure_asr_text(results)
         with get_session() as s:
             rows = s.scalars(select(Segment).where(Segment.job_id == job_id)
                              .order_by(Segment.t_start, Segment.id)).all()

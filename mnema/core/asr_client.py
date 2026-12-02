@@ -527,13 +527,14 @@ def _whisper_compute_type(device: str) -> str:
 def _faster_whisper_transcribe(wav: Path, vad_segments: list[dict]) -> list[dict]:
     model = _whisper_model()
     if model is None:
-        log.error("faster-whisper unavailable — empty transcript")
-        return [{"text": "", "lang": None, "confidence": None} for _ in vad_segments]
+        # Пустой список текстов раньше выглядел как успешный ASR и job
+        # доходил до done с пустым протоколом. Это сбой, а не «речи нет».
+        raise RuntimeError(
+            "faster-whisper unavailable: модель не загрузилась")
     try:
         seg_iter, _info = model.transcribe(str(wav), vad_filter=False,
                                            word_timestamps=True)
         raw = [_whisper_seg_dict(s) for s in seg_iter]
     except Exception as e:  # noqa: BLE001
-        log.error("faster-whisper transcription failed: %s", e)
-        raw = []
+        raise RuntimeError(f"faster-whisper transcription failed: {e}") from e
     return _map_verbose_to_segments({"segments": raw, "language": "ru"}, vad_segments)

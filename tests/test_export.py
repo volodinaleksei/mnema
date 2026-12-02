@@ -555,3 +555,37 @@ def test_export_trimmpotent_and_retrims_on_source_change(env, monkeypatch,
     assert _job_export(jid)["audio"] == first  # тот же stem/перезапись
     assert 5.8 <= _dur(d / "Repriz.wav") <= 6.4
 
+
+
+def test_export_unavailable_dir_records_error(env, monkeypatch, tmp_path):
+    from mnema.core import export
+    # EXPORT_DIR задан, но это файл, а не каталог -> export_configured False
+    bad = tmp_path / "not-a-dir"
+    bad.write_text("x")
+    monkeypatch.setenv("EXPORT_DIR", str(bad))
+    jid = _mkjob(ended_ts=DAY_UTC)
+    _mk_audio(jid)
+    assert export.export_recording(jid) is False
+    evs = [e.event for e in _events(jid)]
+    assert "export_error" in evs
+    assert (_job_export(jid) or {}).get("attempts") == 1
+
+
+def test_atomic_copy_uses_unique_temp_names(env, monkeypatch, tmp_path):
+    from mnema.core import export
+    src = tmp_path / "src.mp3"
+    dst = tmp_path / "dst.mp3"
+    src.write_bytes(b"data")
+    temp_names = []
+    real_copy = export.shutil.copyfile
+
+    def spy(a, b):
+        temp_names.append(Path(b).name)
+        return real_copy(a, b)
+
+    monkeypatch.setattr(export.shutil, "copyfile", spy)
+    export._atomic_copy(src, dst, 1)
+    export._atomic_copy(src, dst, 1)
+    assert len(temp_names) == 2
+    assert temp_names[0] != temp_names[1]
+    assert not list(tmp_path.glob(".dst.mp3.part-*"))

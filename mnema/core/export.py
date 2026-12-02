@@ -10,9 +10,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import os
 import re
 import shutil
+import uuid
 from pathlib import Path
 
 from sqlalchemy import select
@@ -21,6 +23,8 @@ from . import settings
 from .db import get_session
 from .models import Job, Protocol, SessionEvent
 from .tz import to_local
+
+log = logging.getLogger("mnema.export")
 
 MAX_STEM_BYTES = 120          # запас до лимита 255 байт UTF-8 на имя файла
 DAY_FMT = "%d.%m.%y"
@@ -179,7 +183,7 @@ def _ensure_day_and_stem(job: Job, day_dir: Path) -> str:
 def _atomic_copy(src: Path, dst: Path, job_id: int) -> None:
     """Копия через temp + os.replace: читатели никогда не видят полфайла.
     Повтор unique_stem перед replace — mitigation редкой гонки на «(2)»."""
-    tmp = dst.parent / f".{dst.name}.part-{job_id}"
+    tmp = dst.parent / f".{dst.name}.part-{job_id}-{uuid.uuid4().hex}"
     try:
         shutil.copyfile(str(src), str(tmp))
         os.replace(str(tmp), str(dst))
@@ -208,7 +212,7 @@ def _trimmed_payload(src: Path, job_id: int) -> Path | None:
     if not trim_silence_enabled():
         return None
     from .audio import trim_silence
-    tmp = src.parent / f".trim.{job_id}{src.suffix.lower()}"
+    tmp = src.parent / f".trim.{job_id}.{uuid.uuid4().hex}{src.suffix.lower()}"
     try:
         ok = trim_silence(src, tmp,
                           pad_s=max(0.0, _env_float("EXPORT_TRIM_PAD_S", 0.5)),
@@ -234,6 +238,13 @@ def export_recording(job_id: int) -> bool:
     и инкремент export_json.attempts."""
     try:
         if not export_configured():
+            d = export_dir()
+            if d is not None:
+                # EXPORT_DIR задан, но маунт недоступен/не writable: это
+                # ошибка, а не «выгрузка выключена». Иначе размонтирование
+                # шары навсегда оставалось бы незамеченным.
+                _fail(job_id, RuntimeError(
+                    f"EXPORT_DIR {d} недоступен или не writable"))
             return False
         with get_session() as s:
             job = s.get(Job, job_id)

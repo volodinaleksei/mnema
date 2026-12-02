@@ -271,7 +271,10 @@ def _chat(messages: list[dict], retries: int = 2) -> str:
                     last_err = LLMError(f"LLM HTTP {r.status_code}: {r.text[:200]}")
                     continue
                 raise LLMError(f"LLM HTTP {r.status_code}: {r.text[:200]}")
-            return r.json()["choices"][0]["message"]["content"]
+            try:
+                return r.json()["choices"][0]["message"]["content"]
+            except (KeyError, IndexError, TypeError, ValueError) as e:
+                raise LLMError(f"неожиданный формат ответа LLM: {e}") from e
         except LLMGateWaitError:
             raise  # ожидание замка — не ретраим (умножает часовое ожидание)
         except (LLMError, httpx.HTTPError) as e:
@@ -304,6 +307,25 @@ def validate_protocol(data: dict) -> dict:
     missing = PROTOCOL_JSON_KEYS - set(data)
     if missing:
         raise LLMError(f"в JSON нет ключей: {missing}")
+    try:
+        data["duration"] = int(float(str(data.get("duration") or 0)
+                                    .replace(",", ".").split()[0]))
+    except (TypeError, ValueError, IndexError):
+        data["duration"] = 0
+    for key in ("agenda", "decisions", "open_questions"):
+        vals = data.get(key)
+        data[key] = ([str(x) for x in vals] if isinstance(vals, list)
+                     else ([str(vals)] if vals else []))
+    vals = data.get("attendees")
+    data["attendees"] = [
+        v if isinstance(v, dict) else {"name": str(v)}
+        for v in (vals if isinstance(vals, list) else [])
+        if str(v).strip()]
+    vals = data.get("action_items")
+    data["action_items"] = [
+        v if isinstance(v, dict) else {"task": str(v)}
+        for v in (vals if isinstance(vals, list) else [])
+        if str(v).strip()]
     if not isinstance(data.get("topic_summaries"), list):
         data["topic_summaries"] = []
     ch = data.get("changes")

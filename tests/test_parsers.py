@@ -85,3 +85,32 @@ def test_conf_from_logprob_bounds():
     from mnema.core.asr_client import _conf_from_logprob
     assert _conf_from_logprob(0.0) == 1.0
     assert 0 <= _conf_from_logprob(-1.2) <= 1
+
+
+def test_validate_normalizes_unexpected_types():
+    import json
+    data = json.loads(VALID)
+    data["duration"] = "36 min"
+    data["attendees"] = ["Ivan"]
+    data["action_items"] = ["sdelat X"]
+    data["agenda"] = "A"
+    out = validate_protocol(data)
+    assert out["duration"] == 36
+    assert out["attendees"] == [{"name": "Ivan"}]
+    assert out["action_items"] == [{"task": "sdelat X"}]
+    assert out["agenda"] == ["A"]
+
+
+def test_chat_bad_response_shape_is_llm_error(monkeypatch):
+    import mnema.core.llm_client as lc
+
+    class Resp:
+        status_code = 200
+        text = "ok"
+
+        def json(self):
+            return {}
+
+    monkeypatch.setattr(lc, "_post_chat", lambda payload: Resp())
+    with pytest.raises(LLMError, match="формат"):
+        lc._chat([{"role": "user", "content": "x"}], retries=0)

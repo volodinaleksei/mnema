@@ -48,9 +48,11 @@ def run_orchestrate(job_id: int) -> None:
             from ..core.queue import enqueue_job
             ja = enqueue_job("asr", "mnema.worker.tasks.run_asr_text", job_id)
             js = enqueue_job("speaker", "mnema.worker.tasks.run_speaker_id", job_id)
-            deps = [d for d in (ja, js) if d is not None]
+            if ja is None or js is None:
+                raise RuntimeError(
+                    "не удалось поставить asr/speaker в очередь (redis?)")
             enqueue_job("structure", "mnema.worker.tasks.run_join", job_id,
-                        depends_on=deps)
+                        depends_on=[ja, js])
         else:
             run_asr_text(job_id)
             run_speaker_id(job_id)

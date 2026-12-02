@@ -78,9 +78,14 @@ def enqueue_job(name: str, func, *args, depends_on=None, dedupe=False, **kwargs)
     а не накапливает duplicates, которые держат LLM-замок). Starting/started
     не трогаем.
 
-    Возврат: RQ Job в rq-режиме, иначе None (вызыватель решает сам)."""
+    Возврат: RQ Job в rq-режиме, иначе None (вызыватель решает сам; direct —
+    это тесты/redis-down, задача НЕ выполняется inline)."""
     q, mode = get_queue(name)
     if mode != "rq":
+        import logging
+        logging.getLogger("mnema.queue").warning(
+            "queue %s unavailable: task %s%s not enqueued",
+            name, getattr(func, "__name__", func), tuple(args))
         return None
     if dedupe:
         try:

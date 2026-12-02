@@ -202,6 +202,7 @@ def api_job_finished(jid: int, body: FinishedIn):
         recoverable = job.status == "failed"
         already = job.status not in ("recording", "launching", "scheduled",
                                      "failed")
+        status_at_read = job.status
     webm_path = _safe_job_audio_path(body.webm_path, jid)
     wav_path = _safe_job_audio_path(body.wav_path, jid)
     mp3_path = _safe_job_audio_path(body.mp3_path, jid)
@@ -221,7 +222,14 @@ def api_job_finished(jid: int, body: FinishedIn):
                 s.commit()
     _add("wav", wav_path)
     _add("mp3", mp3_path)
+    from ..core.queue import enqueue_job
     if already:
+        # Повторный finished после сетевого таймаута: если job уже processing,
+        # но первая постановка не удалась (redis), dedupe-постановка даст
+        # конвейеру шанс без ожидания 120-минутного sweeper'а.
+        if status_at_read == "processing":
+            enqueue_job("prep", "mnema.worker.tasks.run_orchestrate", jid,
+                        dedupe=True)
         return {"ok": True, "already": True}
     from ..core.pipeline import TransitionRace
     try:
@@ -237,8 +245,14 @@ def api_job_finished(jid: int, body: FinishedIn):
                                detail="finished после failed — данные на диске, "
                                       "возвращена в processing"))
             s.commit()
-    from ..core.queue import enqueue_job
-    enqueue_job("prep", "mnema.worker.tasks.run_orchestrate", jid)
+    queued = enqueue_job("prep", "mnema.worker.tasks.run_orchestrate", jid,
+                         dedupe=True)
+    if queued is None:
+        with get_session() as s:
+            s.add(SessionEvent(job_id=jid, event="queue_unavailable",
+                               detail="finished: очередь недоступна, "
+                                      "конвейер поднимет sweeper"))
+            s.commit()
     return {"ok": True}
 
 

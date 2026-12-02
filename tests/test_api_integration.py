@@ -92,6 +92,19 @@ def test_finished_from_launching_recovers_to_processing(client):
     assert client.get(f"/api/jobs/{jid}").json()["status"] == "processing"
 
 
+def test_finished_already_processing_requeues(client, monkeypatch):
+    """Повторный finished не должен навсегда оставлять job без задачи."""
+    jid = client.post("/api/jobs", json={"meeting_id": "9814832998"}).json()["id"]
+    assert client.post(f"/api/jobs/{jid}/status",
+                       json={"status": "processing"}).status_code == 200
+    calls = []
+    monkeypatch.setattr("mnema.core.queue.enqueue_job",
+                        lambda *a, **k: calls.append((a, k)) or object())
+    r = client.post(f"/api/jobs/{jid}/finished", json={})
+    assert r.status_code == 200
+    assert calls and calls[0][0][0] == "prep"
+
+
 def test_create_job_from_raw_meeting_id_keeps_join_link_empty(client):
     """UI разрешает вводить номер встречи: он не должен попадать в
     join_link как есть (web-bot тогда делает page.goto('123456789'))."""

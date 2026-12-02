@@ -148,6 +148,21 @@ def test_overlap_ratio_min_default_and_env():
     assert _overlap_ratio_min() == pytest.approx(0.7)
 
 
+def test_orchestrate_fails_when_branch_not_enqueued(monkeypatch):
+    """redis пропал между ветками: не запускать join с пустыми зависимостями."""
+    from mnema.worker import tasks
+    jid = _mk_job("processing")
+    monkeypatch.setattr(tasks, "run_prep", lambda job_id: [])
+    monkeypatch.setattr("mnema.core.queue.get_queue",
+                        lambda name: (None, "rq"))
+    monkeypatch.setattr("mnema.core.queue.enqueue_job",
+                        lambda *a, **k: None)
+    with pytest.raises(RuntimeError, match="очеред"):
+        tasks.run_orchestrate(jid)
+    with get_session() as s:
+        assert s.get(Job, jid).status == "failed"
+
+
 def test_overlap_ratio_min_from_settings(monkeypatch):
     from mnema.worker.tasks import _overlap_ratio_min
     monkeypatch.setenv("OVERLAP_MIN_COVERAGE", "0.5")

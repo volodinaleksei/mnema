@@ -29,6 +29,7 @@ import path from "node:path";
 import { createLogger } from "./log.js";
 import { vncExposureWarning } from "./config.js";
 import { shouldRemoveProfile, shouldRemoveScreenshot } from "./artifact_gc.js";
+import { jobMaxLifeMs } from "./vnc_guard.js";
 
 
 export const VNC_QUEUE = "mnema:vnc";
@@ -407,7 +408,6 @@ let heartbeatBusy = false;
 // панель вечно показывает «не создана».
 const JOB_DEAD_GRACE_MS = 60000;
 const JOB_READY_TTL_MS = 15 * 60000;
-const JOB_MAX_LIFE_MS = 6 * 3600000;
 
 // Если записи в redis пропали (сбой/FLUSHALL), но сессии живы — публикуем
 // заново, иначе панель вечно показывает «не создана».
@@ -455,7 +455,7 @@ async function heartbeatTickInner() {
     const readyUnused = !sess.everAlive && (Date.now() - bornTs > JOB_READY_TTL_MS);
     const stale = readyUnused ||
       (sess.everAlive && Date.now() - sess.deadSince > JOB_DEAD_GRACE_MS) ||
-      (bornTs && Date.now() - bornTs > JOB_MAX_LIFE_MS);
+      (bornTs && Date.now() - bornTs > jobMaxLifeMs(_cfg));
     if (stale) {
       log.info(`job ${sess.jobId}: slot ${sess.slot} released`);
       await releaseJobVncInner(sess.jobId);

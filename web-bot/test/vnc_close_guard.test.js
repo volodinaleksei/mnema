@@ -17,3 +17,10 @@ test("open не блокируется", () => {
 test("setup-команда без job_id не блокируется", () => {
   assert.equal(shouldIgnoreVncClose("close", null, true), false);
 });
+
+test("jobMaxLifeMs не меньше 6 часов по умолчанию", async () => {
+  const { jobMaxLifeMs, JOB_BASE_MAX_LIFE_MS } = await import("../src/vnc_guard.js");
+  assert.ok(jobMaxLifeMs({}) >= JOB_BASE_MAX_LIFE_MS);
+  assert.ok(jobMaxLifeMs({ maxDurationMin: 720 }) >= 720 * 60000);
+  assert.ok(jobMaxLifeMs({ maxDurationMin: 1440 }) > 24 * 3600000);
+});

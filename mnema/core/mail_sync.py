@@ -24,6 +24,7 @@ import dataclasses
 import datetime as dt
 import email
 import email.policy
+import email.utils
 import hashlib
 import html
 import imaplib
@@ -438,7 +439,14 @@ def _sender_allowed(cfg: MailConfig, from_header: str) -> bool:
     if not cfg.senders:
         return True
     low = (from_header or "").lower()
-    return any(sender in low for sender in cfg.senders)
+    addr = email.utils.parseaddr(from_header or "")[1].lower()
+    for sender in cfg.senders:
+        if "@" in sender:
+            if addr == sender:
+                return True
+        elif sender in low:
+            return True
+    return False
 
 
 def _resolve_room(room: str) -> tuple[str, str | None] | None:

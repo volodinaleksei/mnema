@@ -779,3 +779,15 @@ def test_transient_error_does_not_lose_message(db, conn, monkeypatch):
     assert second["imported"] == 2
     assert len(_jobs()) == 2
     assert mail_sync._read_state()["last_uid"] == 2
+
+
+def test_sender_filter_does_not_match_substring_spoof(db, conn, monkeypatch):
+    monkeypatch.setenv("MAIL_IMAP_SENDERS", "portal@example.ru")
+    conn.messages[1] = make_email(
+        make_ics(uid="u1"), sender="evil portal@example.ru.attacker.example")
+    conn.messages[2] = make_email(make_ics(uid="u2"),
+                                  sender="portal@example.ru")
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 1
+    assert _jobs()[0].ics_uid == "u2"

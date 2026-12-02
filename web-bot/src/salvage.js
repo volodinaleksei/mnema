@@ -17,7 +17,16 @@ import { decodedAudioSeconds, reencodeWebm } from "./webm_fix.js";
 import { parseRawSegName } from "./record_guard.js";
 
 const execFileP = promisify(execFile);
+const EXEC_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 const ERROR = "error";
+
+function execFileT(cmd, args, opts = {}) {
+  return execFileP(cmd, args, {
+    timeout: EXEC_TIMEOUT_MS,
+    maxBuffer: 16 * 1024 * 1024,
+    ...opts,
+  });
+}
 
 // #6: атомарная копия — пишем в tmp и перемещаем. Раньше прямой
 // copyFileSync на crash-е оставлял обрезанный webmPath, который salvage
@@ -234,7 +243,7 @@ export async function finalize(jobId, segs, webmPath, wavPath, mp3Path, state, e
     if (await reencodeWebm(webmPath, ff)) cands.push({ p: ff, decodedS: await decodedAudioSeconds(ff), fixed: true });
     try {
       const fixed = webmPath + ".fixed.webm";
-      await execFileP("mkvmerge", ["-o", fixed, webmPath]);
+      await execFileT("mkvmerge", ["-o", fixed, webmPath]);
       if (fs.existsSync(fixed) && fs.statSync(fixed).size > 0)
         cands.push({ p: fixed, decodedS: await decodedAudioSeconds(fixed), fixed: true });
     } catch (e) { /* mkvmerge не всегда спасает */ }
@@ -298,12 +307,12 @@ export async function finalize(jobId, segs, webmPath, wavPath, mp3Path, state, e
   // wav и mp3 (mp3 сразу — FT-41a)
   let wavOk = false, mp3Ok = false;
   try {
-    await execFileP("ffmpeg", ["-y", "-err_detect", "ignore_err", "-i", webmPath,
+    await execFileT("ffmpeg", ["-y", "-err_detect", "ignore_err", "-i", webmPath,
       "-ar", "16000", "-ac", "1", wavPath]);
     wavOk = fs.existsSync(wavPath);
   } catch (e) { /* worker повторит */ }
   try {
-    await execFileP("ffmpeg", ["-y", "-err_detect", "ignore_err", "-i", webmPath,
+    await execFileT("ffmpeg", ["-y", "-err_detect", "ignore_err", "-i", webmPath,
       "-ar", "44100", "-ac", "1", "-b:a", "64k", mp3Path]);
     mp3Ok = fs.existsSync(mp3Path);
   } catch (e) { /* mp3 encoder недоступен — разрешено выдать webm */ }
@@ -352,7 +361,7 @@ export async function mixSegments(real, base, outPath) {
     ? `${labels[0]}anull[out]`
     : `${labels.join("")}amix=inputs=${real.length}:duration=longest:normalize=0[out]`;
   parts.push(chain);
-  await execFileP("ffmpeg", [...args,
+  await execFileT("ffmpeg", [...args,
     "-filter_complex", parts.join(";"),
     "-map", "[out]", "-c:a", "libopus", "-b:a", "64k", outPath],
   { timeout: 600000, maxBuffer: 16 * 1024 * 1024 });
@@ -360,7 +369,7 @@ export async function mixSegments(real, base, outPath) {
 
 export async function probeDuration(p) {
   try {
-    const { stdout: out } = await execFileP("ffprobe", ["-v", "quiet", "-print_format", "json",
+    const { stdout: out } = await execFileT("ffprobe", ["-v", "quiet", "-print_format", "json",
       "-show_format", p], { encoding: "utf8" });
     return parseFloat(JSON.parse(out).format.duration) || 0;
   } catch { return 0; }

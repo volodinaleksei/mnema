@@ -34,7 +34,7 @@ function ensureSilenceWav(dataDir) {
     if (!fs.existsSync(p)) {
       execFileSync("ffmpeg", ["-y", "-f", "lavfi", "-i",
         "anullsrc=r=48000:cl=mono", "-t", "1", "-c:a", "pcm_s16le", p],
-        { stdio: "pipe" });
+        { stdio: "pipe", timeout: 60_000 });
     }
     return fs.statSync(p).size > 0 ? p : null;
   } catch (e) {

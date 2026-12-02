@@ -403,6 +403,9 @@ REGISTRY: tuple[Block, ...] = (
             if_empty="3 s backoff",
             comment="раньше исключение на чанке 9/10 запускало полный "
                     "faster-whisper-прогон всей встречи в том же job"),
+        Key("ASR_TOTAL_BUDGET_S", DEFAULTED, "10800",
+            readers="worker:asr", when="общий дедлайн транскрипции",
+            if_empty="10800 s (3 ч)", comment="ниже RQ default_timeout 4 ч"),
         Key("DECODE_GUARD_S", DEFAULTED, "3600",
             readers="worker (audio)", when="лимит полного PCM-декода одного файла",
             if_empty="3600 s",

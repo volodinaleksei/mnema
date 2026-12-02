@@ -144,6 +144,8 @@ SPECS: tuple[Spec, ...] = (
     _s("WHISPER_FALLBACK_MODEL", "asr", label="Fallback-модель whisper",
        reload="restart_worker"),
     _s("ASR_CHUNK_RETRIES", "asr", "int", label="Попыток ASR-чанка", minimum=1),
+    _s("ASR_TOTAL_BUDGET_S", "asr", "float", label="Бюджет транскрипции, с",
+       minimum=60, help="Общий дедлайн на все чанки/повторы"),
     _s("HF_TOKEN", "asr", secret=True, label="HF token",
        aliases=("HUGGINGFACE_TOKEN",), reload="next_job"),
 

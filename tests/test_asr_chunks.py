@@ -388,3 +388,23 @@ def test_chunked_top_level_words_get_absolute_times(tmp_path, monkeypatch):
         assert starts[0] == pytest.approx(s["start"])
         assert starts[1] == pytest.approx(s["start"] + 1.0)
     assert segs[-1]["words"][0]["start"] > 20.0
+
+
+def test_gigastt_post_passes_remaining_timeout(monkeypatch):
+    import httpx
+    import mnema.core.asr_client as asr
+    seen = {}
+
+    class R:
+        status_code = 200
+
+        def json(self):
+            return {"segments": []}
+
+    def fake_post(*a, **kw):
+        seen.update(kw)
+        return R()
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    asr._gigastt_post("http://x", {}, "m", b"wav", timeout=12)
+    assert seen["timeout"] == 12

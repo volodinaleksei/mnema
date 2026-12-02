@@ -229,21 +229,22 @@ def _retrofit_punctuation(payload: dict) -> dict:
     return out
 
 
-def _gigastt_post(base: str, headers: dict, model: str, body: bytes) -> dict:
+def _gigastt_post(base: str, headers: dict, model: str, body: bytes,
+                  timeout: float = 600.0) -> dict:
     import httpx
     files = {"file": ("chunk.wav", io.BytesIO(body), "audio/wav")}
     data = {"model": model, "language": "auto",
             "response_format": "verbose_json",
             "timestamp_granularities[]": ["word", "segment"]}
     r = httpx.post(f"{base}/v1/audio/transcriptions", headers=headers,
-                   files=files, data=data, timeout=600.0)
+                   files=files, data=data, timeout=timeout)
     if r.status_code in (400, 422):
         # сервер без поддержки word granularity: повторяем без неё,
         # иначе весь ASR упал бы в дорогой faster-whisper fallback
         data.pop("timestamp_granularities[]", None)
         r = httpx.post(f"{base}/v1/audio/transcriptions", headers=headers,
                        files={"file": ("chunk.wav", io.BytesIO(body), "audio/wav")},
-                       data=data, timeout=600.0)
+                       data=data, timeout=timeout)
         if r.status_code < 400:
             log.warning("gigastt: word timestamps unsupported; "
                         "falling back to segment-only")
@@ -253,7 +254,8 @@ def _gigastt_post(base: str, headers: dict, model: str, body: bytes) -> dict:
 
 
 def _gigastt_post_retry(base: str, headers: dict, model: str, body: bytes,
-                        retries: int | None = None) -> dict:
+                        retries: int | None = None,
+                        timeout: float = 600.0) -> dict:
     """POST чанка с backoff: падение одного чанка не должно сбрасывать весь
     прогресс — раньше исключение на чанке 9/10 вызывало полный
     faster-whisper-прогон всей встречи в том же job."""
@@ -261,7 +263,7 @@ def _gigastt_post_retry(base: str, headers: dict, model: str, body: bytes,
     last: Exception | None = None
     for attempt in range(max(1, n)):
         try:
-            return _gigastt_post(base, headers, model, body)
+            return _gigastt_post(base, headers, model, body, timeout=timeout)
         except Exception as e:  # noqa: BLE001
             last = e
             if attempt < n - 1:
@@ -322,6 +324,11 @@ def _gigastt_chunks(wav: Path) -> dict:
     key = settings.get("ASR_API_KEY", "").strip()
     model = settings.get("ASR_MODEL", "ml_ctc_large").strip()
     headers = {"Authorization": f"Bearer {key}"} if key else {}
+    try:
+        budget = float(settings.get("ASR_TOTAL_BUDGET_S", "10800") or 10800)
+    except ValueError:
+        budget = 10800.0
+    deadline = time.monotonic() + max(60.0, budget)
 
     with wave.open(str(wav), "rb") as w:
         nch, sw, rate = w.getnchannels(), w.getsampwidth(), w.getframerate()
@@ -332,14 +339,20 @@ def _gigastt_chunks(wav: Path) -> dict:
         chunk_frames = max(1, max_bytes // (nch * sw))
         if chunk_frames >= nframes:
             w.rewind()
+            remaining = max(1.0, deadline - time.monotonic())
             return _retrofit_punctuation(
-                _gigastt_post_retry(base, headers, model, _wav_bytes(w.readframes(nframes), nch, sw, rate)))
+                _gigastt_post_retry(base, headers, model,
+                                    _wav_bytes(w.readframes(nframes), nch, sw, rate),
+                                    timeout=min(600.0, remaining)))
 
         raw: list[dict] = []
         lang = None
         step_frames = max(1, chunk_frames - rate)  # перекрытие 1 с на границах
         pos = 0
         while pos < nframes:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("ASR: исчерпан общий бюджет времени")
             take = min(chunk_frames, nframes - pos)
             w.setpos(pos)
             frames = w.readframes(take)
@@ -347,7 +360,8 @@ def _gigastt_chunks(wav: Path) -> dict:
             body = _wav_bytes(frames, nch, sw, rate)
             try:
                 payload = _retrofit_punctuation(
-                    _gigastt_post_retry(base, headers, model, body))
+                    _gigastt_post_retry(base, headers, model, body,
+                                        timeout=min(600.0, remaining)))
                 for s in payload.get("segments") or []:
                     raw.append(_shift_segment_time(s, offset))
                 lang = lang or payload.get("language")

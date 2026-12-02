@@ -404,13 +404,34 @@ def _job_task_running(r, job_id: int) -> bool:
     return False
 
 
+def _failed_job_recent(failed_job, max_age_min: float,
+                       now: dt.datetime | None = None) -> bool:
+    """Не рекьюить исторические failed-задачи прошлых попыток job'а."""
+    ts = (getattr(failed_job, "ended_at", None)
+          or getattr(failed_job, "enqueued_at", None))
+    if ts is None:
+        return False
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=dt.timezone.utc)
+    now = now or dt.datetime.now(dt.timezone.utc)
+    return (now - ts).total_seconds() <= max_age_min * 60.0
+
+
 def _requeue_failed(r, job_id: int) -> int:
     """P3-14: FailedJobRegistry никто не читал — упавшие RQ-задачи лежали
     там вечно, а job висел в processing. Находим failed-задачу конвейера по
     job_id и ставим в очередь снова (одна попытка; повторный пад вновь
-    попадёт сюда, до лимита перезапусков)."""
+    попадёт сюда, до лимита перезапусков).
+
+    Берём только задачи не старше PROCESSING_STALL_MIN: RQ хранит failed год,
+    и рекью старых run_orchestrate/run_join прошлых попыток запускал бы
+    параллельный конвейер поверх текущего."""
     from rq.job import Job
     from rq.registry import FailedJobRegistry
+    try:
+        max_age_min = float(settings.get("PROCESSING_STALL_MIN", "120") or 120)
+    except ValueError:
+        max_age_min = 120.0
     requeued = 0
     for name in CONVEYOR_QUEUES:
         try:
@@ -423,6 +444,8 @@ def _requeue_failed(r, job_id: int) -> int:
                 j = Job.fetch(jid, connection=r)
             except Exception:  # noqa: BLE001
                 reg.remove(jid)  # странно, но: задача исчезла — чистим ref
+                continue
+            if not _failed_job_recent(j, max_age_min):
                 continue
             if any(f in (j.func_name or "") for f in CONVEYOR_FUNCS) \
                     and list(j.args or [])[:1] == [job_id]:

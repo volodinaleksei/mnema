@@ -196,3 +196,17 @@ def test_transition_done_notifies_with_protocol_url(env, monkeypatch):
         assert data["protocol_url"] == f"http://example.internal:8000/protocols/{pid}"
         assert data["job_url"] == f"http://example.internal:8000/jobs/{job.id}"
         assert f"http://example.internal:8000/protocols/{pid}" in n.body
+
+
+def test_failed_job_recent_ignores_history():
+    import datetime as _dt
+    from types import SimpleNamespace
+    from mnema.core.pipeline import _failed_job_recent
+
+    now = _dt.datetime(2026, 1, 1, 12, 0, tzinfo=_dt.timezone.utc)
+    fresh = SimpleNamespace(ended_at=now - _dt.timedelta(minutes=10))
+    old = SimpleNamespace(ended_at=now - _dt.timedelta(hours=3))
+    unknown = SimpleNamespace(ended_at=None, enqueued_at=None)
+    assert _failed_job_recent(fresh, 120, now) is True
+    assert _failed_job_recent(old, 120, now) is False
+    assert _failed_job_recent(unknown, 120, now) is False

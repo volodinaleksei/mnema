@@ -105,6 +105,15 @@ def test_finished_already_processing_requeues(client, monkeypatch):
     assert calls and calls[0][0][0] == "prep"
 
 
+def test_job_rename_returns_json_not_html(client):
+    jid = client.post("/api/jobs", json={"meeting_id": "111222339"}).json()["id"]
+    payload = "<img src=x onerror=alert(1)>"
+    r = client.post(f"/jobs/{jid}/rename", data={"topic": payload})
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("application/json")
+    assert r.json()["topic"] == payload
+
+
 def test_create_job_from_raw_meeting_id_keeps_join_link_empty(client):
     """UI разрешает вводить номер встречи: он не должен попадать в
     join_link как есть (web-bot тогда делает page.goto('123456789'))."""

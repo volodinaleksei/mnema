@@ -191,7 +191,7 @@ async def web_job_rename(jid: int, request: Request):
     job = rename_job(jid, topic)
     if job is None:
         raise HTTPException(404)
-    return HTMLResponse(job.topic)
+    return JSONResponse({"ok": True, "topic": job.topic})
 
 
 @router.post("/jobs/{jid}/update")

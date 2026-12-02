@@ -301,10 +301,15 @@ def api_jobs(status: str | None = None):
 
 @app.post("/api/jobs")
 def api_create_job(body: JobIn):
-    job = create_job(meeting_link=body.meeting_link, meeting_id=body.meeting_id,
-                     pwd=body.pwd, topic=body.topic or "",
-                     start_at=body.start_at,
-                     duration_max_min=body.duration_max_min)
+    try:
+        job = create_job(meeting_link=body.meeting_link, meeting_id=body.meeting_id,
+                         pwd=body.pwd, topic=body.topic or "",
+                         start_at=body.start_at,
+                         duration_max_min=body.duration_max_min)
+    except ValueError as e:
+        # валидация create_job (нет ссылки/UID, end_at <= start_at и т.п.) —
+        # ошибка клиента, а не 500
+        raise HTTPException(400, str(e))
     return {"id": job.id, "status": job.status}
 
 
@@ -2116,21 +2121,6 @@ def web_voices(request: Request):
         "request": request, "profiles": profiles})
 
 
-CSRF_COOKIE = "mnema_csrf"
-
-
-def _csrf_token(request: Request) -> str:
-    import secrets
-    return request.cookies.get(CSRF_COOKIE) or secrets.token_urlsafe(32)
-
-
-def _csrf_ok(request: Request, form) -> bool:
-    import secrets
-    cookie = request.cookies.get(CSRF_COOKIE, "")
-    supplied = str(form.get("csrf", ""))
-    return bool(cookie and supplied and secrets.compare_digest(cookie, supplied))
-
-
 def _recent_settings_audit(limit: int = 50):
     with get_session() as s:
         return s.scalars(select(SettingsAudit)
@@ -2149,7 +2139,7 @@ def _render_settings(request: Request, status_code: int = 200,
         "errors": errors or [], "ok": ok, "draft": draft or {},
         "audit": _recent_settings_audit()})
     resp.status_code = status_code
-    resp.set_cookie(CSRF_COOKIE, token, httponly=True, samesite="lax",
+    resp.set_cookie(CSRF_COOKIE, token, httponly=False, samesite="lax",
                     secure=(request.url.scheme == "https"))
     return resp
 

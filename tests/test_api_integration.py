@@ -97,6 +97,19 @@ def test_create_job_from_raw_meeting_id_keeps_join_link_empty(client):
         assert job.join_link is None
 
 
+def test_create_job_requires_link_or_id(client):
+    """Аудит 12.2026: create_job кидает ValueError на пустом входе —
+    REST-роут должен отдавать 400, а не 500."""
+    r = client.post("/api/jobs", json={"topic": "X"})
+    assert r.status_code == 400
+    assert "meeting_link" in r.json()["detail"]
+
+
+def test_create_job_rejects_garbage_link(client):
+    r = client.post("/api/jobs", json={"meeting_link": "not a zoom link"})
+    assert r.status_code == 400
+
+
 def test_job_lifecycle_events(client):
     jid = client.post("/api/jobs", json={
         "meeting_id": "123456789", "topic": "T"}).json()["id"]
@@ -112,7 +125,8 @@ def test_job_lifecycle_events(client):
 def test_invalid_status_transition_rejected(client):
     jid = client.post("/api/jobs", json={"meeting_id": "222333444"}).json()["id"]
     r = client.post(f"/api/jobs/{jid}/status", json={"status": "done"})
-    assert r.status_code >= 400  # scheduled -> done не допустимо
+    assert r.status_code == 409  # scheduled -> done не допустимо (docs/api.md)
+    assert "detail" in r.json()
 
 
 def test_cancel_scheduled(client):
@@ -677,6 +691,23 @@ def test_review_create_new_makes_voice_profile(client):
         assert seg.needs_review is False
 
 
+def _pyannote_embedding_cached() -> bool:
+    """Тест требует живой gated-модули pyannote/embedding (аудит 12.2026):
+    без HF_TOKEN/сети на чистой машине он падал или уходил в сеть на 19 c.
+    Skip при отсутствии модели в локальном HF-кэше (network-off политика
+    тестов этого репо)."""
+    try:
+        from huggingface_hub import try_to_load_from_cache
+    except Exception:  # noqa: BLE001 — нет huggingface_hub: бэкенда нет
+        return False
+    for fn in ("pytorch_model.bin", "model.safetensors"):
+        if try_to_load_from_cache("pyannote/embedding", filename=fn) is not None:
+            return True
+    return False
+
+
+@pytest.mark.skipif(not _pyannote_embedding_cached(),
+                    reason="pyannote/embedding не в локальном HF-кэше")
 def test_review_create_new_embeds_cluster(client):
     """Новый профиль получает embedding кластера, иначе он никогда не сматчится."""
     from sqlalchemy import select

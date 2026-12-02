@@ -19,6 +19,10 @@ REST API сервиса `api` (FastAPI). Реализация: `mnema/api/main.p
   игнорируется — файл отдаётся целиком (`200`).
 - Ошибки: `404` — объект не найден, `409` — недопустимое состояние/переход,
   `400`/`422` — некорректные данные, `413` — превышен лимит размера.
+- CSRF (12.2026): значим только для запросов с cookie-сессией `mnema_token`
+  (браузер UI) — требуется same-origin (`Origin`/`Referer`) или заголовок
+  `X-CSRF-Token` против cookie `mnema_csrf` (double-submit). Клиенты с
+  `X-API-Key`/`Bearer` и запросы без cookie сессии — без CSRF-проверки.
 - Если на сервере задан `API_TOKEN` — все маршруты (кроме изъятий) требуют
   ключ; см. «Авторизация». В Swagger UI (`/docs`) ключ вводится через
   Authorize (ApiKeyAuth / Bearer / cookie).
@@ -106,6 +110,9 @@ REST API сервиса `api` (FastAPI). Реализация: `mnema/api/main.p
 `start_at = null` — немедленный запуск (внешние встречи).
 
 Ответ: `{"id": 1, "status": "scheduled"}`
+
+Ошибки: `400` — нет ни `meeting_link`, ни `meeting_id`; ссылка не разобрана
+как Zoom; дубликат ics-UID (`detail` — причина).
 
 ### `GET /api/jobs/{jid}`
 

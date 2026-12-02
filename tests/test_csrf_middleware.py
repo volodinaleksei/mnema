@@ -1,0 +1,132 @@
+"""CSRF-защита браузерной сессии (аудит 12.2026).
+
+Политика mnema/api/main.py: CSRF значим только для запросов с cookie
+mnema_token (сессия оператора). Для них требуется same-origin (Origin/Referer)
+или double-submit cookie mnema_csrf против X-CSRF-Token/hidden-поля csrf.
+Клиенты с X-API-Key/Bearer и запросы без cookie сессии проходят как есть.
+"""
+import os
+
+import pytest
+from sqlalchemy import StaticPool, create_engine
+
+os.environ.setdefault("ZOOM_PROFILE_DIR", "/tmp/test-zp")
+os.environ.setdefault("SMTP_HOST", "localhost")
+os.environ.setdefault("NOTIFY_EMAIL_TO", "ops@example.ru")
+os.environ.setdefault("DATA_DIR", "/tmp/test-data")
+os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema-csrf.sqlite")
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")
+os.environ["LLM_BASE_URL"] = ""
+os.environ["ASR_BASE_URL"] = ""
+
+TOKEN = "sekrit-token"
+
+
+@pytest.fixture()
+def web(tmp_path, monkeypatch):
+    engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
+                           connect_args={"check_same_thread": False})
+    from mnema.core.db import Base, set_engine_for_test
+    import mnema.core.models  # регистрация таблиц
+    Base.metadata.create_all(engine)
+    set_engine_for_test(engine)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ARCHIVE_DIR", str(tmp_path / "archive"))
+    from fastapi.testclient import TestClient
+    from mnema.api.main import app
+    with TestClient(app) as c:
+        yield c
+
+
+def session(c, csrf=None):
+    """Сымитировать сессию оператора: cookie mnema_token (+ mnema_csrf)."""
+    c.cookies.set("mnema_token", TOKEN)
+    if csrf:
+        c.cookies.set("mnema_csrf", csrf)
+
+
+VALID_LINK = "https://zoom.us/my/corp.gold?pwd=abc.1"
+
+
+def _add(c, headers=None, **extra):
+    data = {"title": "X", "meeting_link": VALID_LINK}
+    data.update(extra)
+    return c.post("/presets/add", data=data, headers=headers or {},
+                  follow_redirects=False)
+
+
+def test_get_distributes_csrf_cookie(web):
+    r = web.get("/")
+    assert r.status_code == 200
+    assert "mnema_csrf=" in r.headers.get("set-cookie", "")
+
+
+def test_cross_origin_form_post_rejected(web):
+    session(web)
+    r = _add(web, headers={"Origin": "http://evil.example"})
+    assert r.status_code == 403
+
+
+def test_same_origin_form_post_allowed(web):
+    session(web)
+    r = _add(web, headers={"Origin": "http://testserver"})
+    assert r.status_code == 303
+
+
+def test_referer_falls_back_for_origin_less(web):
+    session(web)
+    r = _add(web, headers={"Referer": "http://testserver/jobs"})
+    assert r.status_code == 303
+
+
+def test_cross_site_referer_rejected(web):
+    session(web)
+    r = _add(web, headers={"Referer": "http://evil.example/form"})
+    assert r.status_code == 403
+
+
+def test_no_origin_no_token_rejected(web):
+    session(web)
+    assert _add(web).status_code == 403
+
+
+def test_double_submit_header_allowed(web):
+    session(web, csrf="abc123")
+    assert _add(web, headers={"X-CSRF-Token": "abc123"}).status_code == 303
+
+
+def test_double_submit_mismatched_rejected(web):
+    session(web, csrf="abc123")
+    r = _add(web, headers={"X-CSRF-Token": "other"})
+    assert r.status_code == 403
+
+
+def test_without_session_cookie_not_enforced(web):
+    # curl/web-bot/тесты: нет cookie сессии — CSRF-проверка не применяется
+    assert _add(web).status_code == 303
+
+
+def test_api_key_header_exempts_csrf(web):
+    session(web)
+    r = _add(web, headers={"Origin": "http://evil.example", "X-API-Key": "k"})
+    assert r.status_code == 303
+
+
+def test_api_post_with_session_cross_origin_rejected(web):
+    session(web)
+    r = web.post("/api/jobs", json={"topic": "T", "meeting_link": VALID_LINK},
+                 headers={"Origin": "http://evil.example"})
+    assert r.status_code == 403
+
+
+def test_api_post_with_session_double_submit_allowed(web):
+    session(web, csrf="abc123")
+    r = web.post("/api/jobs", json={"topic": "T", "meeting_link": VALID_LINK},
+                 headers={"X-CSRF-Token": "abc123"})
+    assert r.status_code != 403
+
+
+def test_confirm_end_exempt_from_csrf(web):
+    # /confirm-end/ самодостаточен (уникальный token в ссылке) — без CSRF
+    r = web.post("/confirm-end/whatever")
+    assert r.status_code != 403

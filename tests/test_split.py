@@ -84,12 +84,20 @@ def _stub_llm_ok(monkeypatch):
 
 
 def _stub_media(monkeypatch):
-    """media_slice без ffmpeg (wav/mp3 — детекция не требует реального слайса)."""
+    """media_slice без ffmpeg: wav — валидный короткий PCM, mp3 — заглушка."""
     import mnema.core.audio as au
     from pathlib import Path
+    import wave
 
     def fake(src, t0, t1, dst):
-        Path(dst).write_bytes(b"slice")
+        if str(dst).lower().endswith(".wav"):
+            with wave.open(str(dst), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(16000)
+                w.writeframes(b"\0\0" * 1600)
+        else:
+            Path(dst).write_bytes(b"slice")
     monkeypatch.setattr(au, "media_slice", fake)
 
 
@@ -917,3 +925,40 @@ def test_slice_duration_uses_mp3_when_wav_absent(tmp_path, monkeypatch):
     p["mp3"].write_bytes(b"ID3")
     monkeypatch.setattr(audio, "ffprobe_duration", lambda path: 12.5)
     assert _slice_duration(p, ("mp3",)) == 12.5
+
+
+def test_slice_audio_rejects_header_only_wav(tmp_path, monkeypatch):
+    from mnema.core import audio
+    from mnema.core.split import _slice_audio
+    src = tmp_path / "src.wav"
+    dst = tmp_path / "dst.wav"
+    src.write_bytes(b"RIFF" + b"\0" * 100)
+
+    def fake_slice(s, lo, hi, out):
+        with wave.open(str(out), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+
+    monkeypatch.setattr(audio, "media_slice", fake_slice)
+    assert _slice_audio(1, src, dst, 0.0, 1.0) is False
+    assert not dst.exists()
+
+
+def test_split_updates_parent_ended_ts(env, monkeypatch):
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    _stub_llm_ok(monkeypatch)
+    _stub_media(monkeypatch)
+    jid = _mk_job(segs_count=60, duration_s=120.0)
+    _audio_file(jid)
+    _stub_detect(monkeypatch, [{"t": 2750.0, "confidence": 0.9,
+                                "topic_after": "Вторая"}])
+    sp.split_job(jid)
+    with get_session() as s:
+        job = s.get(Job, jid)
+        expected = job.start_at.replace(tzinfo=dt.timezone.utc) + dt.timedelta(seconds=2760)
+        assert job.ended_ts is not None
+        actual = job.ended_ts.replace(tzinfo=dt.timezone.utc) if job.ended_ts.tzinfo is None else job.ended_ts
+        assert actual == expected

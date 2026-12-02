@@ -299,10 +299,15 @@ def _slice_audio(job_id: int, src: Path, dst: Path, lo: float, hi: float) -> boo
     tmp = Path(tmp_name)
     try:
         media_slice(src, lo, hi, tmp)
+        if dst.suffix.lower() == ".wav":
+            from .audio import wav_duration_s
+            if wav_duration_s(tmp) <= 0:
+                raise RuntimeError("пустой WAV-слайс (только заголовок)")
         shutil.move(str(tmp), str(dst))
         return True
     except Exception as e:  # noqa: BLE001 — аудио не роняет разделение
         tmp.unlink(missing_ok=True)
+        dst.unlink(missing_ok=True)
         _event(job_id, "split_audio_error",
                f"{dst.name}: {str(e)[:300]}")
         return False
@@ -529,6 +534,12 @@ def split_job(job_id: int) -> list[int]:
         with get_session() as s:
             job = s.get(Job, job_id)
             if job is not None:
+                if parent_got:
+                    base = job.started_ts or job.start_at
+                    if base is not None:
+                        if base.tzinfo is None:
+                            base = base.replace(tzinfo=dt.timezone.utc)
+                        job.ended_ts = base + dt.timedelta(seconds=b1)
                 job.diar_turns = _clip_turns(parent_turns, 0.0, b1)
                 job.split_json = {
                     "boundaries": [{"t": float(bb["t"]),

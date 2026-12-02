@@ -267,12 +267,12 @@ async def web_import_ics(file: UploadFile = File(...)):
     text = raw.decode("utf-8", errors="replace")
     # parse + N*(create_job+scheduler add) — тяжёлый синхронный код: внешний,
     # чтобы не блокировать event loop на все htmx-опросы
-    from ..core.scheduler import parse_ics
+    from ..core.scheduler import import_ics, parse_ics
     try:
-        await run_in_threadpool(parse_ics, text)
+        events = await run_in_threadpool(parse_ics, text)
     except Exception:  # noqa: BLE001 — битый календарь = 400, а не 500
         raise HTTPException(400, "Некорректный файл .ics") from None
-    n = await run_in_threadpool(import_ics, text)
+    n = await run_in_threadpool(import_ics, text, events)
     return {"imported": n}
 
 

@@ -320,10 +320,13 @@ def maintenance_job() -> None:
         log.exception("retry_pending_exports failed")
 
 
-def import_ics(text: str) -> int:
+def import_ics(text: str, events: list[dict] | None = None) -> int:
     """Import VEVENT'ов в Job'ы. P3-17: события с UID, который уже в БД,
     пропускаются (dedup) — повесь один календарь два раза и не получи
-    дублей. Без UID (редкий generators) — как раньше, создаётся."""
+    дублей. Без UID (редкий generators) — как раньше, создаётся.
+
+    events — уже разобранный parse_ics(text) (роут валидирует файл заранее
+    и не парсит его второй раз)."""
     from .jobs_api import create_job
     from sqlalchemy import select as _select
     from .models import Job
@@ -332,7 +335,7 @@ def import_ics(text: str) -> int:
             _select(Job.ics_uid).where(Job.ics_uid.is_not(None)))}
     count = 0
     skipped = 0
-    for ev in parse_ics(text):
+    for ev in (parse_ics(text) if events is None else events):
         uid = (ev.get("uid") or "").strip() or None
         if uid and uid in known_uids:
             skipped += 1

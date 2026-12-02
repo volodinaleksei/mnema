@@ -351,3 +351,17 @@ def test_gc_stale_uploads_drops_upload_lock(client, monkeypatch):
     assert lock.exists()
     assert gc_stale_uploads(max_age_hours=24) == 1
     assert not lock.exists()
+
+
+def test_upload_concurrency_cap(client, monkeypatch):
+    monkeypatch.setenv("UPLOAD_MAX_CONCURRENT", "2")
+    monkeypatch.setenv("UPLOAD_MAX_GB", "1")
+    for i in range(2):
+        r = client.post("/api/uploads", json={
+            "filename": f"a{i}.mp4", "bytes_total": 100,
+            "topic": f"T{i}"})
+        assert r.status_code == 200
+    r = client.post("/api/uploads", json={
+        "filename": "third.mp4", "bytes_total": 100, "topic": "T3"})
+    assert r.status_code == 400
+    assert "одновременных" in r.json()["detail"]

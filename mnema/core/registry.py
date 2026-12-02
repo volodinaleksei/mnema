@@ -120,6 +120,9 @@ REGISTRY: tuple[Block, ...] = (
             readers="api (uploads)", when="P2-11: место проверяется с запасом на N "
             "параллельных загрузок",
             if_empty="2"),
+        Key("UPLOAD_MAX_CONCURRENT", DEFAULTED, "4",
+            readers="api (uploads)", when="потолок одновременных архивных загрузок",
+            if_empty="4"),
         Key("NOTIFY_MAX_ATTEMPTS", DEFAULTED, "5",
             readers="notifier", when="P2-9: попыток SMTP перед статусом 'error'",
             if_empty="5"),

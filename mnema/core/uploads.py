@@ -113,6 +113,18 @@ def _media_ext(filename: str) -> str | None:
     return ext if ext in MEDIA_EXTENSIONS else None
 
 
+def max_concurrent_uploads() -> int:
+    try:
+        return max(1, int(settings.get("UPLOAD_MAX_CONCURRENT", "4") or 4))
+    except ValueError:
+        return 4
+
+
+def _active_uploads_count(s) -> int:
+    return len(s.scalars(select(Upload).where(
+        Upload.status.in_(("pending", "uploading")))).all())
+
+
 def create_upload(*, filename: str, bytes_total: int | None = None,
                   job_id: int | None = None, topic: str = "",
                   meeting_date: dt.datetime | None = None,
@@ -147,6 +159,10 @@ def create_upload(*, filename: str, bytes_total: int | None = None,
             if active is not None:
                 raise ValueError("Для этой встречи уже идёт загрузка")
         else:
+            if _active_uploads_count(s) >= max_concurrent_uploads():
+                raise ValueError(
+                    "Слишком много одновременных загрузок; "
+                    "дождитесь завершения текущих")
             if meeting_date is not None and meeting_date.tzinfo is None:
                 from .tz import local_to_utc
                 meeting_date = local_to_utc(meeting_date)

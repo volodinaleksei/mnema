@@ -249,6 +249,8 @@ SPECS: tuple[Spec, ...] = (
        help="Встреча старше окна не запускается после простоя/рестарта"),
     _s("UPLOAD_CONCURRENT_RESERVE", "core", "int", label="Запас места под загрузки",
        minimum=0),
+    _s("UPLOAD_MAX_CONCURRENT", "core", "int", label="Одновременных загрузок",
+       minimum=1),
     _s("BOT_PREJOIN_SECONDS", "core", "int", label="Вход за N секунд до старта",
        minimum=0, reload="restart_web_bot",
        help="Планировщик берёт сразу, web-bot — после рестарта"),

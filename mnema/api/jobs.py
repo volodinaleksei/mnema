@@ -146,17 +146,8 @@ def api_job_event(jid: int, body: EventIn):
 
 @router.post("/api/jobs/{jid}/status")
 def api_job_status(jid: int, body: StatusIn):
-    if body.attempts is not None:
-        with get_session() as s:
-            j = s.get(Job, jid)
-            if j is None:
-                raise HTTPException(404)
-            j.join_attempts = body.attempts
-            s.commit()
-    # идемпотентность по status: retry после сетевого таймаута (web-bot уже
-    # доставил) не должен давать 409 — клиент не различает 'уже применено'
-    # от 'запрещённый переход'. attempts применён выше только если job
-    # существует; переход — ниже.
+    # attempts применяется тем же условным UPDATE, что и статус: недопустимый
+    # переход не должен оставлять побочную запись.
     with get_session() as s:
         j = s.get(Job, jid)
         if j is None:
@@ -167,7 +158,8 @@ def api_job_status(jid: int, body: StatusIn):
     try:
         transition(jid, body.status, fail_reason=body.fail_reason, error=body.error,
                    event=f"status:{body.status}",
-                   screenshot_path=safe_screenshot_path(body.screenshot_path))
+                   screenshot_path=safe_screenshot_path(body.screenshot_path),
+                   attempts=body.attempts)
     except TransitionRace as e:
         raise HTTPException(409, str(e))
     except ValueError as e:

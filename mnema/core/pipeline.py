@@ -64,7 +64,8 @@ def _check_transition(cur: str, new_status: str, attempt: int) -> None:
 def transition(job_id: int, new_status: str, *, error: str | None = None,
                fail_reason: str | None = None, event: str | None = None,
                notify: bool = True,
-               screenshot_path: str | None = None) -> Job:
+               screenshot_path: str | None = None,
+               attempts: int | None = None) -> Job:
     from sqlalchemy import update
     # TOCTOU-гонку (check-then-act в одной транзакции виден snapshot, но
     # второй коммит перетрёт первый) закрываем условным UPDATE ... WHERE
@@ -82,6 +83,8 @@ def transition(job_id: int, new_status: str, *, error: str | None = None,
                 sets["error"] = error
             if fail_reason:
                 sets["fail_reason"] = fail_reason
+            if attempts is not None:
+                sets["join_attempts"] = attempts
             now = dt.datetime.now(dt.timezone.utc)
             if new_status == "recording" and job.started_ts is None:
                 sets["started_ts"] = now

@@ -1559,3 +1559,14 @@ def test_alert_dedup_key_cannot_suppress_other_notifications(client):
     with get_session() as s:
         n = s.get(Notification, r.json()["queued"])
         assert n.dedup_key.startswith("alert:global:")
+
+
+def test_status_attempts_not_written_on_invalid_transition(client):
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    jid = client.post("/api/jobs", json={"meeting_id": "9814832991"}).json()["id"]
+    r = client.post(f"/api/jobs/{jid}/status",
+                    json={"status": "done", "attempts": 7})
+    assert r.status_code == 409
+    with get_session() as s:
+        assert s.get(Job, jid).join_attempts == 0

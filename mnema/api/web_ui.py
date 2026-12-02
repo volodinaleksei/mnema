@@ -8,7 +8,7 @@ from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from ..core.capabilities import capability_status
 from ..core.db import get_session
@@ -390,15 +390,18 @@ def web_reviews(request: Request, job_id: int | None = None):
         review_job_ids = {r.job_id for r in pending}
         jobs = ({j.id: j for j in s.scalars(select(Job).where(
             Job.id.in_(review_job_ids))).all()} if review_job_ids else {})
-        # эталонные фрагменты: по сегменту на кластеры
-        refsegs = {}
-        for r in pending:
-            seg = s.scalars(select(Segment).where(
-                Segment.job_id == r.job_id,
-                Segment.speaker_id == r.cluster_label,
-                Segment.excluded.is_(False))
-                .order_by(Segment.t_start))
-            refsegs[r.id] = list(seg)
+        # эталонные фрагменты: один запрос на все пары (job_id, cluster_label)
+        pairs = {(r.job_id, r.cluster_label) for r in pending}
+        grouped: dict[tuple[int, str], list[Segment]] = {p: [] for p in pairs}
+        if pairs:
+            conds = [and_(Segment.job_id == jid, Segment.speaker_id == label)
+                     for jid, label in pairs]
+            for seg in s.scalars(select(Segment).where(
+                    or_(*conds), Segment.excluded.is_(False)
+                    ).order_by(Segment.t_start)).all():
+                grouped[(seg.job_id, seg.speaker_id)].append(seg)
+        refsegs = {r.id: grouped.get((r.job_id, r.cluster_label), [])
+                   for r in pending}
     return templates.TemplateResponse(request, "reviews.html", {
         "request": request, "pending": pending, "profiles": profiles,
         "jobs": jobs, "refsegs": refsegs, "job_id": job_id})

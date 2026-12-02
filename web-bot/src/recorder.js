@@ -13,6 +13,7 @@ import { segKey, MIN_SEGMENT_BYTES } from "./seg_key.js";
 import { finalize } from "./salvage.js";
 import { chunkWritePlan, writeAllSync } from "./record_guard.js";
 import { redactUrl, redactText } from "./redact.js";
+import { cooldownAllowed } from "./alert_cooldown.js";
 import {
   END_CONTROL_SRC, LEAVE_SRCS, LEAVE_DIALOG_SRCS, EXIT_DIALOG_SRCS,
   MIC_CANDIDATE_SRC, MIC_MUTED_SRC, MIC_ACTIVE_SRC, MIC_MUTED_ICON_SRC,
@@ -940,14 +941,12 @@ async function waitForLeaveButton(page, deadlineMs, onEvent = () => {}) {
 // встреча с капчей глушила алерты всех последующих, и оператор никогда
 // не узнавал о новых запросах. Rate-limit (один alert на CAPTCHA_ALERT_COOLDOWN)
 // сохраняет замысел anti-flood, но позволяет сигналить снова.
-let captchaAlertTs = 0;
-function captchaAlertAllowed() {
+const captchaAlertTs = new Map();
+function captchaAlertAllowed(jobId = null) {
   const cooldownMin = parseInt(process.env.CAPTCHA_ALERT_COOLDOWN_MIN || "60", 10);
   const cd = Number.isFinite(cooldownMin) && cooldownMin > 0 ? cooldownMin : 60;
-  const now = Date.now();
-  if (now - captchaAlertTs < cd * 60000) return false;
-  captchaAlertTs = now;
-  return true;
+  return cooldownAllowed(captchaAlertTs, jobId == null ? "global" : String(jobId),
+                         cd * 60000);
 }
 async function waitForLeaveOrCaptcha(page, deadlineMs, cfg, onEvent, vnc = null, jobId = null) {
   const waitMs = (cfg.captchaWaitMin || 15) * 60 * 1000;
@@ -969,7 +968,7 @@ async function waitForLeaveOrCaptcha(page, deadlineMs, cfg, onEvent, vnc = null,
         waitingSignaled = true;
         onEvent("waiting_room",
           "Zoom: вы в зале ожидания — ведите встречу вручную или отмените");
-        if (captchaAlertAllowed())
+        if (captchaAlertAllowed(jobId))
           alertOperator("Бот в зале ожидания Zoom",
             "Бот попал в зал ожидания (waiting room) — хост не пускает. " +
             (vnc ? `Запустите его через noVNC :${publicVncPort(cfg, vnc.slot)} ` : "") +
@@ -983,7 +982,7 @@ async function waitForLeaveOrCaptcha(page, deadlineMs, cfg, onEvent, vnc = null,
           const portHint = String(publicVncPort(cfg, vnc.slot));
           onEvent("captcha",
             `reCAPTCHA на Join — нужен ручной проход через noVNC :${portHint}`);
-          if (captchaAlertAllowed()) {
+          if (captchaAlertAllowed(jobId)) {
             alertOperator("reCAPTCHA при входе в встречу",
               `Откройте noVNC :${portHint} (Connect) и пройдите капчу в окне Zoom. ` +
               `Автоматизация капчи запрещена (§12).`,
@@ -996,7 +995,7 @@ async function waitForLeaveOrCaptcha(page, deadlineMs, cfg, onEvent, vnc = null,
           onEvent("captcha",
             "reCAPTCHA на Join, но индивидуальный экран VNC нет (слотов не хватило" +
             " или отказ стека) — запись идёт headless, капчу пройти нечем");
-          if (captchaAlertAllowed()) {
+          if (captchaAlertAllowed(jobId)) {
             alertOperator("reCAPTCHA без VNC-экрана",
               "Встреча столкнулась с reCAPTCHA, но свободных VNC-слотов нет " +
               "(или не поднялся дисплей): запись идёт headless и продолжится " +

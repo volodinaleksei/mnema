@@ -16,3 +16,17 @@ guard_should_stop() {
     [ "$force" = "1" ] && return 1
     return 0
 }
+
+# guard_valid_target <value>
+#   Строгая валидация значений, которые deploy-gpu.sh подставляет ЛОКАЛЬНО
+#   в текст heredoc, исполняемого по `ssh bash -s` (DEST_DIR, BRANCH,
+#   FORCE_DEPLOY, имя bundle). git check-ref-format пропускает имена веток
+#   вида `$(id)` — без этой проверки конструкция выполнится на сервере.
+#   Разрешены только [A-Za-z0-9._/-]; всё остальное (в т.ч. пустое) — нет.
+#   Возврат: 0 — допустимо, 1 — нет.
+guard_valid_target() {
+    case "$1" in
+        ''|*[!A-Za-z0-9._/-]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}

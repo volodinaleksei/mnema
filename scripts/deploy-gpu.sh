@@ -95,6 +95,19 @@ BUNDLE_NAME="mnema-deploy-$(date +%Y%m%d-%H%M%S).bundle"
 LOCAL_BUNDLE="/tmp/$BUNDLE_NAME"
 trap 'rm -f "$LOCAL_BUNDLE"' EXIT
 
+# Аудит 12.2026: DEST_DIR, BRANCH, FORCE_DEPLOY и имя bundle ниже подставляются
+# ЛОКАЛЬНО в текст heredoc (`ssh bash -s`), т.е. выполняются на сервере.
+# git check-ref-format пропускает имена вида `$(id)`; проверяем строгий набор
+# символов у всех четырёх значений до любых действий.
+for _v in "$DEST_DIR" "$BRANCH" "${FORCE_DEPLOY:-0}" "$BUNDLE_NAME"; do
+    if ! guard_valid_target "$_v"; then
+        echo "ERROR: недопустимое значение '$_v' — разрешены только" \
+             "символы [A-Za-z0-9._/-] (защита от инъекции в удалённый heredoc)." >&2
+        exit 1
+    fi
+done
+unset _v
+
 echo "==> Bundle ветки $BRANCH @ $COMMIT..."
 git -C "$REPO_DIR" bundle create "$LOCAL_BUNDLE" "$BRANCH"
 

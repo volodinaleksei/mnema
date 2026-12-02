@@ -117,3 +117,48 @@ def test_guard_unknown_state_blocks_deploy():
 def test_guard_unknown_state_allowed_only_with_force():
     for rc in ("2", "3", "127"):
         assert should_stop(rc, "1") is False, rc
+
+
+# --- валидация значений для удалённого heredoc deploy-gpu.sh ----------------
+
+def valid_target(value: str) -> bool:
+    res = subprocess.run(
+        ["bash", "-c",
+         '. "%s"; guard_valid_target "$1"' % GUARD_LIB, "--", value],
+        capture_output=True, text=True,
+    )
+    assert res.returncode in (0, 1), res.stderr
+    return res.returncode == 0
+
+
+def test_guard_valid_target_accepts_safe_values():
+    for v in ("/srv/mnema", "main", "feat/x", "mnema-deploy-20261202-120000.bundle",
+              "0", "1", "v1.2-beta_3"):
+        assert valid_target(v) is True, v
+
+
+def test_guard_valid_target_rejects_injection_vectors():
+    for v in ("$(id)", "`id`", "a;b", "/data; rm -rf /", "x y", "a'b", 'a"b',
+              "$DEST_DIR", "", "main\nextra"):
+        assert valid_target(v) is False, v
+
+
+def test_deploy_gpu_script_validates_heredoc_values():
+    # все значения, подставляемые локально в удалённый heredoc, проходят guard_valid_target
+    root = Path(__file__).resolve().parent.parent
+    script = root / "scripts" / "deploy-gpu.sh"
+    text = script.read_text(encoding="utf-8")
+    assert "guard_valid_target" in text
+    for var in ("$DEST_DIR", "$BRANCH", "${FORCE_DEPLOY:-0}", "$BUNDLE_NAME"):
+        assert var in text.split("guard_valid_target", 1)[1], var
+
+
+def test_deploy_scripts_are_valid_bash():
+    # bash -n: синтаксис обоих скриптов не сломался после правок
+    root = Path(__file__).resolve().parent.parent
+    for name in ("deploy-gpu.sh", "deploy-guard-lib.sh", "check-active-jobs.sh"):
+        res = subprocess.run(
+            ["bash", "-n", str(root / "scripts" / name)],
+            capture_output=True, text=True,
+        )
+        assert res.returncode == 0, "%s: %s" % (name, res.stderr)

@@ -67,3 +67,45 @@ def test_prep_zero_vad_segments_raises(db, monkeypatch):
     monkeypatch.setattr(vad, "segment_speech", lambda wav: [])
     with pytest.raises(RuntimeError, match="VAD"):
         tasks.run_prep(jid)
+
+
+def test_ensure_mp3_rebuilds_truncated_file(tmp_path, monkeypatch):
+    from mnema.core import audio
+    from mnema.worker import tasks
+
+    wav = tmp_path / "meeting.wav"
+    mp3 = tmp_path / "meeting.mp3"
+    raw = tmp_path / "raw.webm"
+    wav.write_bytes(b"RIFF" + b"\0" * 100)
+    mp3.write_bytes(b"broken")
+    raw.write_bytes(b"webm")
+
+    monkeypatch.setattr(audio, "wav_duration_s", lambda p: 100.0)
+    monkeypatch.setattr(audio, "ffprobe_duration", lambda p: 1.0)
+    called = []
+
+    def fake_webm(src, dst):
+        called.append(src)
+        dst.write_bytes(b"good")
+        return True
+
+    monkeypatch.setattr(audio, "webm_to_mp3", fake_webm)
+    tasks._ensure_mp3({"wav": wav, "mp3": mp3}, raw)
+    assert called == [raw]
+    assert mp3.read_bytes() == b"good"
+
+
+def test_ensure_mp3_keeps_complete_file(tmp_path, monkeypatch):
+    from mnema.core import audio
+    from mnema.worker import tasks
+
+    wav = tmp_path / "meeting.wav"
+    mp3 = tmp_path / "meeting.mp3"
+    raw = tmp_path / "raw.webm"
+    wav.write_bytes(b"RIFF" + b"\0" * 100)
+    mp3.write_bytes(b"good")
+    raw.write_bytes(b"webm")
+    monkeypatch.setattr(audio, "wav_duration_s", lambda p: 100.0)
+    monkeypatch.setattr(audio, "ffprobe_duration", lambda p: 100.0)
+    tasks._ensure_mp3({"wav": wav, "mp3": mp3}, raw)
+    assert mp3.read_bytes() == b"good"

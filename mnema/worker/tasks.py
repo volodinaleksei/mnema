@@ -350,6 +350,31 @@ def _wav_looks_complete(wav: Path, raw_dur_s: float) -> bool:
     return got >= raw_dur_s * 0.8
 
 
+def _ensure_mp3(p: dict, raw: Path) -> None:
+    """Досоздать отсутствующий/обрезанный mp3 при уже готовом wav.
+
+    Раньше ранний return «wav полный» не проверял mp3: после kill посреди
+    кодирования оставался усечённый meeting.mp3, и ссылка в письме вела на
+    битый файл."""
+    mp3 = p["mp3"]
+    from ..core.audio import (ffprobe_duration, media_to_mp3, wav_duration_s,
+                              webm_to_mp3)
+    if mp3.exists() and mp3.stat().st_size > 0:
+        want = wav_duration_s(p["wav"])
+        got = ffprobe_duration(mp3)
+        if want <= 0 or got >= want * 0.8:
+            return
+        log.warning("job mp3 truncated (%.0f s vs %.0f s) — rebuilding",
+                    got, want)
+        mp3.unlink(missing_ok=True)
+    if raw.suffix.lower() == ".webm":
+        ok = webm_to_mp3(raw, mp3) or _wav_to_mp3(p)
+    else:
+        ok = media_to_mp3(raw, mp3) or _wav_to_mp3(p)
+    if not ok:
+        log.warning("mp3 encoder unavailable — serving wav/webm instead")
+
+
 def _prepare_wav(job_id: int, p: dict) -> None:
     """Исходник (webm-запись или архивный видео/audio) -> wav/mp3 (FT-6 + FT-41).
 
@@ -366,6 +391,7 @@ def _prepare_wav(job_id: int, p: dict) -> None:
         raw_dur = (ffprobe_duration(raw) if raw.suffix.lower() != ".webm"
                    else decoded_duration_s(raw))
         if _wav_looks_complete(p["wav"], raw_dur):
+            _ensure_mp3(p, raw)
             return
         log.warning("job %s: wav truncated (%.0f s vs ~%.0f s) — rebuilding",
                     job_id, wav_duration_s(p["wav"]), raw_dur)

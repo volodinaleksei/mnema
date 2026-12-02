@@ -157,26 +157,37 @@ def webm_to_wav16k(webm: Path, wav: Path) -> None:
         raise RuntimeError(f"ffmpeg webm->wav: {r.stderr[-500:]}")
 
 
+def _mp3_tmp_path(mp3: Path) -> Path:
+    """Временный путь рядом с mp3: финальный файл не бывает недописанным."""
+    return mp3.with_name(f".{mp3.name}.part-{os.getpid()}")
+
+
 def wav16k_to_mp3(wav: Path, mp3: Path, bitrate: str = "64k") -> bool:
     """Распространённый mp3 для выгрузки (FT-41a): 44.1 kHz mono ~64 kbit/s.
 
     Возвращает False если mp3-encoder недоступен (тогда выдаётся webm).
     """
+    tmp = _mp3_tmp_path(mp3)
     r = run(["ffmpeg", "-y", "-i", str(wav), "-ar", "44100", "-ac", "1",
-             "-b:a", bitrate, str(mp3)])
-    if r.returncode != 0 or not mp3.exists() or mp3.stat().st_size == 0:
-        mp3.unlink(missing_ok=True)
-        return False
-    return True
+             "-b:a", bitrate, str(tmp)])
+    ok = r.returncode == 0 and tmp.exists() and tmp.stat().st_size > 0
+    if ok:
+        os.replace(tmp, mp3)
+    else:
+        tmp.unlink(missing_ok=True)
+    return ok
 
 
 def webm_to_mp3(webm: Path, mp3: Path, bitrate: str = "64k") -> bool:
     """Из сырого webm сразу mp3 (не ждя ASR — FT-41a: mp3 появляется сразу)."""
+    tmp = _mp3_tmp_path(mp3)
     r = run(["ffmpeg", "-y", "-err_detect", "ignore_err", "-i", str(webm),
-             "-ar", "44100", "-ac", "1", "-b:a", bitrate, str(mp3)])
-    ok = r.returncode == 0 and mp3.exists() and mp3.stat().st_size > 0
-    if not ok:
-        mp3.unlink(missing_ok=True)
+             "-ar", "44100", "-ac", "1", "-b:a", bitrate, str(tmp)])
+    ok = r.returncode == 0 and tmp.exists() and tmp.stat().st_size > 0
+    if ok:
+        os.replace(tmp, mp3)
+    else:
+        tmp.unlink(missing_ok=True)
     return ok
 
 
@@ -241,11 +252,14 @@ def media_to_wav16k(src: Path, wav: Path) -> None:
 
 def media_to_mp3(src: Path, mp3: Path, bitrate: str = "64k") -> bool:
     """Первая аудиодорожка -> mp3 44.1 kHz mono (выгрузка/плеер, как у записей)."""
+    tmp = _mp3_tmp_path(mp3)
     r = run(["ffmpeg", "-y", "-i", str(src), "-vn", "-map", "0:a:0",
-             "-ar", "44100", "-ac", "1", "-b:a", bitrate, str(mp3)])
-    ok = r.returncode == 0 and mp3.exists() and mp3.stat().st_size > 0
-    if not ok:
-        mp3.unlink(missing_ok=True)
+             "-ar", "44100", "-ac", "1", "-b:a", bitrate, str(tmp)])
+    ok = r.returncode == 0 and tmp.exists() and tmp.stat().st_size > 0
+    if ok:
+        os.replace(tmp, mp3)
+    else:
+        tmp.unlink(missing_ok=True)
     return ok
 
 

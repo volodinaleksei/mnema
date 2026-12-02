@@ -5,7 +5,7 @@ import { createClient } from "redis";
 import fs from "node:fs";
 import path from "node:path";
 import { launchAndRecord, healthCheckSession } from "./recorder.js";
-import { salvageFromDisk } from "./salvage.js";
+import { salvageFromDisk, salvageFailure } from "./salvage.js";
 import { loadConfig, apiHeaders, apiTimeoutMs } from "./config.js";
 import { createLogger } from "./log.js";
 import { redactText } from "./redact.js";
@@ -89,14 +89,15 @@ async function handleSalvage(task) {
         res.already_finalized ? "запись уже была собрана — досылаю finished"
           : `собрано по сырым сегментам: ${res.duration_s ?? "?"} с`);
       await postFinished(jobId, res);
-    } else if (res.fail_reason === "no_raw_segments") {
-      await postStatus(jobId, "failed", "recording_lost",
-        "ни сырых сегментов, ни финальной записи на диске нет");
-    }
-    // salvage_error: сообщаем — это и сброс таймера watchdog-а (событие в
-    // журнале), и сигнал оператору; повторная попытка возможна позже
-    if (!res.ok && res.fail_reason === "salvage_error") {
-      await postEvent(jobId, "salvage_failed", res.error || "finalize не давался");
+    } else {
+      // no_output и прочие причины раньше молчали: job висел в recording,
+      // watchdog повторял salvage каждые ~20 минут без письма и failed.
+      const failure = salvageFailure(res);
+      if (failure) {
+        await postEvent(jobId, "salvage_failed", failure.error);
+        await postStatus(jobId, failure.status, failure.fail_reason,
+          failure.error);
+      }
     }
   } catch (e) {
     log.error(`salvage ${jobId}:`, e);

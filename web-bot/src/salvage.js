@@ -456,3 +456,25 @@ export async function salvageFromDisk(jobId, cfg, onEvent = () => {}) {
     return { ok: false, fail_reason: "salvage_error", error: String(e.message) };
   }
 }
+
+
+export function salvageFailure(res) {
+  // Любой неуспешный salvage с причиной должен быть виден оператору и
+  // завершать job. Раньше no_output молча игнорировался: job вечно висел
+  // в recording, watchdog каждые 20 минут повторял попытку.
+  if (!res || res.ok) return null;
+  const reason = res.fail_reason || "salvage_error";
+  if (reason === "no_raw_segments") {
+    return {
+      status: "failed",
+      fail_reason: "recording_lost",
+      error: "ни сырых сегментов, ни финальной записи на диске нет",
+    };
+  }
+  return {
+    status: "failed",
+    fail_reason: reason,
+    error: res.error || `salvage: ${reason}`,
+  };
+}
+

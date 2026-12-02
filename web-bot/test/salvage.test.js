@@ -7,12 +7,29 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
-import { rawSegsFromDisk, salvageFromDisk } from "../src/salvage.js";
+import { rawSegsFromDisk, salvageFromDisk, salvageFailure } from "../src/salvage.js";
 
 function haveFfmpeg() {
   try { execFileSync("ffmpeg", ["-version"], { stdio: "ignore" }); return true; }
   catch { return false; }
 }
+
+test("salvageFailure: no_output завершает job, а не молчит", () => {
+  const failure = salvageFailure({ ok: false, fail_reason: "no_output" });
+  assert.equal(failure.status, "failed");
+  assert.equal(failure.fail_reason, "no_output");
+  assert.ok(failure.error);
+});
+
+test("salvageFailure: no_raw_segments даёт recording_lost", () => {
+  const failure = salvageFailure({ ok: false, fail_reason: "no_raw_segments" });
+  assert.equal(failure.status, "failed");
+  assert.equal(failure.fail_reason, "recording_lost");
+});
+
+test("salvageFailure: успешный salvage не даёт failure", () => {
+  assert.equal(salvageFailure({ ok: true }), null);
+});
 
 // webm как у MediaRecorder: без cues/duration (streamed), чтобы пройти
 // весь путь finalize с валидацией.

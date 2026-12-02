@@ -6,7 +6,11 @@
 // склейка двух EBML-потоков, декодер терял чтение на шве (job 16:
 // 15 min аудио из 2 ч 18 min совещания).
 export function segKey(url, name, docId, w) {
-  return `${url}#${name}|${docId || "nodoc"}|w${w}`;
+  // url()/name() фрейма не стабильны (SPA-навигация/переименование iframe),
+  // docId живёт весь документ. Поле [1] обязано остаться docId:
+  // salvage.js делит ключ по "|" и сверяет с browserTotal.
+  const framePart = docId ? "doc" : `${url}#${name}`;
+  return `${framePart}|${docId || "nodoc"}|w${w}`;
 }
 
 // Sanity-итог finalize: настоящая запись не может быть короче wall-clock

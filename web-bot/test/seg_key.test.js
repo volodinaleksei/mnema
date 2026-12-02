@@ -276,3 +276,17 @@ test("один сегмент / нет mtime — без отрезки; пуст
   assert.deepEqual(currentRunSegs([]), []);
   assert.deepEqual(currentRunSegs(null), []);
 });
+
+test("SPA-смена url/name при том же docId не создаёт новый сегмент", () => {
+  assert.equal(segKey("https://a/join", "zoom", "doc-1", 1),
+               segKey("https://a/meeting", "renamed", "doc-1", 1));
+});
+
+test("поле docId остаётся вторым для salvage", () => {
+  assert.equal(segKey("https://a", "zoom", "doc-1", 2).split("|")[1], "doc-1");
+});
+
+test("без docId разные url/name по-прежнему различаются", () => {
+  assert.notEqual(segKey("https://a", "zoom", null, 1),
+                  segKey("https://b", "zoom", null, 1));
+});

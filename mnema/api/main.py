@@ -198,6 +198,88 @@ async def api_token_middleware(request: Request, call_next):
     return await call_next(request)
 
 
+# --- CSRF: защита браузерной сессии (cookie mnema_token) ---------------------
+# Угроза (аудит 12.2026): cross-site форма/подзапрос с cookie оператора —
+# POST /presets/add, /jobs/create, /jobs/{id}/delete|rename|leave|rerun-llm,
+# /jobs/import-ics и cookie-auth вызовы /api/* не проверяли CSRF (в отличие
+# от /settings). SameSite=Lax уже не отправляет cookie на cross-site POST;
+# для запросов, несущих mnema_token (сессия оператора), дополнительно требуем
+# same-origin (браузер шлёт Origin на любом POST) или double-submit
+# cookie mnema_csrf против hidden-поля/заголовка X-CSRF-Token.
+# Не браузерная сессия — проходит без CSRF: запросы без mnema_token (curl,
+# web-bot, open-режим) и клиенты с явным X-API-Key/Bearer в заголовке.
+CSRF_COOKIE = "mnema_csrf"
+
+
+def _csrf_token(request: Request) -> str:
+    import secrets
+    return request.cookies.get(CSRF_COOKIE) or secrets.token_urlsafe(32)
+
+
+def _csrf_match(request: Request, supplied: str) -> bool:
+    import secrets
+    cookie = request.cookies.get(CSRF_COOKIE, "")
+    return bool(cookie and supplied and secrets.compare_digest(cookie, supplied))
+
+
+def _csrf_ok(request: Request, form) -> bool:
+    """Проверка для серверно-рендеренных форм (hidden-поле csrf)."""
+    return _csrf_match(request, str(form.get("csrf", "")))
+
+
+def _same_origin(request: Request) -> bool:
+    """Origin/Referer, если присутствуют, указывают на этот же host."""
+    from urllib.parse import urlparse
+    req_host = (request.url.hostname or "").lower()
+    for h in ("origin", "referer"):
+        v = request.headers.get(h)
+        if v:
+            try:
+                return (urlparse(v).hostname or "").lower() == req_host
+            except ValueError:
+                return False
+    return False
+
+
+@app.middleware("http")
+async def csrf_middleware(request: Request, call_next):
+    method = request.method.upper()
+    path = request.url.path
+    resp = await call_next(request)
+    # cookie нужен UI-JS (voices/reviews/upload шлют X-CSRF-Token из cookie);
+    # раздаём на GET/HEAD, если ещё нет — но не переопределяем cookie, которую
+    # уже выставил роут (напр. /settings: hidden-поле формы = её токен).
+    # httponly=False — иначе JS не прочитает.
+    if method in ("GET", "HEAD") and CSRF_COOKIE not in request.cookies \
+            and not path.startswith(("/health", "/static/")) \
+            and not any(h.startswith(f"{CSRF_COOKIE}=")
+                        for h in resp.headers.getlist("set-cookie")):
+        import secrets
+        resp.set_cookie(CSRF_COOKIE, secrets.token_urlsafe(32), httponly=False,
+                        samesite="lax", secure=(request.url.scheme == "https"))
+        return resp
+    if method in ("GET", "HEAD", "OPTIONS"):
+        return resp
+    if path.startswith(("/health", "/static/", "/auth/", "/confirm-end/")):
+        return resp
+    auth = request.headers.get("authorization", "")
+    if request.headers.get("x-api-key") or auth.lower().startswith("bearer "):
+        return resp
+    if not request.cookies.get("mnema_token"):
+        return resp
+    if _same_origin(request):
+        return resp
+    # не same-origin: допускаем double-submit по заголовку X-CSRF-Token
+    # (JS в base.html добавляет его к fetch/htmx). Hidden-поле csrf не читаем
+    # здесь: form() в middleware съедает поток тела; серверно-рендеренные
+    # формы проверяются в самих роутах (_csrf_ok).
+    if _csrf_match(request, request.headers.get("x-csrf-token", "")):
+        return resp
+    return JSONResponse(
+        {"detail": "CSRF: чужой origin; обновите страницу и повторите"},
+        status_code=403)
+
+
 @app.get("/auth/login", response_class=HTMLResponse)
 def auth_login(request: Request, token: str = ""):
     """Одностраничный вход оператора: проверяет token, ставит cookie,
@@ -422,11 +504,13 @@ class FinishedIn(BaseModel):
 
 
 def _data_root() -> Path:
-    return Path(os.environ.get("DATA_DIR", "/data")).resolve()
+    from ..core.paths import data_dir
+    return data_dir().resolve()
 
 
 def _job_dir(job_id: int) -> Path:
-    return (_data_root() / "jobs" / str(job_id)).resolve()
+    from ..core.paths import job_dir
+    return job_dir(job_id).resolve()
 
 
 def _path_in_job_dir(path: str | Path, job_id: int) -> bool:
@@ -1357,7 +1441,8 @@ async def api_upload_sample(vid: int, file: UploadFile = File(...)):
     with get_session() as s:
         if s.get(VoiceProfile, vid) is None:
             raise HTTPException(404)
-    dest_dir = Path(os.environ.get("DATA_DIR", "/data")) / "voice_samples" / str(vid)
+    from ..core.paths import voice_samples_dir
+    dest_dir = voice_samples_dir(vid)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / f"sample_{dt.datetime.now(dt.timezone.utc):%Y%m%d_%H%M%S}.webm"
     try:
@@ -1698,8 +1783,11 @@ def health():
     """P2-5: раньше всегда возвращал 200/"ok", даже когда redis лежал и
     очередь мертва — дефект был невидим мониторингу. Теперь при queue_ok=false
     — 503 "degraded" (compose-healthcheck и мониторинг видят). Возможности
-    (llm/asr/mail) в status не входят: они capability, не зависимость запуска."""
-    caps = capability_status()
+    (llm/asr/mail) в status не входят: они capability, не зависимость запуска.
+    Аудит 12.2026: capabilities БЕЗ синхронных probe (2×5 с на каждый
+    healthcheck-интервал 30 с → api уходил в unhealthy при живой БД);
+    свежий probe — GET /api/capabilities."""
+    caps = capability_status(probe=False)
     session_ok = None
     with get_session() as s:
         h = s.scalars(select(SessionHealth).order_by(SessionHealth.checked_ts.desc())).first()
@@ -1731,10 +1819,17 @@ def health():
     return payload
 
 
+@app.get("/api/capabilities")
+def api_capabilities(force: bool = False):
+    """Свежие capability-пробы LLM/ASR (синхронно, до 2×5 с): ручной вызов
+    оператором/мониторингом; /health их не выполняет."""
+    return capability_status(force=force)
+
+
 # ----------------------------------------------------------------- WEB (FT-22)
 @app.get("/", response_class=HTMLResponse)
 def web_dashboard(request: Request):
-    caps = capability_status()
+    caps = capability_status(probe=False)
     with get_session() as s:
         active = s.scalars(select(Job).where(
             Job.status.in_(("scheduled", "launching", "recording", "processing",

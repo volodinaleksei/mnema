@@ -29,7 +29,12 @@ def _probe(base_url: str, api_key: str | None, probe_path: str = "/models") -> t
         return False, type(e).__name__
 
 
-def capability_status(force: bool = False) -> dict:
+def capability_status(force: bool = False, probe: bool = True) -> dict:
+    """probe=False — без сети (аудит 12.2026): /health и дашборд не должны
+    синхронно ходить в LLM/ASR (probe 2×5 s на каждый healthcheck → api
+    уходил в unhealthy при живой БД и очереди). Состояние при этом
+    computed из env/UI, а если probe уже делался — показываем последний
+    результат из кэша. Свежий probe — через /api/capabilities или force."""
     out: dict[str, dict] = {}
     for cap in ("llm", "asr", "mail"):
         base = state_for(cap)
@@ -48,13 +53,17 @@ def capability_status(force: bool = False) -> dict:
             probe_path = "/models" if cap == "llm" else "/v1/models"
             now = time.monotonic()
             last = _cooldowns.get(cap)
-            if force or last is None or (now - last[0]) > PROBE_COOLDOWN_S:
+            if last is not None:
+                # прошлый результат живёт, пока не истёк cooldown
+                base["probe"] = last[1].get("probe")
+                base["state"] = last[1]["state"]
+            if probe and (force or last is None
+                          or (now - last[0]) > PROBE_COOLDOWN_S):
                 ok, detail = _probe(url, key, probe_path)
                 base["probe"] = {"ok": ok, "detail": detail}
                 base["state"] = "configured" if ok else "misconfigured"
-                _cooldowns[cap] = (now, base)
-            else:
-                base["probe"] = last[1].get("probe")
-                base["state"] = last[1]["state"]
+                _cooldowns[cap] = (now, dict(base))
+            out[cap] = base
+            continue
         out[cap] = base
     return out

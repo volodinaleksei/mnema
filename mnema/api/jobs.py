@@ -29,6 +29,17 @@ class JobIn(BaseModel):
     duration_max_min: int | None = None
 
 
+ACTIVE_JOB_STATUSES = ("launching", "recording", "uploading", "processing")
+
+
+def _job_summary(j: Job) -> dict:
+    return {
+        "id": j.id, "zoom_meeting_id": j.zoom_meeting_id, "topic": j.topic,
+        "start_at": j.start_at, "status": j.status, "fail_reason": j.fail_reason,
+        "started_ts": j.started_ts, "ended_ts": j.ended_ts,
+    }
+
+
 @router.get("/api/jobs")
 def api_jobs(status: str | None = None):
     with get_session() as s:
@@ -36,11 +47,20 @@ def api_jobs(status: str | None = None):
         if status:
             q = q.where(Job.status == status)
         jobs = s.scalars(q).all()
-        return [{
-            "id": j.id, "zoom_meeting_id": j.zoom_meeting_id, "topic": j.topic,
-            "start_at": j.start_at, "status": j.status, "fail_reason": j.fail_reason,
-            "started_ts": j.started_ts, "ended_ts": j.ended_ts,
-        } for j in jobs]
+        return [_job_summary(j) for j in jobs]
+
+
+@router.get("/api/jobs/active")
+def api_active_jobs():
+    """Все активные job'ы без лимита 200 — для deploy-guard и мониторинга.
+
+    Общий /api/jobs ограничен 200 последними по start_at; при большом архиве
+    живая запись могла не попасть в ответ, и --force-recreate убивал её.
+    """
+    with get_session() as s:
+        jobs = s.scalars(select(Job).where(
+            Job.status.in_(ACTIVE_JOB_STATUSES)).order_by(Job.id)).all()
+        return [_job_summary(j) for j in jobs]
 
 
 @router.post("/api/jobs")

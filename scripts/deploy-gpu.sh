@@ -48,9 +48,8 @@ fi
 # P1-4: если на сервере включён API_TOKEN, без заголовка /api/ возвращает 401
 # (неизвестное состояние). Передаём token, если он известен локально
 # (API_TOKEN в окружении / deploy-gpu.local.env).
-CURL_AUTH=()
-if [ -n "${API_TOKEN:-}" ]; then CURL_AUTH=(-H "X-API-Key: $API_TOKEN"); fi
-JOBS_JSON="$(curl -sf --max-time 10 ${CURL_AUTH[@]+"${CURL_AUTH[@]}"} "$API_CHECK_URL/api/jobs" || true)"
+JOBS_JSON="$(bash "$REPO_DIR/scripts/fetch-active-jobs.sh" "$API_CHECK_URL" \
+    "${API_TOKEN:-}" || true)"
 CHECK_SH="$REPO_DIR/scripts/check-active-jobs.sh"
 ACTIVE_LIST=""
 CHECK_RC=3
@@ -162,11 +161,7 @@ echo "    alembic upgrade head..."
 . "$DEST_DIR/scripts/deploy-guard-lib.sh"
 # P1-4: token берём из серверного .env (untracked), если он там задан
 SRV_TOKEN="\$(grep -E '^API_TOKEN=' .env 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r' || true)"
-if [ -n "\$SRV_TOKEN" ]; then
-    SRV_JSON="\$(curl -sf --max-time 10 -H "X-API-Key: \$SRV_TOKEN" localhost:8000/api/jobs || true)"
-else
-    SRV_JSON="\$(curl -sf --max-time 10 localhost:8000/api/jobs || true)"
-fi
+SRV_JSON="\$(bash "\$DEST_DIR/scripts/fetch-active-jobs.sh" "http://localhost:8000" "\$SRV_TOKEN" || true)"
 SRV_LIST=""
 SRV_RC=3
 if [ -n "\$SRV_JSON" ]; then

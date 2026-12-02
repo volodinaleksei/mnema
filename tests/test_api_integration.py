@@ -495,6 +495,23 @@ def test_web_job_create_end_at_without_start_allowed(client):
     assert r.headers["location"].startswith("/jobs/")
 
 
+def test_active_jobs_endpoint_is_not_limited_to_200(client):
+    """Deploy-guard не должен терять активную запись за 200 архивных job'ов."""
+    import datetime as _dt
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+
+    when = _dt.datetime(2026, 1, 1, 10, 0, tzinfo=_dt.timezone.utc)
+    with get_session() as s:
+        for i in range(205):
+            s.add(Job(topic=f"archive-{i}", status="done", start_at=when))
+        s.add(Job(topic="live-recording", status="recording", start_at=when))
+        s.commit()
+
+    active = client.get("/api/jobs/active").json()
+    assert [j["topic"] for j in active] == ["live-recording"]
+
+
 def test_api_job_split_fields_and_detail_block(client):
     """payload /api/jobs/{jid}: parent_job_id, child_job_ids, split; страница
     встречи показывает родителя и детей после разделения."""

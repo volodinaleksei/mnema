@@ -5,7 +5,10 @@
 встречах кодами выхода: 0 — нет, 1 — есть, 2 — ввод не читается.
 """
 import os
+import shutil
 import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 os.environ.setdefault("ZOOM_PROFILE_DIR", "/tmp/test-zp")
@@ -78,6 +81,63 @@ def test_json_object_instead_of_list_returns_two():
 def test_non_dict_items_are_ignored():
     res = run_check('[1, null, "recording", %s]' % job(10, "done"))
     assert res.returncode == 0
+
+
+# --- fetch-active-jobs.sh: /active без лимита + fallback на старый api -------
+
+FETCH_SH = Path(__file__).resolve().parent.parent / "scripts" / "fetch-active-jobs.sh"
+
+
+def _serve(paths: dict[str, tuple[int, str]]):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            code, body = paths.get(self.path, (404, "{}"))
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, *args):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def _fetch(base: str):
+    return subprocess.run(["bash", str(FETCH_SH), base],
+                          capture_output=True, text=True)
+
+
+def test_fetch_active_jobs_prefers_active_endpoint():
+    if shutil.which("curl") is None:
+        return
+    srv = _serve({
+        "/api/jobs/active": (200, '[{"id": 7, "status": "recording"}]'),
+        "/api/jobs": (200, "[]"),
+    })
+    try:
+        res = _fetch(f"http://127.0.0.1:{srv.server_port}")
+    finally:
+        srv.shutdown()
+    assert res.returncode == 0
+    assert '"recording"' in res.stdout
+
+
+def test_fetch_active_jobs_falls_back_for_old_api():
+    if shutil.which("curl") is None:
+        return
+    srv = _serve({
+        "/api/jobs/active": (404, '{"detail": "Not Found"}'),
+        "/api/jobs": (200, '[{"id": 8, "status": "processing"}]'),
+    })
+    try:
+        res = _fetch(f"http://127.0.0.1:{srv.server_port}")
+    finally:
+        srv.shutdown()
+    assert res.returncode == 0
+    assert '"processing"' in res.stdout
 
 
 # --- политика блокировки deploy-guard-lib.sh -------------------------------
@@ -156,7 +216,8 @@ def test_deploy_gpu_script_validates_heredoc_values():
 def test_deploy_scripts_are_valid_bash():
     # bash -n: синтаксис обоих скриптов не сломался после правок
     root = Path(__file__).resolve().parent.parent
-    for name in ("deploy-gpu.sh", "deploy-guard-lib.sh", "check-active-jobs.sh"):
+    for name in ("deploy-gpu.sh", "deploy-guard-lib.sh", "check-active-jobs.sh",
+                 "fetch-active-jobs.sh"):
         res = subprocess.run(
             ["bash", "-n", str(root / "scripts" / name)],
             capture_output=True, text=True,

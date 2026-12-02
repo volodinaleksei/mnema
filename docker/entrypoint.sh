@@ -17,6 +17,18 @@ if [ "$(id -u)" = "0" ]; then
         echo "entrypoint: chown -R mnema:mnema /data (one-time, $owner -> $UID_MNEMA)"
         chown -R mnema:mnema /data || echo "WARN: chown /data failed, продолжаем как есть" >&2
     fi
+    # Именованный volume на /home/mnema/.cache/huggingface создаётся Docker'ом
+    # root-owned; без chown pyannote/faster-whisper не могут писать кэш и
+    # диаризация/ASR молча деградируют. chown только верхних каталогов —
+    # кэш моделей может быть большим, полный -R на каждом старте не нужен.
+    for d in /home/mnema/.cache /home/mnema/.cache/huggingface \
+             /home/mnema/.cache/torch; do
+        mkdir -p "$d"
+        owner="$(stat -c '%u' "$d" 2>/dev/null || echo 0)"
+        if [ "$owner" != "$UID_MNEMA" ]; then
+            chown mnema:mnema "$d" || echo "WARN: chown $d failed" >&2
+        fi
+    done
     exec gosu mnema "$@"
 fi
 exec "$@"

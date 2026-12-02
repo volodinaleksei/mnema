@@ -22,6 +22,8 @@ COPY config/ ./config/
 # api/worker/web-bot (общий volume /data). Entrypoint разово chown'ит /data
 # и запускает процессы от mnema через gosu (детали — docker/entrypoint.sh).
 RUN groupadd -g 10001 mnema && useradd -u 10001 -g mnema -m -s /usr/sbin/nologin mnema \
+    && mkdir -p /home/mnema/.cache/huggingface /home/mnema/.cache/torch \
+    && chown -R mnema:mnema /home/mnema/.cache \
     && apt-get update && apt-get install -y --no-install-recommends gosu \
     && rm -rf /var/lib/apt/lists/*
 COPY docker/entrypoint.sh /entrypoint.sh

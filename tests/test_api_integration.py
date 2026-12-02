@@ -1578,3 +1578,16 @@ def test_jobs_list_supports_limit_and_offset(client):
     r = client.get("/api/jobs?limit=1&offset=1")
     assert r.status_code == 200
     assert len(r.json()) == 1
+
+
+def test_internal_token_is_separate_from_operator_token(client, monkeypatch):
+    monkeypatch.setenv("API_TOKEN", "ui-token")
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "bot-token")
+    ui = {"X-API-Key": "ui-token"}
+    bot = {"X-API-Key": "bot-token"}
+    jid = client.post("/api/jobs", json={"meeting_id": "9814832888"},
+                      headers=ui).json()["id"]
+    assert client.get(f"/api/jobs/{jid}/join-info", headers=ui).status_code == 401
+    assert client.get(f"/api/jobs/{jid}/join-info", headers=bot).status_code == 200
+    assert client.get("/api/jobs", headers=bot).status_code == 401
+    assert client.get("/api/jobs", headers=ui).status_code == 200

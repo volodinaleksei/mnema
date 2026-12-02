@@ -134,6 +134,7 @@ services:
     # .env (compose-интерполяция) или дефолты как в config.js.
     environment:
       - API_TOKEN=${API_TOKEN:-}
+      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-}
       - API_URL=${API_URL:-http://api:8000}
       - API_TIMEOUT_MS=${API_TIMEOUT_MS:-}
       - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}

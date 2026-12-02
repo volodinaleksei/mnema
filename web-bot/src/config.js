@@ -56,7 +56,7 @@ export function loadConfig() {
 export function apiHeaders(contentType = "application/json") {
   const h = {};
   if (contentType) h["content-type"] = contentType;
-  const key = process.env.API_TOKEN || "";
+  const key = process.env.INTERNAL_API_TOKEN || process.env.API_TOKEN || "";
   if (key) h["x-api-key"] = key;
   return h;
 }

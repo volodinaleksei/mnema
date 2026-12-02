@@ -93,6 +93,11 @@ REGISTRY: tuple[Block, ...] = (
             if_empty="все интерфейсы (небезопасно: задайте API_TOKEN)",
             comment="127.0.0.1: — только локально/через ssh-туннель; "
                     "пусто — все интерфейсы"),
+        Key("INTERNAL_API_TOKEN", DEFAULTED, "", secret=True,
+            readers="api/web-bot", when="отдельный токен внутренних web-bot "
+            "endpoint'ов (join-info/status/finished/events/alert/confirm-end)",
+            if_empty="используется общий API_TOKEN",
+            comment="если задан, UI-токен не даёт доступ к внутренним ручкам"),
         Key("QUEUE_CACHE_TTL_S", DEFAULTED, "30",
             readers="api/worker (queue)", when="P2-13: переоценка rq/direct режима",
             if_empty="30 s (0 = кеш навсегда, как раньше)"),

@@ -13,6 +13,7 @@ API_TOKEN + CSRF), OpenAPI, статика и include роутеров. Роут
 from __future__ import annotations
 
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -184,11 +185,37 @@ def _token_ok(request: Request) -> bool:
     return token_ok(request)
 
 
+_INTERNAL_PATH_RE = re.compile(
+    r"^/api/jobs/\d+/(?:join-info|events|status|finished|confirm-end)$"
+    r"|^/api/alert$")
+
+
+def _internal_token_configured() -> bool:
+    return bool(os.environ.get("INTERNAL_API_TOKEN", "").strip())
+
+
+def _internal_token_ok(request: Request) -> bool:
+    import secrets
+    expected = os.environ.get("INTERNAL_API_TOKEN", "").strip()
+    auth = request.headers.get("authorization", "")
+    supplied = (request.headers.get("x-api-key")
+                or (auth[7:] if auth.lower().startswith("bearer ") else "")
+                or "").strip()
+    return bool(expected and supplied
+                and secrets.compare_digest(supplied, expected))
+
+
 @app.middleware("http")
 async def api_token_middleware(request: Request, call_next):
     token_set = bool(os.environ.get("API_TOKEN", "").strip())
     path = request.url.path
-    if token_set and not path.startswith(AUTH_EXEMPT_PREFIXES) \
+    is_internal = bool(_INTERNAL_PATH_RE.match(path))
+    if is_internal and _internal_token_configured():
+        if not _internal_token_ok(request):
+            return JSONResponse(
+                {"detail": "недоступно: требуется internal X-API-Key"},
+                status_code=401)
+    elif token_set and not path.startswith(AUTH_EXEMPT_PREFIXES) \
             and not _token_ok(request):
         if path.startswith("/api/") or request.method != "GET":
             return JSONResponse({"detail": "недоступно: требуется X-API-Key"},

@@ -37,13 +37,20 @@ def _locked(path: Path):
         os.close(fd)
 
 
-def _read(path: Path) -> dict:
+def _read(path: Path, strict: bool = False) -> dict:
     if not path.exists():
         return {}
     try:
-        return json.loads(path.read_text())
+        data = json.loads(path.read_text())
+        if not isinstance(data, dict):
+            raise ValueError("secret store is not a JSON object")
+        return data
     except (OSError, ValueError):
-        return {}  # побитый/пустой файл — начинаем с пустого, не падем
+        if strict:
+            raise RuntimeError(
+                f"secret store {path} повреждён; не перезаписываю его — "
+                "восстановите файл из бэкапа") from None
+        return {}  # побитый/пустой файл при чтении — не падаем
 
 
 def _write_locked(path: Path, data: dict) -> None:
@@ -63,7 +70,7 @@ def store_pwd(job_key: str, pwd: str) -> str:
     ref = f"pwdref:{secrets.token_hex(8)}"
     path = _store_path()
     with _locked(path):
-        data = _read(path)
+        data = _read(path, strict=True)
         data[ref] = pwd
         _write_locked(path, data)
     return ref
@@ -85,7 +92,7 @@ def delete_pwd(pwd_ref: str | None) -> None:
     if not path.exists():
         return
     with _locked(path):
-        data = _read(path)
+        data = _read(path, strict=True)
         if pwd_ref in data:
             del data[pwd_ref]
             _write_locked(path, data)

@@ -34,13 +34,17 @@ def _locked(path: Path):
         os.close(fd)
 
 
-def _read(path: Path) -> dict:
+def _read(path: Path, strict: bool = False) -> dict:
     if not path.exists():
         return {}
     try:
         data = json.loads(path.read_text())
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
+        if strict:
+            raise RuntimeError(
+                f"secret store {path} повреждён; не перезаписываю его — "
+                "восстановите файл из бэкапа") from None
         return {}
 
 
@@ -72,7 +76,7 @@ def set_secret(name: str, value: str) -> None:
         delete_secret(name)
         return
     with _locked(path):
-        data = _read(path)
+        data = _read(path, strict=True)
         data[name] = value
         _write_locked(path, data)
 
@@ -82,7 +86,7 @@ def delete_secret(name: str) -> None:
     if not path.exists():
         return
     with _locked(path):
-        data = _read(path)
+        data = _read(path, strict=True)
         if name in data:
             del data[name]
             _write_locked(path, data)

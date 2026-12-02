@@ -1547,3 +1547,15 @@ def test_import_ics_invalid_file_returns_400(client):
     r = client.post("/jobs/import-ics",
                     files={"file": ("bad.ics", b"not a calendar", "text/calendar")})
     assert r.status_code == 400
+
+
+def test_alert_dedup_key_cannot_suppress_other_notifications(client):
+    from mnema.core.db import get_session
+    from mnema.core.models import Notification
+    r = client.post("/api/alert", json={
+        "subject": "Test", "body": "hello",
+        "dedup_key": "confirm_end:1:1"})
+    assert r.status_code == 200
+    with get_session() as s:
+        n = s.get(Notification, r.json()["queued"])
+        assert n.dedup_key.startswith("alert:global:")

@@ -294,6 +294,9 @@ def api_alert(body: AlertIn, request: Request):
     если экранная сессия встречи ещё жива (нужно вмешательство)."""
     data: dict = {"message": body.body}
     ns = NotifyService()
+    # Не даём внешнему dedup_key совпасть с confirm_end/protocol_ready:
+    # иначе /api/alert мог бы заглушить чужое pending-письмо.
+    dedup = f"alert:{body.job_id or 'global'}:{body.dedup_key or 'alert'}"
     if body.job_id is not None:
         with get_session() as s:
             j = s.get(Job, body.job_id)
@@ -307,7 +310,7 @@ def api_alert(body: AlertIn, request: Request):
             data["vnc_url"] = vnc_url
     n = ns.enqueue("alert",
                    f"[Mnema] {body.subject}", body.body,
-                   dedup_key=body.dedup_key or "alert",
+                   dedup_key=dedup,
                    data=data)
     ns.dispatch_pending_async(limit=5)  # P2-9: SMTP вне HTTP
     return {"queued": n.id if n else None}

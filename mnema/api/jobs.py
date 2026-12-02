@@ -41,9 +41,12 @@ def _job_summary(j: Job) -> dict:
 
 
 @router.get("/api/jobs")
-def api_jobs(status: str | None = None):
+def api_jobs(status: str | None = None, limit: int = 200, offset: int = 0):
+    limit = max(1, min(int(limit or 200), 1000))
+    offset = max(0, int(offset or 0))
     with get_session() as s:
-        q = select(Job).order_by(Job.start_at.desc()).limit(200)
+        q = (select(Job).order_by(Job.start_at.desc())
+             .offset(offset).limit(limit))
         if status:
             q = q.where(Job.status == status)
         jobs = s.scalars(q).all()

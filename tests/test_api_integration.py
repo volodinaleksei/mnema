@@ -1570,3 +1570,11 @@ def test_status_attempts_not_written_on_invalid_transition(client):
     assert r.status_code == 409
     with get_session() as s:
         assert s.get(Job, jid).join_attempts == 0
+
+
+def test_jobs_list_supports_limit_and_offset(client):
+    for mid in ("9814832901", "9814832902", "9814832903"):
+        client.post("/api/jobs", json={"meeting_id": mid})
+    r = client.get("/api/jobs?limit=1&offset=1")
+    assert r.status_code == 200
+    assert len(r.json()) == 1

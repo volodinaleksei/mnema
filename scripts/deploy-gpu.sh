@@ -146,14 +146,6 @@ fi
 # если изменены requirements/docker — соберёт заново; иначе кэш и nothing to do
 \$COMPOSE build
 
-# миграции БД до запуска: create_all добавляет только таблицы, но не колонки
-# в существующих (если забыть шаг — Pydantic/SQLAlchemy падают на
-# "no such column" при первом же чтении Job/VoiceProfile)
-echo "    alembic upgrade head..."
-# </dev/null: без него `compose run` съедает оставшийся heredoc из stdin
-# (ssh bash -s) — шаги после него ловятся как "up: command not found"
-\$COMPOSE run --rm --no-deps api python -m alembic upgrade head </dev/null
-
 # --force-recreate: без него `up -d` может оставить сервисы на СТАРОМ образе,
 # когда изменены только код/слои, а конфигурация compose не менялась
 # (проверялось на сервере: образы пересобраны, а контейнеры — 2-недельной давности).
@@ -183,12 +175,18 @@ if guard_should_stop "\$SRV_RC" "${FORCE_DEPLOY:-0}"; then
         echo "ERROR: перед force-recreate не удалось проверить записи (rc=\$SRV_RC) — stop." >&2
     fi
     printf '%s\n' "\$SRV_LIST" >&2
-    echo "ВНИМАНИЕ: репозиторий на сервере уже обновлён (git reset --hard) и alembic" >&2
-    echo "уже поднят — контейнеры пока работают на СТАРОМ образе, это безопасно." >&2
-    echo "Доканчивайте записи и повторите deploy: новый reset не нужен, достаточно" >&2
+    echo "ВНИМАНИЕ: репозиторий на сервере уже обновлён (git reset --hard)," >&2
+    echo "но миграции и recreate не выполнялись — контейнеры работают на СТАРОМ образе." >&2
+    echo "Доканчивайте записи и повторите deploy." >&2
     echo "сборки и up -d (или FORCE_DEPLOY=1, если уверены, что живых записей нет)." >&2
     exit 1
 fi
+
+# Миграции — сразу перед recreate, после финального deploy-гарда: иначе
+# схема обновлялась, пока старые контейнеры ещё работали (и живая встреча
+# могла начаться в этом окне).
+echo "    alembic upgrade head..."
+\$COMPOSE run --rm --no-deps api python -m alembic upgrade head </dev/null
 
 \$COMPOSE up -d --force-recreate --no-deps api worker web-bot
 # ^ --no-deps обязательно: без него `up` пересоздаёт ИЗМЕНЁННЫЕ зависимости

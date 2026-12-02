@@ -230,3 +230,9 @@ def test_deploy_fails_when_health_does_not_come_up():
             / "scripts" / "deploy-gpu.sh").read_text(encoding="utf-8")
     assert 'if ! HEALTH="\\$(curl -fsS' in text
     assert "api /health не поднялся" in text
+
+
+def test_migrations_run_after_the_final_deploy_guard():
+    text = (Path(__file__).resolve().parent.parent
+            / "scripts" / "deploy-gpu.sh").read_text(encoding="utf-8")
+    assert text.rindex("guard_should_stop") < text.index("alembic upgrade head")

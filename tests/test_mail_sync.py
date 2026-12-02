@@ -7,6 +7,7 @@ import contextlib
 import datetime as dt
 import email.message
 import os
+import ssl
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -400,8 +401,8 @@ def test_test_connection_ssl_and_starttls(monkeypatch):
     calls = []
 
     class FakeSSL:
-        def __init__(self, host, port, timeout=None):
-            calls.append(("ssl", host, port))
+        def __init__(self, host, port, timeout=None, ssl_context=None):
+            calls.append(("ssl", host, port, ssl_context))
 
         def login(self, user, password):
             return "OK", [b""]
@@ -424,7 +425,11 @@ def test_test_connection_ssl_and_starttls(monkeypatch):
     monkeypatch.setattr(imaplib, "IMAP4_SSL", FakeSSL)
     monkeypatch.setattr(imaplib, "IMAP4", FakePlain)
     assert test_connection()["ok"] is True
-    assert calls[0] == ("ssl", "imap.example.ru", 993)
+    assert calls[0][:3] == ("ssl", "imap.example.ru", 993)
+    ctx = calls[0][3]
+    assert isinstance(ctx, ssl.SSLContext)
+    assert ctx.check_hostname is True
+    assert ctx.verify_mode == ssl.CERT_REQUIRED
     monkeypatch.setenv("MAIL_IMAP_SECURITY", "starttls")
     monkeypatch.setenv("MAIL_IMAP_PORT", "143")
     assert test_connection()["ok"] is True

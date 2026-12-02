@@ -224,7 +224,8 @@ def status() -> dict:
 @contextlib.contextmanager
 def _imap_connection(cfg: MailConfig) -> Iterator[imaplib.IMAP4]:
     if cfg.security == "ssl":
-        conn = imaplib.IMAP4_SSL(cfg.host, cfg.port, timeout=30)
+        conn = imaplib.IMAP4_SSL(cfg.host, cfg.port, timeout=30,
+                                 ssl_context=ssl.create_default_context())
     else:
         conn = imaplib.IMAP4(cfg.host, cfg.port, timeout=30)
         if cfg.security == "starttls":

@@ -438,6 +438,49 @@ def _audit(s, key: str, old: str | None, new: str | None,
                         ts=dt.datetime.now(dt.timezone.utc)))
 
 
+# Смена хоста внешнего сервиса не должна переиспользовать сохранённый
+# секрет: иначе settings-write превращается в эксфильтрацию (сменить URL на
+# свой и заставить probe/mail-test отправить туда старый ключ/пароль).
+# key -> секрет(ы), которые нужно обновить/очистить вместе с хостом.
+_HOST_SECRETS: dict[str, tuple[str, ...]] = {
+    "LLM_BASE_URL": ("LLM_API_KEY",),
+    "ASR_BASE_URL": ("ASR_API_KEY",),
+    "MAIL_IMAP_HOST": ("MAIL_IMAP_PASSWORD",),
+}
+
+
+def _host_secret_errors(normalized: dict[str, str],
+                        secrets: dict[str, str],
+                        clear: list[str]) -> list[dict[str, str]]:
+    errors: list[dict[str, str]] = []
+    checks: list[tuple[str, tuple[str, ...]]] = list(_HOST_SECRETS.items())
+    # SMTP_HOST — fallback-хост для IMAP, если MAIL_IMAP_HOST пуст.
+    if not effective("MAIL_IMAP_HOST")[0].strip():
+        checks.append(("SMTP_HOST", ("SMTP_PASSWORD", "MAIL_IMAP_PASSWORD")))
+    else:
+        checks.append(("SMTP_HOST", ("SMTP_PASSWORD",)))
+    for host_key, secret_keys in checks:
+        if host_key not in normalized:
+            continue
+        new_host = normalized[host_key].strip()
+        if not new_host or new_host == effective(host_key)[0].strip():
+            continue
+        for secret_key in secret_keys:
+            if not effective(secret_key)[0]:
+                continue
+            supplied = secret_key in secrets
+            cleared = secret_key in clear
+            if supplied or cleared:
+                continue
+            errors.append({
+                "key": host_key,
+                "error": (f"хост изменён без нового {secret_key}: передайте "
+                          f"секрет заново или очистите его, иначе сохранённый "
+                          f"секрет уйдёт на новый хост"),
+            })
+    return errors
+
+
 def apply(values: dict[str, str] | None = None,
           secrets: dict[str, str] | None = None,
           clear_secrets: list[str] | None = None,
@@ -472,6 +515,7 @@ def apply(values: dict[str, str] | None = None,
         spec = SPEC_INDEX.get(name)
         if spec is None or not spec.secret:
             errors.append({"key": name, "error": "ключ не является секретом UI"})
+    errors.extend(_host_secret_errors(normalized, secrets, clear))
     if errors:
         raise SettingsError(errors)
 

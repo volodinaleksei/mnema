@@ -150,6 +150,29 @@ def test_secret_clear_returns_to_env(store, monkeypatch):
     assert settings.get("SMTP_PASSWORD") == "from-env"
 
 
+def test_host_change_requires_new_secret(store, monkeypatch):
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    settings.apply(secrets={"LLM_API_KEY": "k1"}, actor="test")
+    with pytest.raises(settings.SettingsError) as exc:
+        settings.apply(values={"LLM_BASE_URL": "http://attacker.example"},
+                       actor="test")
+    assert any(e["key"] == "LLM_BASE_URL" for e in exc.value.errors)
+    settings.apply(values={"LLM_BASE_URL": "http://attacker.example"},
+                   secrets={"LLM_API_KEY": "k2"}, actor="test")
+    assert settings.effective("LLM_BASE_URL")[0] == "http://attacker.example"
+    assert settings.get("LLM_API_KEY") == "k2"
+
+
+def test_host_change_allows_clearing_secret(store, monkeypatch):
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    settings.apply(secrets={"LLM_API_KEY": "k1"}, actor="test")
+    settings.apply(values={"LLM_BASE_URL": "http://other.example"},
+                   clear_secrets=["LLM_API_KEY"], actor="test")
+    assert settings.get("LLM_API_KEY") == ""
+
+
 def test_audit_records_old_and_new(store, monkeypatch):
     monkeypatch.setenv("MAIL_POLL_MIN", "7")
     settings.apply(values={"MAIL_POLL_MIN": "9"}, actor="alice")

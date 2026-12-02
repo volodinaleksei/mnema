@@ -240,7 +240,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor
 .dtp-grid{display:grid;grid-template-columns:repeat(7,2rem);gap:2px}
 .dtp-dow{color:var(--text-muted);font-size:.72rem;text-align:center;text-transform:uppercase;padding:.15rem 0}
 .dtp-day{padding:.28rem 0;text-align:center;border:none;background:transparent;color:var(--text);font:inherit;font-size:.85rem;border-radius:.45rem}
-.dtp-day:hover{background:var(--bg-hover)}
+.dtp-day:not(:disabled):hover{background:var(--bg-hover)}
 .dtp-day.other{color:var(--text-faint)}
 .dtp-day.today{color:var(--accent);font-weight:700}
 .dtp-day.sel{background:var(--accent);color:#fff;font-weight:600}
@@ -253,6 +253,8 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor
 .dtp-opt{display:block;width:100%;text-align:center;background:transparent;border:none;color:var(--text);font:inherit;font-size:.85rem;padding:.24rem 0;border-radius:.4rem}
 .dtp-opt:hover{background:var(--bg-hover)}
 .dtp-opt.sel{background:var(--accent-soft);color:var(--accent);font-weight:650}
+.dtp-day:disabled,.dtp-opt:disabled{color:var(--text-faint);opacity:.45;cursor:default}
+.dtp-day:not(:disabled):hover{background:var(--bg-hover)}
 
 .status-page{display:flex;justify-content:center;padding-top:3rem}
 .status-card{max-width:560px;width:100%;text-align:center;margin-bottom:0}
@@ -405,119 +407,7 @@ window.toast=function(text,kind){
   });
 })();
 </script>
-<script>
-// Полностью кастомный popup для input[type="datetime-local"]:
-// родной popup Chrome закрыт (mousedown preventDefault + скрытая иконка),
-// открывается свой: календарь даты + колонки часов и минут (кратно 5).
-// Значение выводится в скрытый родной input в формате YYYY-MM-DDTHH:MM.
-(function(){
-  function pad(n){return String(n).padStart(2,'0');}
-  var MONTHS=['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
-  function parse(v){
-    var m=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(v||'');
-    if(!m||isNaN(new Date(v+':00').getTime())) return null;
-    return {y:+m[1],mo:+m[2]-1,d:+m[3],h:+m[4],mi:+m[5]};
-  }
-  function fmt(t){return t.y+'-'+pad(t.mo+1)+'-'+pad(t.d)+'T'+pad(t.h)+':'+pad(t.mi);}
-  function snapMin(t){var r=Math.round(t.mi/5)*5; if(r===60){r=0;t.h+=1;} if(t.h===24){t.h=0;var d=new Date(t.y,t.mo,t.d+1);t.y=d.getFullYear();t.mo=d.getMonth();t.d=d.getDate();} t.mi=r; return t;}
-  var panel=null, cur=null, view=null, draft=null;
-  function emit(){
-    cur.value=draft?fmt(draft):'';
-    cur.dispatchEvent(new Event('input',{bubbles:true}));
-    cur.dispatchEvent(new Event('change',{bubbles:true}));
-  }
-  function ensure(){
-    if(panel) return panel;
-    panel=document.createElement('div');
-    panel.className='dtp'; panel.hidden=true;
-    panel.addEventListener('mousedown',function(e){e.preventDefault();});
-    panel.addEventListener('click',function(e){
-      var b=e.target.closest('[data-act]'); if(!b) return;
-      var a=b.getAttribute('data-act');
-      if(!draft){ var n=new Date(); draft={y:n.getFullYear(),mo:n.getMonth(),d:n.getDate(),h:0,mi:0}; }
-      if(a==='prev'){ view.mo--; if(view.mo<0){view.mo=11;view.y--;} }
-      else if(a==='next'){ view.mo++; if(view.mo>11){view.mo=0;view.y++;} }
-      else if(a==='day'){ var d=parse(b.getAttribute('data-v')); draft.y=d.y;draft.mo=d.mo;draft.d=d.d; }
-      else if(a==='hour'){ draft.h=+b.getAttribute('data-v'); }
-      else if(a==='min'){ draft.mi=+b.getAttribute('data-v'); }
-      else if(a==='today'){ var t=new Date(); draft.y=t.getFullYear();draft.mo=t.getMonth();draft.d=t.getDate(); view={y:draft.y,mo:draft.mo}; }
-      else if(a==='clear'){ draft=null; emit(); close(); return; }
-      else if(a==='ok'){ close(); cur.focus(); return; }
-      snapMin(draft); emit(); render();
-    });
-    document.body.appendChild(panel);
-    return panel;
-  }
-  function render(){
-    var y=view.y, mo=view.mo;
-    var first=new Date(y,mo,1), start=new Date(y,mo,1-((first.getDay()+6)%7));
-    var today=new Date();
-    var h='<div class="dtp-left"><div class="dtp-head">'+
-      '<button type="button" class="dtp-nav" data-act="prev" aria-label="Предыдущий месяц">‹</button>'+
-      '<span class="dtp-title">'+MONTHS[mo]+' '+y+'</span>'+
-      '<button type="button" class="dtp-nav" data-act="next" aria-label="Следующий месяц">›</button></div><div class="dtp-grid">';
-    ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].forEach(function(d){h+='<span class="dtp-dow">'+d+'</span>';});
-    for(var i=0;i<42;i++){
-      var d=new Date(start.getFullYear(),start.getMonth(),start.getDate()+i);
-      var sel=draft&&d.getFullYear()===draft.y&&d.getMonth()===draft.mo&&d.getDate()===draft.d;
-      var isToday=d.getFullYear()===today.getFullYear()&&d.getMonth()===today.getMonth()&&d.getDate()===today.getDate();
-      h+='<button type="button" data-act="day" data-v="'+d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'T00:00" class="dtp-day'+
-        (d.getMonth()!==mo?' other':'')+(isToday?' today':'')+(sel?' sel':'')+'">'+d.getDate()+'</button>';
-    }
-    h+='</div><div class="dtp-foot"><button type="button" data-act="clear">Очистить</button>'+
-      '<button type="button" data-act="today">Сегодня</button>'+
-      '<button type="button" class="primary" data-act="ok">Готово</button></div></div>';
-    h+='<div class="dtp-times"><div class="dtp-col"><div class="dtp-col-h">Час</div><div class="dtp-col-l" id="dtpH">';
-    for(var hh=0;hh<24;hh++)
-      h+='<button type="button" data-act="hour" data-v="'+hh+'" class="dtp-opt'+(draft&&draft.h===hh?' sel':'')+'">'+pad(hh)+'</button>';
-    h+='</div></div><div class="dtp-col"><div class="dtp-col-h">Мин</div><div class="dtp-col-l" id="dtpM">';
-    for(var mm=0;mm<60;mm+=5)
-      h+='<button type="button" data-act="min" data-v="'+mm+'" class="dtp-opt'+(draft&&draft.mi===mm?' sel':'')+'">'+pad(mm)+'</button>';
-    h+='</div></div></div>';
-    ensure().innerHTML=h;
-    if(draft){
-      var lh=panel.querySelector('#dtpH .dtp-opt.sel'); if(lh) lh.scrollIntoView({block:'nearest'});
-      var lm=panel.querySelector('#dtpM .dtp-opt.sel'); if(lm) lm.scrollIntoView({block:'nearest'});
-    }
-  }
-  function place(){
-    var p=ensure();
-    p.hidden=false;
-    p.style.left='0px'; p.style.top='0px';
-    var r=cur.getBoundingClientRect(), w=p.offsetWidth, ht=p.offsetHeight;
-    var x=Math.max(4,Math.min(r.left,window.innerWidth-w-4));
-    var yy=r.bottom+6;
-    if(yy+ht>window.innerHeight-4) yy=Math.max(4,r.top-ht-6);
-    p.style.left=x+'px'; p.style.top=yy+'px';
-  }
-  function open(inp){
-    close();
-    cur=inp;
-    var t=parse(inp.value);
-    draft=t?snapMin(JSON.parse(JSON.stringify(t))):null;
-    var n=new Date();
-    view=t?{y:t.y,mo:t.mo}:{y:n.getFullYear(),mo:n.getMonth()};
-    render(); place();
-  }
-  function close(){ if(panel) panel.hidden=true; cur=null; }
-  document.addEventListener('mousedown',function(e){
-    var inp=e.target.closest && e.target.closest('input[type="datetime-local"]');
-    if(inp){ e.preventDefault(); open(inp); return; }
-    if(cur && panel && !panel.hidden && !panel.contains(e.target)) close();
-  });
-  document.addEventListener('keydown',function(e){
-    if(cur && panel && !panel.hidden && e.key==='Escape') close();
-  });
-  // если время ввели с клавиатуры в родном инпуте — округляем до 5
-  document.addEventListener('change',function(e){
-    var t=e.target;
-    if(t && t.matches && t.matches('input[type="datetime-local"]') && t!==cur){
-      var p=parse(t.value);
-      if(p){ var s=snapMin(p); var f=fmt(s); if(f!==t.value) t.value=f; }
-    }
-  },true);
-})();
-</script>
+<script src="/static/dtp.js?v=1"></script>
 <script>
 (function(){
   // CSRF (аудит 12.2026): cookie mnema_csrf раздаётся сервером на GET.

@@ -5,6 +5,16 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def settings_cache_isolation():
+    """In-memory БД у каждого теста своя, а кэш overlay — на процесс.
+    Без сброса настройки из предыдущего теста протекали бы в следующий."""
+    from mnema.core import settings
+    settings.clear_cache()
+    yield
+    settings.clear_cache()
+
+
+@pytest.fixture(autouse=True)
 def llm_env_clean():
     saved = {k: os.environ.get(k) for k in
              ("LLM_BASE_URL", "LLM_MODEL", "ASR_BASE_URL", "ASR_MODEL")}

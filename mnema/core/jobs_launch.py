@@ -12,6 +12,7 @@ import os
 
 from sqlalchemy import select
 
+from . import settings
 from .db import get_session
 from .models import Job
 from .queue import get_queue
@@ -24,7 +25,7 @@ SALVAGE_QUEUE_KEY = "mnema:salvage"
 
 def room_busy_gate_enabled() -> bool:
     """kill-switch ROOM_BUSY_GATE (по умолчанию включён)."""
-    return os.environ.get("ROOM_BUSY_GATE", "1").strip() != "0"
+    return settings.get("ROOM_BUSY_GATE", "1").strip() != "0"
 
 
 def find_room_busy(job_id: int) -> tuple[int, str] | None:
@@ -144,7 +145,7 @@ def enqueue_launch(job_id: int, run_at: dt.datetime) -> bool:
         return False
     now = dt.datetime.now(dt.timezone.utc)
     delay = (run_at - now).total_seconds()
-    retries = int(os.environ.get("LAUNCH_PUSH_RETRIES", "30") or 30)
+    retries = int(settings.get("LAUNCH_PUSH_RETRIES", "30") or 30)
     if delay <= 0:
         if fail_if_room_busy(job_id):
             return False

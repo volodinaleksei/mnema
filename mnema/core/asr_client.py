@@ -12,21 +12,24 @@ import time
 import wave
 from pathlib import Path
 
+from . import settings
 from .capabilities import capability_status
 
 log = logging.getLogger("mnema.asr")
 
-ASR_CHUNK_RETRIES = int(os.environ.get("ASR_CHUNK_RETRIES", "3") or 3)
+
+def _chunk_retries() -> int:
+    return max(1, settings.get_int("ASR_CHUNK_RETRIES", 3))
 
 
 def engine_name() -> str:
-    return os.environ.get("ASR_ENGINE", "gigastt").strip() or "gigastt"
+    return settings.get("ASR_ENGINE", "gigastt").strip() or "gigastt"
 
 
 def _max_upload_bytes() -> int:
     """LIMIT: gigastt отклоняет тело запроса свыше ~48 MB (HTTP 400
     invalid_multipart). По умолчанию 40 MB, OVERRIDE: ASR_MAX_UPLOAD_MB."""
-    mb = os.environ.get("ASR_MAX_UPLOAD_MB", "40").strip() or "40"
+    mb = settings.get("ASR_MAX_UPLOAD_MB", "40").strip() or "40"
     try:
         return max(1, int(float(mb))) * 1024 * 1024
     except ValueError:
@@ -254,7 +257,7 @@ def _gigastt_post_retry(base: str, headers: dict, model: str, body: bytes,
     """POST чанка с backoff: падение одного чанка не должно сбрасывать весь
     прогресс — раньше исключение на чанке 9/10 вызывало полный
     faster-whisper-прогон всей встречи в том же job."""
-    n = ASR_CHUNK_RETRIES if retries is None else retries
+    n = _chunk_retries() if retries is None else retries
     last: Exception | None = None
     for attempt in range(max(1, n)):
         try:
@@ -315,9 +318,9 @@ def _gigastt_chunks(wav: Path) -> dict:
     Чанки выровнены по кадрам PCM; сегменты совмещаются со смещением
     по времени. Если WAV не PCM (читается не через `wave`) — один запрос.
     """
-    base = os.environ.get("ASR_BASE_URL", "").rstrip("/")
-    key = os.environ.get("ASR_API_KEY", "").strip()
-    model = os.environ.get("ASR_MODEL", "ml_ctc_large").strip()
+    base = settings.get("ASR_BASE_URL", "").rstrip("/")
+    key = settings.get("ASR_API_KEY", "").strip()
+    model = settings.get("ASR_MODEL", "ml_ctc_large").strip()
     headers = {"Authorization": f"Bearer {key}"} if key else {}
 
     with wave.open(str(wav), "rb") as w:
@@ -465,12 +468,12 @@ def _whisper_model():
     global _whisper
     if _whisper is not None:
         return _whisper
-    model_id = os.environ.get("ASR_MODEL", "large-v3")
+    model_id = settings.get("ASR_MODEL", "large-v3")
     if model_id in ("ml_ctc_large", "ml_ctc"):
-        model_id = os.environ.get("WHISPER_FALLBACK_MODEL", "large-v3")
+        model_id = settings.get("WHISPER_FALLBACK_MODEL", "large-v3")
     try:
         from faster_whisper import WhisperModel
-        device = os.environ.get("ASR_DEVICE", "cpu")
+        device = settings.get("ASR_DEVICE", "cpu")
         _whisper = WhisperModel(model_id, device=device,
                                 compute_type=_whisper_compute_type(device))
     except Exception as e:  # noqa: BLE001
@@ -515,7 +518,7 @@ def _whisper_raw_bytes(wav_bytes: bytes) -> list[dict] | None:
 
 def _whisper_compute_type(device: str) -> str:
     """float16 на GPU, int8 на CPU; OVERRIDE: WHISPER_COMPUTE_TYPE."""
-    override = os.environ.get("WHISPER_COMPUTE_TYPE", "").strip()
+    override = settings.get("WHISPER_COMPUTE_TYPE", "").strip()
     if override:
         return override
     return "float16" if device.startswith("cuda") else "int8"

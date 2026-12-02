@@ -10,6 +10,7 @@ import time
 
 import httpx
 
+from . import settings
 from .registry import state_for
 
 _cooldowns: dict[str, tuple[float, dict]] = {}
@@ -32,18 +33,17 @@ def capability_status(force: bool = False) -> dict:
     out: dict[str, dict] = {}
     for cap in ("llm", "asr", "mail"):
         base = state_for(cap)
-        import os
         if cap == "mail":
-            # IMAP-опрос не дёргаем из /health: состояние computed из env,
+            # IMAP-опрос не дёргаем из /health: состояние computed из env/UI,
             # результат последней проверки — в mail_sync.status()/journal.
             out[cap] = base
             continue
         if cap == "llm":
-            url = os.environ.get("LLM_BASE_URL", "").strip()
-            key = os.environ.get("LLM_API_KEY", "").strip()
+            url = settings.get("LLM_BASE_URL", "").strip()
+            key = settings.get("LLM_API_KEY", "").strip()
         else:
-            url = os.environ.get("ASR_BASE_URL", "").strip()
-            key = os.environ.get("ASR_API_KEY", "").strip()
+            url = settings.get("ASR_BASE_URL", "").strip()
+            key = settings.get("ASR_API_KEY", "").strip()
         if base["state"] == "configured" and url:
             probe_path = "/models" if cap == "llm" else "/v1/models"
             now = time.monotonic()

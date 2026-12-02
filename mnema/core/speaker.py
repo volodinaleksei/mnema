@@ -13,6 +13,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+from . import settings
 from .db import get_session
 from .models import ReviewRequest, Segment, VoiceProfile
 
@@ -67,7 +68,7 @@ def _get_inference(device_str: str):
         return _inference_cache[key]
     from pyannote.audio import Inference, Model
     import torch
-    tok = os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_TOKEN")
+    tok = settings.get("HF_TOKEN", "") or settings.get("HUGGINGFACE_TOKEN", "")
     model = Model.from_pretrained("pyannote/embedding", use_auth_token=tok)
     inference = Inference(model, window="whole", device=torch.device(device_str))
     _inference_cache[key] = inference
@@ -81,7 +82,7 @@ EMBED_AFILTER = "highpass=f=70,loudnorm=I=-16:TP=-1.5:LRA=11"
 
 
 def _pyannote_embedding(path: Path) -> list[float]:
-    device_str = os.environ.get("ASR_DEVICE", "cpu")
+    device_str = settings.get("ASR_DEVICE", "cpu")
     inference = _get_inference(device_str)
     import tempfile
     from .audio import run
@@ -110,8 +111,8 @@ def quality_gate(path: Path) -> tuple[bool, str]:
     if dur > 120:
         return False, "слишком длинно (> 120 с)"
     try:
-        min_snr = float(os.environ.get("ENROLL_MIN_SNR_DB", "3") or 3)
-        min_level = float(os.environ.get("ENROLL_MIN_RMS", "50") or 50)
+        min_snr = float(settings.get("ENROLL_MIN_SNR_DB", "3") or 3)
+        min_level = float(settings.get("ENROLL_MIN_RMS", "50") or 50)
     except ValueError:
         min_snr, min_level = 3.0, 50.0
     level = speech_level(p)
@@ -135,8 +136,8 @@ def cosine(a: list[float], b: list[float]) -> float:
 
 
 def thresholds() -> tuple[float, float]:
-    t_conf = float(os.environ.get("SPEAKER_T_CONFIRM", "0.65") or 0.65)
-    t_hint = float(os.environ.get("SPEAKER_T_HINT", "0.45") or 0.45)
+    t_conf = float(settings.get("SPEAKER_T_CONFIRM", "0.65") or 0.65)
+    t_hint = float(settings.get("SPEAKER_T_HINT", "0.45") or 0.45)
     return t_conf, t_hint
 
 

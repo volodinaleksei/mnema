@@ -1,0 +1,92 @@
+"""Секреты приложения, заданные через web-UI (SMTP/IMAP/LLM/ASR/HF).
+
+Отдельный файл на общем /data, а не таблица БД: значения не попадают в
+дампы/бэкапы БД и не отдаются в API. Формат и защита — как у
+secrets_store.py: 0600 при создании, atomic replace, flock на конкурентов.
+Шифрование at-rest — следующий шаг; пока файл защищён правами и volume.
+"""
+from __future__ import annotations
+
+import json
+import os
+import secrets
+from contextlib import contextmanager
+from pathlib import Path
+
+
+def _store_path() -> Path:
+    base = os.environ.get("DATA_DIR", "/data")
+    return Path(base) / "secrets" / "app_secrets.json"
+
+
+@contextmanager
+def _locked(path: Path):
+    """Кросс-процессный advisory-lock над соседним .lock файлом."""
+    import fcntl
+    lock_path = path.with_suffix(path.suffix + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def _read(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_locked(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}.{secrets.token_hex(4)}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(data))
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def get_secret(name: str) -> str | None:
+    path = _store_path()
+    if not path.exists():
+        return None
+    value = _read(path).get(name)
+    return value if isinstance(value, str) else None
+
+
+def has_secret(name: str) -> bool:
+    return bool(get_secret(name))
+
+
+def set_secret(name: str, value: str) -> None:
+    """Пустое значение = удалить секрет (как «очистить» в UI)."""
+    path = _store_path()
+    if not value:
+        delete_secret(name)
+        return
+    with _locked(path):
+        data = _read(path)
+        data[name] = value
+        _write_locked(path, data)
+
+
+def delete_secret(name: str) -> None:
+    path = _store_path()
+    if not path.exists():
+        return
+    with _locked(path):
+        data = _read(path)
+        if name in data:
+            del data[name]
+            _write_locked(path, data)

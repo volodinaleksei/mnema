@@ -1,0 +1,588 @@
+"""Операторские настройки: env/реестр + перекрытие из web-UI.
+
+Приоритет: значение из UI (БД) > env > дефолт реестра. Секреты в БД не
+хранятся — для них /data/secrets/app_secrets.json (см. app_secrets.py).
+Bootstrap-ключи (DATABASE_URL, REDIS_URL, API_TOKEN, пути) в UI не входят:
+их нельзя менять без риска потерять доступ к самому приложению.
+
+Модуль намеренно повторяет API os.environ.get(name, default), чтобы
+замена чтений в существующем коде была механической и не меняла семантику.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import os
+import time
+from dataclasses import dataclass
+
+from sqlalchemy import select
+
+from . import app_secrets
+from .db import get_session
+from .models import AppSetting, SettingsAudit
+from .registry import KEY_INDEX, REQUIRED
+
+CACHE_TTL_S = 2.0
+
+# Значения из UI меняются редко; 2 с — компромисс между hot-reload и
+# нагрузкой на SQLite. ВАЖНО: get() сам в БД не ходит (см. refresh_if_stale):
+# иначе вложенная сессия посреди чужой транзакции ломает StaticPool в тестах
+# и создаёт лишние блокировки на SQLite.
+_overlay_cache: tuple[float, dict[str, str]] | None = None
+
+
+@dataclass(frozen=True)
+class Spec:
+    """Метаданные ключа, который можно менять из web-UI."""
+    name: str
+    group: str
+    kind: str = "str"          # str | int | float | bool | enum | cron
+    label: str = ""
+    help: str = ""
+    reload: str = "hot"        # hot | next_job | restart_worker | restart_api
+    minimum: float | None = None
+    maximum: float | None = None
+    choices: tuple[str, ...] = ()
+    secret: bool = False
+    aliases: tuple[str, ...] = ()  # альтернативные env-имена (HF_TOKEN)
+    allow_empty: bool = False      # пусто — валидное значение (auto/default)
+
+
+GROUPS: tuple[tuple[str, str], ...] = (
+    ("mail", "Почта (IMAP)"),
+    ("notify", "Уведомления (SMTP)"),
+    ("llm", "LLM и протокол"),
+    ("asr", "ASR"),
+    ("speaker", "Диаризация и голоса"),
+    ("split", "Разделение встреч"),
+    ("display", "Стенограмма"),
+    ("storage", "Хранение и выгрузка"),
+    ("core", "Ядро и watchdog"),
+)
+
+
+def _s(name: str, group: str, kind: str = "str", **kw) -> Spec:
+    return Spec(name=name, group=group, kind=kind, **kw)
+
+
+SPECS: tuple[Spec, ...] = (
+    # --- почта ---------------------------------------------------------
+    _s("MAIL_SCAN", "mail", "bool", label="Опрашивать почту",
+       help="Включает разбор ICS-приглашений из ящика"),
+    _s("MAIL_IMAP_HOST", "mail", label="IMAP-сервер",
+       help="Пусто — используется SMTP_HOST"),
+    _s("MAIL_IMAP_PORT", "mail", "int", label="Порт IMAP", minimum=1, maximum=65535,
+       allow_empty=True, help="Пусто — 993 для ssl, иначе 143"),
+    _s("MAIL_IMAP_SECURITY", "mail", "enum", label="Шифрование IMAP",
+       choices=("ssl", "starttls", "none")),
+    _s("MAIL_IMAP_USER", "mail", label="Учётка IMAP"),
+    _s("MAIL_IMAP_PASSWORD", "mail", secret=True, label="Пароль IMAP"),
+    _s("MAIL_IMAP_MAILBOX", "mail", label="Папка для опроса"),
+    _s("MAIL_IMAP_SENDERS", "mail", label="Фильтр отправителей",
+       help="Подстроки адресов через запятую; пусто — любой отправитель"),
+    _s("MAIL_POLL_MIN", "mail", "int", label="Интервал опроса, мин", minimum=1),
+    _s("MAIL_INITIAL_DAYS", "mail", "int", label="Глубина первого скана, дней",
+       minimum=0, help="0 — весь ящик (осторожно)"),
+    _s("MAIL_MAX_PER_POLL", "mail", "int", label="Писем за один опрос", minimum=1),
+    _s("MAIL_MARK_SEEN", "mail", "bool", label="Помечать письма прочитанными"),
+    _s("MAIL_PAST_GRACE_MIN", "mail", "int", label="Не импортировать прошедшие, мин",
+       minimum=0),
+
+    # --- уведомления ---------------------------------------------------
+    _s("SMTP_HOST", "notify", label="SMTP-сервер"),
+    _s("SMTP_PORT", "notify", "int", label="Порт SMTP", minimum=1, maximum=65535),
+    _s("SMTP_REQUIRE_TLS", "notify", "bool", label="Требовать STARTTLS"),
+    _s("SMTP_USER", "notify", label="Учётка SMTP"),
+    _s("SMTP_PASSWORD", "notify", secret=True, label="Пароль SMTP"),
+    _s("NOTIFY_EMAIL_TO", "notify", label="Получатели уведомлений",
+       help="Адреса через запятую"),
+    _s("NOTIFY_EMAIL_ADMIN", "notify", label="Копия администратору"),
+    _s("NOTIFY_FROM", "notify", label="Отправитель"),
+    _s("ALERT_COOLDOWN_MIN", "notify", "int", label="Cooldown алертов, мин",
+       minimum=0),
+    _s("NOTIFY_EVENTS", "notify", label="События и каналы",
+       help="Формат: job_failed=email,protocol_ready=email"),
+    _s("NOTIFY_MAX_ATTEMPTS", "notify", "int", label="Попыток отправки", minimum=1),
+    _s("ALERT_DIGEST_CRON", "notify", "cron", label="Cron дайджеста",
+       help="Пусто — дайджест выключен"),
+
+    # --- LLM -----------------------------------------------------------
+    _s("LLM_BASE_URL", "llm", label="Base URL",
+       help="OpenAI-совместимый endpoint; пусто — LLM не настроен"),
+    _s("LLM_API_KEY", "llm", secret=True, label="API-ключ"),
+    _s("LLM_MODEL", "llm", label="Модель"),
+    _s("LLM_MODEL_ALLOWLIST", "llm", label="Allowlist моделей",
+       help="Через запятую; пусто — разрешены все"),
+    _s("LLM_THINKING", "llm", "bool", label="Разрешить размышления модели"),
+    _s("LLM_WINDOW_CHARS", "llm", "int", label="Окно стенограммы, символов",
+       minimum=1000),
+    _s("LLM_REQUEST_TIMEOUT_S", "llm", "float", label="Таймаут запроса, с",
+       minimum=30),
+    _s("LLM_MAX_TOKENS", "llm", "int", label="Потолок генерации, токенов",
+       minimum=0, help="0 — не передавать max_tokens"),
+    _s("LLM_JOB_BUDGET_S", "llm", "float", label="Бюджет протокола, с",
+       minimum=120),
+    _s("LLM_LOCK_WAIT_TIMEOUT_S", "llm", "float", label="Ожидание очереди LLM, с",
+       minimum=0),
+    _s("LLM_LOCK_LEASE_S", "llm", "int", label="Аренда LLM-замка, с", minimum=0),
+    _s("LLM_LOCK_POLL_S", "llm", "float", label="Опрос LLM-замка, с",
+       minimum=0.01),
+
+    # --- ASR -----------------------------------------------------------
+    _s("ASR_ENGINE", "asr", "enum", label="Движок ASR",
+       choices=("gigastt", "faster-whisper")),
+    _s("ASR_BASE_URL", "asr", label="Base URL ASR",
+       help="Пусто — fallback faster-whisper"),
+    _s("ASR_API_KEY", "asr", secret=True, label="API-ключ ASR"),
+    _s("ASR_MODEL", "asr", label="Модель ASR", reload="restart_worker"),
+    _s("ASR_MAX_UPLOAD_MB", "asr", "int", label="Максимум одного ASR-чанка, MB",
+       minimum=1),
+    _s("ASR_DEVICE", "asr", label="Устройство", reload="restart_worker",
+       help="cpu или cuda:0"),
+    _s("WHISPER_COMPUTE_TYPE", "asr", label="Compute type whisper",
+       reload="restart_worker", help="Пусто — float16 на GPU, int8 на CPU"),
+    _s("WHISPER_FALLBACK_MODEL", "asr", label="Fallback-модель whisper",
+       reload="restart_worker"),
+    _s("ASR_CHUNK_RETRIES", "asr", "int", label="Попыток ASR-чанка", minimum=1),
+    _s("HF_TOKEN", "asr", secret=True, label="HF token",
+       aliases=("HUGGINGFACE_TOKEN",), reload="next_job"),
+
+    # --- диаризация и голоса ------------------------------------------
+    _s("DIARIZER", "speaker", label="Диаризатор", reload="restart_worker",
+       help="off/none/energy — отключить pyannote"),
+    _s("DIAR_FP16", "speaker", "bool", label="FP16-диаризация на GPU",
+       reload="restart_worker"),
+    _s("DIAR_BATCH_SIZE", "speaker", "int", label="Batch диаризации",
+       minimum=1, reload="restart_worker",
+       help="На CPU обычно 4, на GPU 32"),
+    _s("DIAR_SEG_STEP", "speaker", "float", label="Шаг segmentation, с",
+       minimum=0, maximum=10, reload="restart_worker",
+       help="0 — дефолт pyannote (1 с)"),
+    _s("DIAR_WORD_SPLIT", "speaker", "bool", label="Пословная резка по говорящим"),
+    _s("VAD", "speaker", label="VAD-движок",
+       help="Пусто — silero; energy/off/rms — fallback"),
+    _s("VAD_RETRY_SEC", "speaker", "float", label="Повтор загрузки VAD, с",
+       minimum=0),
+    _s("DIAR_RETRY_SEC", "speaker", "float", label="Повтор загрузки диаризации, с",
+       minimum=0),
+    _s("OVERLAP_MIN_COVERAGE", "speaker", "float", label="Порог смешанной речи",
+       minimum=0, maximum=1),
+    _s("ENROLL_MIN_RMS", "speaker", "float", label="Мин RMS при регистрации",
+       minimum=0),
+    _s("ENROLL_MIN_SNR_DB", "speaker", "float", label="Мин SNR при регистрации, dB"),
+    _s("SPEAKER_T_CONFIRM", "speaker", "float", label="Порог подтверждения голоса",
+       minimum=0, maximum=1),
+    _s("SPEAKER_T_HINT", "speaker", "float", label="Порог подсказки голоса",
+       minimum=0, maximum=1),
+    _s("EMBED_MIN_S", "speaker", "float", label="Мин длительность эмбеддинга, с",
+       minimum=0),
+    _s("PHRASE_VERIFY", "speaker", "bool", label="Перепроверка фраз"),
+    _s("PHRASE_VERIFY_MIN_S", "speaker", "float", label="Мин фраза для проверки, с",
+       minimum=0),
+    _s("PHRASE_KEEP_COS", "speaker", "float", label="Порог удержания фразы",
+       minimum=0, maximum=1),
+    _s("PHRASE_MATCH_COS", "speaker", "float", label="Порог переноса фразы",
+       minimum=0, maximum=1),
+    _s("REVIEW_TIMEOUT_HOURS", "speaker", "int", label="Таймаут уточнений, ч",
+       minimum=0),
+    _s("CONFIRM_END_TTL_HOURS", "speaker", "float", label="Срок ссылки «Завершить», ч",
+       minimum=0, help="0 — без срока действия"),
+
+    # --- разделение встреч --------------------------------------------
+    _s("SPLIT_MEETINGS", "split", "bool", label="Разделять записи на встречи"),
+    _s("SPLIT_MIN_MINUTES", "split", "float", label="Мин длина части, мин",
+       minimum=0),
+    _s("SPLIT_MIN_CONFIDENCE", "split", "float", label="Мин уверенность границы",
+       minimum=0, maximum=1),
+    _s("SPLIT_WINDOW_CHARS", "split", "int", label="Окно детекции, символов",
+       minimum=1000),
+    _s("SPLIT_SILENCE_GAP_S", "split", "float", label="Окно тишины у границы, с",
+       minimum=0),
+
+    # --- стенограмма ---------------------------------------------------
+    _s("COALESCE_MAX_GAP_S", "display", "float", label="Склеивать реплики с зазором, с",
+       minimum=0),
+    _s("COALESCE_SPLIT_TURNS", "display", "bool", label="Резать реплики по turns"),
+    _s("COALESCE_PART_MIN_COVERAGE", "display", "float",
+       label="Порог отделения чужой части", minimum=0, maximum=1),
+
+    # --- хранение и выгрузка -------------------------------------------
+    _s("RETENTION_DAYS", "storage", "int", label="Хранить записи, дней", minimum=0,
+       help="0 — не удалять"),
+    _s("UPLOAD_MAX_GB", "storage", "float", label="Максимум загружаемого файла, GB",
+       minimum=1),
+    _s("UPLOAD_CHUNK_MB", "storage", "int", label="Chunk загрузки, MB", minimum=1),
+    _s("KEEP_UPLOADED_SOURCE", "storage", "bool", label="Хранить исходник архива"),
+    _s("EXPORT_DIR", "storage", label="Каталог выгрузки",
+       help="Пусто — выгрузка выключена"),
+    _s("EXPORT_RETRY_DAYS", "storage", "float", label="Окно ретраев выгрузки, дней",
+       minimum=0),
+    _s("EXPORT_TRIM_SILENCE", "storage", "bool", label="Обрезать тишину в выгрузке"),
+    _s("EXPORT_TRIM_PAD_S", "storage", "float", label="Запас тишины, с", minimum=0),
+    _s("EXPORT_TRIM_NOISE_DB", "storage", "float", label="Порог тишины, dBFS"),
+    _s("EXPORT_TRIM_MIN_S", "storage", "float", label="Мин оставляемая часть, с",
+       minimum=0),
+    _s("SAMPLE_MAX_MB", "storage", "float", label="Максимум голосового образца, MB",
+       minimum=1),
+
+    # --- ядро ----------------------------------------------------------
+    _s("MNEMA_PUBLIC_URL", "core", label="Публичный URL",
+       help="Используется в ссылках писем"),
+    _s("FFMPEG_TIMEOUT_S", "core", "float", label="Таймаут ffmpeg, с", minimum=1),
+    _s("DECODE_GUARD_S", "core", "float", label="Лимит полного PCM-декода, с",
+       minimum=0, help="0 — без лимита"),
+    _s("ROOM_BUSY_GATE", "core", "bool", label="Не запускать занятую комнату"),
+    _s("QUEUE_CACHE_TTL_S", "core", "float", label="Кэш режима очереди, с",
+       minimum=0),
+    _s("LAUNCH_PUSH_RETRIES", "core", "int", label="Попыток launch, минимум",
+       minimum=0),
+    _s("PROCESSING_STALL_MIN", "core", "int", label="Зависание processing, мин",
+       minimum=0),
+    _s("PROCESSING_MAX_REQUEUES", "core", "int", label="Перестановок processing",
+       minimum=0),
+    _s("STALLED_RECORDING_MIN", "core", "int", label="Зависание recording, мин",
+       minimum=0),
+    _s("LAUNCHING_STALL_MIN", "core", "float", label="Зависание launching, мин",
+       minimum=0),
+    _s("UPLOAD_CONCURRENT_RESERVE", "core", "int", label="Запас места под загрузки",
+       minimum=0),
+    _s("BOT_PREJOIN_SECONDS", "core", "int", label="Вход за N секунд до старта",
+       minimum=0, reload="restart_web_bot",
+       help="Планировщик берёт сразу, web-bot — после рестарта"),
+    _s("SESSION_HEALTHCRON", "core", "cron", label="Cron проверки Zoom-сессии",
+       help="Пусто — проверка выключена"),
+)
+
+SPEC_INDEX: dict[str, Spec] = {s.name: s for s in SPECS}
+if len(SPEC_INDEX) != len(SPECS):
+    raise RuntimeError("settings: duplicate spec names")
+
+_missing = [s.name for s in SPECS if s.name not in KEY_INDEX]
+if _missing:
+    raise RuntimeError(f"settings: keys missing in registry: {_missing}")
+
+
+class SettingsError(ValueError):
+    """Ошибка валидации/применения настроек; detail — список {key, error}."""
+
+    def __init__(self, errors: list[dict[str, str]]):
+        self.errors = errors
+        super().__init__("; ".join(f"{e['key']}: {e['error']}" for e in errors))
+
+
+def clear_cache() -> None:
+    global _overlay_cache
+    _overlay_cache = None
+
+
+def refresh() -> dict[str, str]:
+    """Читает UI-перекрытие из БД. Вызывается на границе запроса/задачи, а не
+    из get(): внутри чужой транзакции вложенная сессия недопустима."""
+    global _overlay_cache
+    data: dict[str, str] = {}
+    try:
+        with get_session() as s:
+            for row in s.scalars(select(AppSetting)).all():
+                data[row.key] = row.value
+    except Exception:  # noqa: BLE001 — нет таблицы/БД: работаем на env
+        data = {}
+    _overlay_cache = (time.monotonic(), data)
+    return data
+
+
+def refresh_if_stale(ttl: float = CACHE_TTL_S) -> None:
+    if _overlay_cache is None or time.monotonic() - _overlay_cache[0] > ttl:
+        refresh()
+
+
+def _overlay() -> dict[str, str]:
+    return _overlay_cache[1] if _overlay_cache is not None else {}
+
+
+def _registry_default(name: str) -> str:
+    key = KEY_INDEX.get(name)
+    return key.default if key and key.default is not None else ""
+
+
+def effective(name: str) -> tuple[str, str]:
+    """(значение, источник): ui | env | default. Секреты — из app_secrets."""
+    spec = SPEC_INDEX.get(name)
+    if spec and spec.secret:
+        value = app_secrets.get_secret(name)
+        if value is not None:
+            return value, "ui"
+        for alias in spec.aliases:
+            if os.environ.get(alias):
+                return os.environ[alias], "env"
+        if name in os.environ:
+            return os.environ[name], "env"
+        return _registry_default(name), "default"
+
+    overlay = _overlay()
+    if name in overlay:
+        return overlay[name], "ui"
+    if name in os.environ:
+        return os.environ[name], "env"
+    return _registry_default(name), "default"
+
+
+def get(name: str, default: str | None = None) -> str:
+    """Совместимо с os.environ.get.
+
+    Явный default сохраняет старое поведение модуля для контекстных ключей
+    (например, DIAR_BATCH_SIZE: 4 на CPU / 32 на GPU). Без default берётся
+    значение реестра — для ключей, где реестр является SSOT.
+    """
+    value, source = effective(name)
+    if source == "default" and default is not None:
+        return default
+    return value
+
+
+def get_int(name: str, default: int = 0) -> int:
+    try:
+        return int(float(get(name, str(default)) or default))
+    except (TypeError, ValueError):
+        return default
+
+
+def get_float(name: str, default: float = 0.0) -> float:
+    try:
+        return float(get(name, str(default)) or default)
+    except (TypeError, ValueError):
+        return default
+
+
+def get_bool(name: str, default: bool = False) -> bool:
+    raw = get(name, "1" if default else "0").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+# --------------------------------------------------------------- validation
+
+_BOOL_TRUE = {"1", "true", "yes", "on"}
+_BOOL_FALSE = {"0", "false", "no", "off", ""}
+
+
+def normalize(spec: Spec, raw: str) -> str:
+    """Проверяет и нормализует значение. Бросает ValueError с текстом."""
+    value = "" if raw is None else str(raw)
+    if spec.kind == "str":
+        if len(value) > 8192:
+            raise ValueError("слишком длинное значение")
+        if spec.name in KEY_INDEX and KEY_INDEX[spec.name].klass == REQUIRED \
+                and not value.strip():
+            raise ValueError("обязательный ключ не может быть пустым")
+        return value
+    if spec.kind == "bool":
+        low = value.strip().lower()
+        if low in _BOOL_TRUE:
+            return "1"
+        if low in _BOOL_FALSE:
+            return "0"
+        raise ValueError("ожидается 1/0, true/false, yes/no, on/off")
+    if spec.kind == "int":
+        if not value.strip() and spec.allow_empty:
+            return ""
+        try:
+            number = int(value.strip())
+        except (TypeError, ValueError):
+            raise ValueError("ожидается целое число") from None
+        _check_bounds(spec, number)
+        return str(number)
+    if spec.kind == "float":
+        if not value.strip() and spec.allow_empty:
+            return ""
+        try:
+            number = float(value.strip().replace(",", "."))
+        except (TypeError, ValueError):
+            raise ValueError("ожидается число") from None
+        _check_bounds(spec, number)
+        return str(number)
+    if spec.kind == "enum":
+        low = value.strip().lower()
+        choices = {c.lower(): c for c in spec.choices}
+        if low not in choices:
+            raise ValueError("допустимо: " + ", ".join(spec.choices))
+        return choices[low]
+    if spec.kind == "cron":
+        cron = value.strip()
+        if not cron:
+            return ""
+        try:
+            from apscheduler.triggers.cron import CronTrigger
+            CronTrigger.from_crontab(cron)
+        except Exception:  # noqa: BLE001
+            raise ValueError("некорректный cron (5 полей)") from None
+        return cron
+    raise ValueError(f"неизвестный тип {spec.kind}")
+
+
+def _check_bounds(spec: Spec, number: float) -> None:
+    if spec.minimum is not None and number < spec.minimum:
+        raise ValueError(f"минимум {spec.minimum:g}")
+    if spec.maximum is not None and number > spec.maximum:
+        raise ValueError(f"максимум {spec.maximum:g}")
+
+
+def _mask(value: str | None, secret: bool) -> str | None:
+    if value is None:
+        return None
+    return "***" if secret else value[:2000]
+
+
+def _audit(s, key: str, old: str | None, new: str | None,
+           actor: str, secret: bool) -> None:
+    s.add(SettingsAudit(key=key, old_value=_mask(old, secret),
+                        new_value=_mask(new, secret), actor=actor or "",
+                        ts=dt.datetime.now(dt.timezone.utc)))
+
+
+def apply(values: dict[str, str] | None = None,
+          secrets: dict[str, str] | None = None,
+          clear_secrets: list[str] | None = None,
+          actor: str = "") -> list[str]:
+    """Атомарно (по валидации) применяет изменения. Возвращает имена ключей."""
+    values = dict(values or {})
+    secrets = dict(secrets or {})
+    clear = list(clear_secrets or [])
+    errors: list[dict[str, str]] = []
+    normalized: dict[str, str] = {}
+
+    for name, raw in values.items():
+        spec = SPEC_INDEX.get(name)
+        if spec is None:
+            errors.append({"key": name, "error": "ключ не управляется из UI"})
+            continue
+        if spec.secret:
+            errors.append({"key": name, "error": "секрет передавайте в secrets"})
+            continue
+        try:
+            normalized[name] = normalize(spec, raw)
+        except ValueError as e:
+            errors.append({"key": name, "error": str(e)})
+    for name, raw in secrets.items():
+        spec = SPEC_INDEX.get(name)
+        if spec is None or not spec.secret:
+            errors.append({"key": name, "error": "ключ не является секретом UI"})
+            continue
+        if raw is not None and len(str(raw)) > 8192:
+            errors.append({"key": name, "error": "слишком длинное значение"})
+    for name in clear:
+        spec = SPEC_INDEX.get(name)
+        if spec is None or not spec.secret:
+            errors.append({"key": name, "error": "ключ не является секретом UI"})
+    if errors:
+        raise SettingsError(errors)
+
+    updated: list[str] = []
+    if not normalized and not secrets and not clear:
+        return updated
+
+    # Старые значения читаем до write-сессии: после upsert effective() вернул
+    # бы уже новое значение, а аудит должен хранить прежнее.
+    changed = list(dict.fromkeys([*secrets, *clear, *normalized]))
+    old_values = {name: effective(name)[0] for name in changed}
+
+    with get_session() as s:
+        # Секреты — в файл (не в БД); пустая строка = очистить.
+        for name, raw in secrets.items():
+            old = old_values[name]
+            if raw is None or str(raw) == "":
+                app_secrets.delete_secret(name)
+                _audit(s, name, old, None, actor, secret=True)
+            else:
+                app_secrets.set_secret(name, str(raw))
+                _audit(s, name, old, "***", actor, secret=True)
+            updated.append(name)
+        for name in clear:
+            old = old_values[name]
+            app_secrets.delete_secret(name)
+            _audit(s, name, old, None, actor, secret=True)
+            updated.append(name)
+
+        for name, new in normalized.items():
+            old = old_values[name]
+            row = s.get(AppSetting, name)
+            if row is None:
+                s.add(AppSetting(key=name, value=new,
+                                 updated_by=actor or "",
+                                 updated_ts=dt.datetime.now(dt.timezone.utc)))
+            else:
+                row.value = new
+                row.updated_by = actor or ""
+                row.updated_ts = dt.datetime.now(dt.timezone.utc)
+            _audit(s, name, old, new, actor, secret=False)
+            updated.append(name)
+        s.commit()
+    refresh()
+    return updated
+
+
+def reset(names: list[str], actor: str = "") -> list[str]:
+    """Удаляет UI-перекрытие: значение снова берётся из env/реестра."""
+    errors = []
+    for name in names:
+        spec = SPEC_INDEX.get(name)
+        if spec is None:
+            errors.append({"key": name, "error": "ключ не управляется из UI"})
+    if errors:
+        raise SettingsError(errors)
+    removed: list[str] = []
+    old_values = {name: effective(name)[0] for name in names}
+    with get_session() as s:
+        for name in names:
+            spec = SPEC_INDEX[name]
+            old = old_values[name]
+            if spec.secret:
+                app_secrets.delete_secret(name)
+            else:
+                row = s.get(AppSetting, name)
+                if row is not None:
+                    s.delete(row)
+            _audit(s, name, old, None, actor, secret=spec.secret)
+            removed.append(name)
+        s.commit()
+    refresh()
+    return removed
+
+
+def _spec_help(spec: Spec) -> str:
+    if spec.help:
+        return spec.help
+    key = KEY_INDEX.get(spec.name)
+    if not key:
+        return ""
+    bits = [key.when, key.if_empty]
+    return "; ".join(b for b in bits if b)
+
+
+def describe() -> dict:
+    """Данные для API/UI: группы и ключи без раскрытия секретов."""
+    refresh_if_stale()
+    groups: list[dict] = []
+    by_group: dict[str, list[dict]] = {}
+    for spec in SPECS:
+        value, source = effective(spec.name)
+        has_value = bool(value)
+        item = {
+            "name": spec.name,
+            "label": spec.label or spec.name,
+            "kind": spec.kind,
+            "reload": spec.reload,
+            "secret": spec.secret,
+            "source": source,
+            "has_value": has_value,
+            "value": None if spec.secret else value,
+            "default": _registry_default(spec.name),
+            "help": _spec_help(spec),
+            "min": spec.minimum,
+            "max": spec.maximum,
+            "choices": list(spec.choices),
+            "editable": True,
+        }
+        by_group.setdefault(spec.group, []).append(item)
+    for group_id, title in GROUPS:
+        groups.append({"id": group_id, "title": title,
+                       "keys": by_group.get(group_id, [])})
+    return {"groups": groups, "count": len(SPECS)}

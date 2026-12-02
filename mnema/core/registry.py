@@ -168,7 +168,7 @@ REGISTRY: tuple[Block, ...] = (
         Key("VNC_SCREEN", DEFAULTED, "1440x900x24",
             readers="web-bot", when="разрешение Xvfb-экранов",
             if_empty="1440x900x24"),
-        Key("VNC_PASSWORD", DEFAULTED, None,
+        Key("VNC_PASSWORD", DEFAULTED, None, secret=True,
             readers="web-bot", when="пароль VNC-протокола (rfbauth) для экранов",
             if_empty="без пароля (rfb закрыт -localhost, доступ через websockify)",
             comment="рекоменд. при публикации 8080-8100 на недоверенную сеть"),
@@ -321,16 +321,17 @@ REGISTRY: tuple[Block, ...] = (
         Key("ASR_ENGINE", DEFAULTED, "gigastt",
             readers="worker:asr", when="FT-12",
             if_empty="gigastt | faster-whisper"),
-        Key("ASR_BASE_URL", CAPABILITY, "http://ai-host:9876", capability="asr",
+        Key("ASR_BASE_URL", CAPABILITY, "", capability="asr",
             readers="worker:asr", when="FT-12/FT-39",
-            if_empty="=> asr=not_configured, fallback faster-whisper"),
+            if_empty="=> asr=not_configured, fallback faster-whisper",
+            comment="пример: http://ai-host:9876"),
         Key("ASR_API_KEY", CAPABILITY, "", secret=True, capability="asr",
             readers="worker:asr", when="gigastt с API_TOKEN",
             if_empty="без auth"),
         Key("ASR_MODEL", CAPABILITY, "ml_ctc_large", capability="asr",
             readers="worker:asr", when="выбор модели gigastt",
             if_empty="ml_ctc_large"),
-        Key("ASR_MAX_UPLOAD_MB", DEFAULTED, "1024",
+        Key("ASR_MAX_UPLOAD_MB", DEFAULTED, "40",
             readers="worker:asr", when="gigastt >=2.21 (GIGASTT_BODY_LIMIT_BYTES=1 GiB)",
             if_empty="40 MB (чанкование)"),
         Key("ASR_DEVICE", DEFAULTED, "cpu",
@@ -431,9 +432,10 @@ REGISTRY: tuple[Block, ...] = (
             if_empty="48 ч", comment="<=0 — без срока действия (не рекомендуется)"),
     )),
     Block("llm (capability:llm; структурирование протокола)", (
-        Key("LLM_BASE_URL", CAPABILITY, "http://ai-host:11434/v1", capability="llm",
+        Key("LLM_BASE_URL", CAPABILITY, "", capability="llm",
             readers="worker:structure", when="FT-40",
-            if_empty="=> llm=not_configured, Job в awaiting_llm"),
+            if_empty="=> llm=not_configured, Job в awaiting_llm",
+            comment="пример: http://ai-host:11434/v1"),
         Key("LLM_API_KEY", CAPABILITY, "", secret=True, capability="llm",
             readers="worker:structure", when="не-Ollama бренды",
             if_empty="пусто для Ollama"),
@@ -448,9 +450,9 @@ REGISTRY: tuple[Block, ...] = (
             comment="on = разрешить глубокие размышления моделей (медленнее; "
                     "если сервер не знает флаг think — он автоматически "
                     "отключается и больше не передаётся)"),
-        Key("LLM_WINDOW_CHARS", DEFAULTED, "24000",
+        Key("LLM_WINDOW_CHARS", DEFAULTED, "60000",
             readers="worker:structure", when="окно стенограммы на 1 запрос LLM",
-            if_empty="24000 символов; свыше — map-reduce по окнам",
+            if_empty="60000 символов; свыше — map-reduce по окнам",
             comment="в docker-compose задано 60000 (context 131k, предпочтителен "
                     "один запрос вместо нескольких последовательных)"),
         Key("LLM_REQUEST_TIMEOUT_S", DEFAULTED, "900",
@@ -627,37 +629,39 @@ def preflight(services: tuple[str, ...] | None = None,
 
 
 def state_for(capability: str) -> dict:
-    """Производное состояние capability (FT-39): computed из env, не healthprobe."""
-    import os
+    """Производное состояние capability (FT-39): computed из env/UI, не healthprobe."""
+    # Локальный импорт: settings импортирует registry (KEY_INDEX) на верхнем
+    # уровне, поэтому обратный импорт здесь создал бы цикл.
+    from . import settings
     if capability == "llm":
-        url = os.environ.get("LLM_BASE_URL", "").strip()
-        model = os.environ.get("LLM_MODEL", "").strip()
+        url = settings.get("LLM_BASE_URL", "").strip()
+        model = settings.get("LLM_MODEL", "").strip()
         if not url:
             return {"state": "not_configured", "backend": None, "model": None}
         return {"state": "configured", "backend": "openai-compatible",
                 "model": model or None}
     if capability == "asr":
-        url = os.environ.get("ASR_BASE_URL", "").strip()
-        engine = os.environ.get("ASR_ENGINE", "gigastt").strip() or "gigastt"
+        url = settings.get("ASR_BASE_URL", "").strip()
+        engine = settings.get("ASR_ENGINE", "gigastt").strip() or "gigastt"
         if not url:
             return {"state": "not_configured", "backend": engine,
-                    "model": os.environ.get("ASR_MODEL", "").strip() or None}
+                    "model": settings.get("ASR_MODEL", "").strip() or None}
         return {"state": "configured", "backend": engine,
-                "model": os.environ.get("ASR_MODEL", "").strip() or None}
+                "model": settings.get("ASR_MODEL", "").strip() or None}
     if capability == "mail":
         # Почта — опциональная интеграция: без MAIL_SCAN=1 не трогаем ящик,
         # даже если SMTP_HOST/учётка заданы (иначе опрос включился бы сам).
-        enabled = os.environ.get("MAIL_SCAN", "0").strip().lower() in (
+        enabled = settings.get("MAIL_SCAN", "0").strip().lower() in (
             "1", "true", "yes", "on")
-        host = (os.environ.get("MAIL_IMAP_HOST", "").strip()
-                or os.environ.get("SMTP_HOST", "").strip())
+        host = (settings.get("MAIL_IMAP_HOST", "").strip()
+                or settings.get("SMTP_HOST", "").strip())
+        mailbox = settings.get("MAIL_IMAP_MAILBOX", "INBOX").strip() or "INBOX"
         if not enabled or not host:
             return {"state": "not_configured", "backend": "imap",
                     "host": host or None, "enabled": enabled,
-                    "mailbox": os.environ.get("MAIL_IMAP_MAILBOX", "INBOX").strip() or "INBOX"}
+                    "mailbox": mailbox}
         return {"state": "configured", "backend": "imap", "host": host,
-                "enabled": True,
-                "mailbox": os.environ.get("MAIL_IMAP_MAILBOX", "INBOX").strip() or "INBOX"}
+                "enabled": True, "mailbox": mailbox}
     raise ValueError(capability)
 
 

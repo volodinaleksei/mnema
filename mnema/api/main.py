@@ -17,7 +17,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
-from ..core import registry
+from ..core import registry, settings
 from ..core.capabilities import capability_status
 from ..core.db import Base, get_engine, get_session
 from ..core.log_setup import setup_logging
@@ -25,7 +25,7 @@ from ..core.jobs_api import (cancel_job, create_job, delete_job, rename_job,
                              update_job)
 from ..core.models import (AudioFile, Job, Notification, PresetLink, Protocol,
                            ReviewRequest, Segment, SessionEvent, SessionHealth,
-                           Upload, VoiceProfile)
+                           SettingsAudit, Upload, VoiceProfile)
 from ..core.notify import NotifyService, safe_screenshot_path
 from ..core.pipeline import (confirm_end_is_expired, review_requests_resolved,
                              transition)
@@ -193,6 +193,8 @@ async def api_token_middleware(request: Request, call_next):
                                 status_code=401)
         # HTML-навигация (GET) — на страницу входа (ставит cookie одним визитом)
         return RedirectResponse("/auth/login", status_code=302)
+    # UI-настройки читаются на границе запроса; get() внутри роутов БД не трогает
+    await run_in_threadpool(settings.refresh_if_stale)
     return await call_next(request)
 
 
@@ -962,7 +964,7 @@ def api_planer_delete(title: str, date: dt.date | None = None,
 
 
 # ---------------------------------------------------- Почта: расписание из IMAP
-# Настройки — только env (MAIL_* в registry.py); ящик опрашивает APScheduler.
+# Настройки — env/UI (MAIL_* в registry.py); ящик опрашивает APScheduler.
 # API даёт статус/проверку подключения/ручной опрос, пароль наружу не отдаётся.
 
 @app.get("/api/mail/status")
@@ -986,6 +988,73 @@ def api_mail_poll():
     if result.get("busy"):
         raise HTTPException(409, result.get("error") or "проверка уже идёт")
     return result
+
+
+# --------------------------------------------------------- Настройки (UI/API)
+class SettingsPatch(BaseModel):
+    values: dict[str, str] = {}
+    secrets: dict[str, str] = {}
+    clear_secrets: list[str] = []
+
+
+def _settings_actor(request: Request) -> str:
+    import hashlib
+    host = request.client.host if request.client else "?"
+    token = os.environ.get("API_TOKEN", "").strip()
+    tag = (hashlib.sha256(token.encode()).hexdigest()[:8]
+           if token else "no-token")
+    return f"{host}/{tag}"
+
+
+def _settings_after_change(updated: list[str]) -> None:
+    """Перепланировать cron, если он входит в изменённые ключи."""
+    if not any(k in ("SESSION_HEALTHCRON", "ALERT_DIGEST_CRON") for k in updated):
+        return
+    try:
+        from ..core.scheduler import reschedule_cron_jobs
+        reschedule_cron_jobs()
+    except Exception as e:  # noqa: BLE001 — настройка сохранена, cron поправится рестартом
+        log.error("settings: cron reschedule failed: %s", e)
+
+
+@app.get("/api/settings")
+def api_settings():
+    """Эффективные настройки, источник и маска секретов."""
+    return settings.describe()
+
+
+@app.patch("/api/settings")
+def api_settings_patch(body: SettingsPatch, request: Request):
+    try:
+        updated = settings.apply(values=body.values, secrets=body.secrets,
+                                 clear_secrets=body.clear_secrets,
+                                 actor=_settings_actor(request))
+    except settings.SettingsError as e:
+        return JSONResponse({"detail": e.errors}, status_code=422)
+    _settings_after_change(updated)
+    return {"ok": True, "updated": updated, "settings": settings.describe()}
+
+
+@app.delete("/api/settings/{key}")
+def api_settings_reset(key: str, request: Request):
+    try:
+        updated = settings.reset([key], actor=_settings_actor(request))
+    except settings.SettingsError as e:
+        return JSONResponse({"detail": e.errors}, status_code=422)
+    _settings_after_change(updated)
+    return {"ok": True, "updated": updated, "settings": settings.describe()}
+
+
+@app.get("/api/settings/audit")
+def api_settings_audit(limit: int = 50):
+    limit = max(1, min(limit, 500))
+    with get_session() as s:
+        rows = s.scalars(select(SettingsAudit)
+                         .order_by(SettingsAudit.ts.desc(), SettingsAudit.id.desc())
+                         .limit(limit)).all()
+        return [{"key": r.key, "old_value": r.old_value,
+                 "new_value": r.new_value, "actor": r.actor,
+                 "ts": r.ts.isoformat() if r.ts else None} for r in rows]
 
 
 class SegmentPatch(BaseModel):
@@ -1265,7 +1334,8 @@ def _stream_upload_to(file: UploadFile, dest: Path, max_bytes: int) -> int:
     return written
 
 
-SAMPLE_MAX_BYTES = int(float(os.environ.get("SAMPLE_MAX_MB", "64") or 64) * 1024 * 1024)
+def sample_max_bytes() -> int:
+    return int(settings.get_float("SAMPLE_MAX_MB", 64) * 1024 * 1024)
 
 
 @app.post("/api/voice-profiles/{vid}/sample")
@@ -1286,7 +1356,7 @@ async def api_upload_sample(vid: int, file: UploadFile = File(...)):
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / f"sample_{dt.datetime.now(dt.timezone.utc):%Y%m%d_%H%M%S}.webm"
     try:
-        await run_in_threadpool(_stream_upload_to, file, dest, SAMPLE_MAX_BYTES)
+        await run_in_threadpool(_stream_upload_to, file, dest, sample_max_bytes())
     except Exception:
         dest.unlink(missing_ok=True)
         raise
@@ -2044,6 +2114,103 @@ def web_voices(request: Request):
         profiles = s.scalars(select(VoiceProfile)).all()
     return templates.TemplateResponse(request, "voices.html", {
         "request": request, "profiles": profiles})
+
+
+CSRF_COOKIE = "mnema_csrf"
+
+
+def _csrf_token(request: Request) -> str:
+    import secrets
+    return request.cookies.get(CSRF_COOKIE) or secrets.token_urlsafe(32)
+
+
+def _csrf_ok(request: Request, form) -> bool:
+    import secrets
+    cookie = request.cookies.get(CSRF_COOKIE, "")
+    supplied = str(form.get("csrf", ""))
+    return bool(cookie and supplied and secrets.compare_digest(cookie, supplied))
+
+
+def _recent_settings_audit(limit: int = 50):
+    with get_session() as s:
+        return s.scalars(select(SettingsAudit)
+                         .order_by(SettingsAudit.ts.desc(),
+                                   SettingsAudit.id.desc())
+                         .limit(limit)).all()
+
+
+def _render_settings(request: Request, status_code: int = 200,
+                     errors: list[dict] | None = None,
+                     ok: bool = False,
+                     draft: dict[str, str] | None = None):
+    token = _csrf_token(request)
+    resp = templates.TemplateResponse(request, "settings.html", {
+        "request": request, "data": settings.describe(), "csrf": token,
+        "errors": errors or [], "ok": ok, "draft": draft or {},
+        "audit": _recent_settings_audit()})
+    resp.status_code = status_code
+    resp.set_cookie(CSRF_COOKIE, token, httponly=True, samesite="lax",
+                    secure=(request.url.scheme == "https"))
+    return resp
+
+
+@app.get("/settings", response_class=HTMLResponse)
+def web_settings(request: Request):
+    return _render_settings(request, ok=request.query_params.get("ok") == "1")
+
+
+@app.post("/settings", response_class=HTMLResponse)
+async def web_settings_save(request: Request):
+    form = await request.form()
+    if not _csrf_ok(request, form):
+        return HTMLResponse("CSRF-токен не совпал; обновите страницу",
+                            status_code=400)
+    values: dict[str, str] = {}
+    secrets_updates: dict[str, str] = {}
+    clears: list[str] = []
+    draft: dict[str, str] = {}
+    for spec in settings.SPECS:
+        if spec.secret:
+            raw = str(form.get(f"secret__{spec.name}") or "")
+            if raw.strip():
+                secrets_updates[spec.name] = raw
+            if str(form.get(f"clear__{spec.name}") or "").lower() in (
+                    "1", "on", "true"):
+                clears.append(spec.name)
+            continue
+        if spec.name not in form:
+            continue
+        raw = str(form.get(spec.name) or "")
+        draft[spec.name] = raw
+        current, _ = settings.effective(spec.name)
+        if raw != current:
+            values[spec.name] = raw
+    try:
+        updated = settings.apply(values=values, secrets=secrets_updates,
+                                 clear_secrets=clears,
+                                 actor=_settings_actor(request))
+    except settings.SettingsError as e:
+        return _render_settings(request, 400, errors=e.errors, draft=draft)
+    _settings_after_change(updated)
+    return RedirectResponse("/settings?ok=1", status_code=303)
+
+
+@app.post("/settings/reset", response_class=HTMLResponse)
+async def web_settings_reset(request: Request):
+    form = await request.form()
+    if not _csrf_ok(request, form):
+        return HTMLResponse("CSRF-токен не совпал; обновите страницу",
+                            status_code=400)
+    key = str(form.get("key") or "")
+    if not key:
+        return _render_settings(request, 400,
+                                errors=[{"key": "key", "error": "не выбран ключ"}])
+    try:
+        updated = settings.reset([key], actor=_settings_actor(request))
+    except settings.SettingsError as e:
+        return _render_settings(request, 400, errors=e.errors)
+    _settings_after_change(updated)
+    return RedirectResponse("/settings?ok=1", status_code=303)
 
 
 def main() -> None:

@@ -245,6 +245,32 @@ class Notification(Base):
     sent_ts: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class AppSetting(Base):
+    """Операторская настройка, заданная через web-UI (перекрывает env).
+
+    Отсутствие строки = значение берётся из env/реестра. Секреты здесь не
+    хранятся: они лежат в /data/secrets/app_secrets.json (см. app_secrets.py).
+    """
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+    updated_ts: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_by: Mapped[str] = mapped_column(String(128), default="")
+
+
+class SettingsAudit(Base):
+    """История изменений настроек: кто/когда/что (секреты — без значения)."""
+    __tablename__ = "settings_audit"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(String(64), index=True)
+    old_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    new_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    actor: Mapped[str] = mapped_column(String(128), default="")
+    ts: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
 class PendingCommand(Base):
     """P3-18: fallback-канал команд (stop/salvage) через БД при недоступном
     redis. Записывается вместо тихой потери; maintenance_job (и start api)

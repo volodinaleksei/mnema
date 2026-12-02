@@ -25,25 +25,26 @@ from pathlib import Path
 
 from sqlalchemy import select, update
 
+from . import settings
 from .db import get_session
 from .models import AudioFile, Job, Segment, SessionEvent
 
 
 def split_enabled() -> bool:
     """kill-switch SPLIT_MEETINGS (по умолчанию включён)."""
-    return os.environ.get("SPLIT_MEETINGS", "1").strip() != "0"
+    return settings.get("SPLIT_MEETINGS", "1").strip() != "0"
 
 
 def _min_minutes() -> float:
     try:
-        return float(os.environ.get("SPLIT_MIN_MINUTES", "20") or 20)
+        return float(settings.get("SPLIT_MIN_MINUTES", "20") or 20)
     except ValueError:
         return 20.0
 
 
 def min_confidence() -> float:
     try:
-        return float(os.environ.get("SPLIT_MIN_CONFIDENCE", "0.7") or 0.7)
+        return float(settings.get("SPLIT_MIN_CONFIDENCE", "0.7") or 0.7)
     except ValueError:
         return 0.7
 
@@ -70,7 +71,7 @@ def silence_gap_s() -> float:
     """Пауза между репликами (с), с которой в стенограмму для LLM вставляются
     метки тишины — длинная пауза сильный признак границы встреч."""
     try:
-        return float(os.environ.get("SPLIT_SILENCE_GAP_S", "60") or 60)
+        return float(settings.get("SPLIT_SILENCE_GAP_S", "60") or 60)
     except ValueError:
         return 60.0
 

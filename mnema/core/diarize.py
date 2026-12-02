@@ -17,6 +17,8 @@ import time
 import warnings
 from pathlib import Path
 
+from . import settings
+
 log = logging.getLogger("mnema.diarize")
 
 warnings.filterwarnings("ignore")
@@ -24,7 +26,7 @@ warnings.filterwarnings("ignore")
 
 def _retry_sec() -> float:
     try:
-        return max(0.0, float(os.environ.get("DIAR_RETRY_SEC", "600")))
+        return max(0.0, float(settings.get("DIAR_RETRY_SEC", "600")))
     except ValueError:
         return 600.0
 
@@ -67,7 +69,7 @@ _failed_ts = 0.0
 
 def _get_pyannote():
     global _pipe, _failed_ts
-    if os.environ.get("DIARIZER", "").lower() in ("off", "none", "energy"):
+    if settings.get("DIARIZER", "").lower() in ("off", "none", "energy"):
         if _pipe is not False and _pipe != "off":
             log.info("pyannote disabled via DIARIZER — all segments SPEAKER_UNKNOWN")
         _pipe = "off"
@@ -81,11 +83,11 @@ def _get_pyannote():
     try:
         from pyannote.audio import Pipeline
         import torch
-        tok = os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_TOKEN")
+        tok = settings.get("HF_TOKEN", "") or settings.get("HUGGINGFACE_TOKEN", "")
         if not tok:
             log.warning("pyannote: HF_TOKEN not set — loading gated model "
                         "pyannote/speaker-diarization-3.1 may fail")
-        use_gpu = (os.environ.get("ASR_DEVICE", "cpu").startswith("cuda")
+        use_gpu = (settings.get("ASR_DEVICE", "cpu").startswith("cuda")
                    and torch.cuda.is_available())
         pipe = Pipeline.from_pretrained("pyannote/speaker-diarization-3.1",
                                         use_auth_token=tok)
@@ -95,9 +97,9 @@ def _get_pyannote():
         # в pyannote 3.x batch-размеры не проходят через from_pretrained:
         # выставляем их после загрузки (segmentation — внутренний Inference,
         # embedding читается в execute() как самостоятельный атрибут).
-        batch = max(1, int(os.environ.get("DIAR_BATCH_SIZE", "4")))
+        batch = max(1, int(settings.get("DIAR_BATCH_SIZE", "4")))
         if use_gpu:
-            batch = max(1, int(os.environ.get("DIAR_BATCH_SIZE", "32")))
+            batch = max(1, int(settings.get("DIAR_BATCH_SIZE", "32")))
         try:
             pipe._segmentation.batch_size = batch
             pipe.embedding_batch_size = batch
@@ -119,7 +121,7 @@ def _get_pyannote():
             except Exception as e:  # noqa: BLE001
                 log.warning("DIAR_SEG_STEP not applied: %r", e)
         if use_gpu:
-            device = torch.device(os.environ.get("ASR_DEVICE", "cuda:0"))
+            device = torch.device(settings.get("ASR_DEVICE", "cuda:0"))
             pipe.to(device)
             log.info("pyannote: device=%s fp16=%s batch=%s",
                      device, _fp16_enabled(), batch)
@@ -138,14 +140,14 @@ def _seg_step() -> float:
     """DIAR_SEG_STEP — шаг скольжения segmentation (с); 0/пусто = дефолт (1.0 с).
     Меньше — чувствительнее к коротким сменам голоса, больше вычислений."""
     try:
-        return max(0.0, float(os.environ.get("DIAR_SEG_STEP", "0") or 0))
+        return max(0.0, float(settings.get("DIAR_SEG_STEP", "0") or 0))
     except ValueError:
         return 0.0
 
 
 def _fp16_enabled() -> bool:
-    return (os.environ.get("DIAR_FP16", "1") not in ("0", "off", "false")
-            and os.environ.get("ASR_DEVICE", "cpu").startswith("cuda"))
+    return (settings.get("DIAR_FP16", "1") not in ("0", "off", "false")
+            and settings.get("ASR_DEVICE", "cpu").startswith("cuda"))
 
 
 def _run_pipeline(pipe, wav: Path):

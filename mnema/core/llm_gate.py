@@ -18,6 +18,8 @@ import os
 import time
 import uuid
 
+from . import settings
+
 log = logging.getLogger("mnema.llm_gate")
 
 CURRENT_KEY = "mnema:llm:current"   # id билета текущего владельца
@@ -58,7 +60,7 @@ class LLMGateTimeout(TimeoutError):
 
 def _wait_timeout_s() -> float:
     try:
-        return float(os.environ.get("LLM_LOCK_WAIT_TIMEOUT_S", "3600") or 3600)
+        return float(settings.get("LLM_LOCK_WAIT_TIMEOUT_S", "3600") or 3600)
     except ValueError:
         return 3600.0
 
@@ -67,18 +69,18 @@ def _lease_s() -> int:
     """Аренда токена: больше максимального запроса (LLM_REQUEST_TIMEOUT_S)
     с запасом — живой держатель успевает закончить запрос до истечения."""
     try:
-        req = float(os.environ.get("LLM_REQUEST_TIMEOUT_S", "900") or 900)
+        req = float(settings.get("LLM_REQUEST_TIMEOUT_S", "900") or 900)
     except ValueError:
         req = 900.0
     try:
-        return max(int(req) + 60, int(os.environ.get("LLM_LOCK_LEASE_S", "720") or 720))
+        return max(int(req) + 60, int(settings.get("LLM_LOCK_LEASE_S", "720") or 720))
     except ValueError:
         return 960
 
 
 def _poll_s() -> float:
     try:
-        return max(0.01, float(os.environ.get("LLM_LOCK_POLL_S", "2") or 2))
+        return max(0.01, float(settings.get("LLM_LOCK_POLL_S", "2") or 2))
     except ValueError:
         return 2.0
 

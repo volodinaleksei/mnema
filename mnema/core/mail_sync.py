@@ -39,6 +39,7 @@ from typing import Iterator
 
 from sqlalchemy import select
 
+from . import settings
 from .db import get_session
 from .jobs_api import _KEEP, cancel_job, create_job, update_job
 from .models import Job, SessionEvent
@@ -96,12 +97,12 @@ class MailConfig:
 # ------------------------------------------------------------------ config
 
 def _truthy(name: str, default: str = "0") -> bool:
-    return (os.environ.get(name, default) or "").strip().lower() in (
+    return (settings.get(name, default) or "").strip().lower() in (
         "1", "true", "yes", "on")
 
 
 def _env_int(name: str, default: int, minimum: int = 0) -> int:
-    raw = (os.environ.get(name) or "").strip()
+    raw = (settings.get(name, "") or "").strip()
     if not raw:
         return default
     try:
@@ -113,7 +114,7 @@ def _env_int(name: str, default: int, minimum: int = 0) -> int:
 
 
 def _security() -> str:
-    value = (os.environ.get("MAIL_IMAP_SECURITY", "ssl") or "ssl").strip().lower()
+    value = (settings.get("MAIL_IMAP_SECURITY", "ssl") or "ssl").strip().lower()
     if value not in ("ssl", "starttls", "none"):
         log.warning("mail: unknown MAIL_IMAP_SECURITY=%r, using ssl", value)
         return "ssl"
@@ -122,22 +123,22 @@ def _security() -> str:
 
 def load_config() -> MailConfig:
     security = _security()
-    host = (os.environ.get("MAIL_IMAP_HOST", "").strip()
-            or os.environ.get("SMTP_HOST", "").strip())
+    host = (settings.get("MAIL_IMAP_HOST", "").strip()
+            or settings.get("SMTP_HOST", "").strip())
     default_port = 993 if security == "ssl" else 143
     port = _env_int("MAIL_IMAP_PORT", default_port, minimum=1)
     senders = tuple(
         part.strip().lower()
-        for part in re.split(r"[,;]", os.environ.get("MAIL_IMAP_SENDERS", ""))
+        for part in re.split(r"[,;]", settings.get("MAIL_IMAP_SENDERS", ""))
         if part.strip())
     return MailConfig(
         enabled=_truthy("MAIL_SCAN") and bool(host),
         host=host,
         port=port,
         security=security,
-        user=os.environ.get("MAIL_IMAP_USER", "").strip(),
-        password=os.environ.get("MAIL_IMAP_PASSWORD", ""),
-        mailbox=(os.environ.get("MAIL_IMAP_MAILBOX", "INBOX").strip()
+        user=settings.get("MAIL_IMAP_USER", "").strip(),
+        password=settings.get("MAIL_IMAP_PASSWORD", ""),
+        mailbox=(settings.get("MAIL_IMAP_MAILBOX", "INBOX").strip()
                  or "INBOX"),
         senders=senders,
         poll_min=_env_int("MAIL_POLL_MIN", 5, minimum=1),

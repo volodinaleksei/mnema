@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 import time
 
+from . import settings
+
 
 def redis_url() -> str:
     return os.environ.get("REDIS_URL", "redis://redis:6379/0").strip()
@@ -19,7 +21,7 @@ _queues_ts: dict[str, float] = {}
 
 def _queues_ttl() -> float:
     try:
-        return float(os.environ.get("QUEUE_CACHE_TTL_S", "30") or 30)
+        return float(settings.get("QUEUE_CACHE_TTL_S", "30") or 30)
     except ValueError:
         return 30.0
 

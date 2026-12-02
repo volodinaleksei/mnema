@@ -16,6 +16,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+from . import settings
 from .audio import MEDIA_EXTENSIONS, probe_media
 from .db import get_session
 from .models import Job, SessionEvent, Upload
@@ -55,15 +56,15 @@ def _upload_lock(upload_id: int):
 
 
 def max_upload_bytes() -> int:
-    return int(float(os.environ.get("UPLOAD_MAX_GB", "8") or 8) * 1024 ** 3)
+    return int(float(settings.get("UPLOAD_MAX_GB", "8") or 8) * 1024 ** 3)
 
 
 def chunk_mb() -> int:
-    return int(os.environ.get("UPLOAD_CHUNK_MB", "16") or 16)
+    return int(settings.get("UPLOAD_CHUNK_MB", "16") or 16)
 
 
 def keep_source() -> bool:
-    return (os.environ.get("KEEP_UPLOADED_SOURCE", "1") or "1").strip().lower() \
+    return (settings.get("KEEP_UPLOADED_SOURCE", "1") or "1").strip().lower() \
         not in ("0", "false", "no")
 
 
@@ -90,7 +91,7 @@ def _check_free_space(need: int | None) -> None:
     временного файла загрузки)."""
     if need is None:
         return
-    reserve = max(1, int(os.environ.get("UPLOAD_CONCURRENT_RESERVE", "2") or 2))
+    reserve = max(1, int(settings.get("UPLOAD_CONCURRENT_RESERVE", "2") or 2))
     free = _free_bytes(Path(os.environ.get("DATA_DIR", "/data")))
     if free is not None and free < need * reserve:
         raise ValueError("На диске мало свободного места для загрузки "

@@ -12,6 +12,7 @@ import os
 
 from sqlalchemy import select
 
+from . import settings
 from .db import get_session
 from .models import (AudioFile, ConfirmEndRequest, Job, Notification, Protocol,
                      ReviewRequest, SessionEvent)
@@ -184,7 +185,7 @@ def resume_after_reviews(job_id: int) -> bool:
 def confirm_end_ttl_hours() -> float | None:
     """Срок жизни ссылки «Завершить запись»; <=0 — без ограничения."""
     try:
-        hours = float(os.environ.get("CONFIRM_END_TTL_HOURS", "48") or 48)
+        hours = float(settings.get("CONFIRM_END_TTL_HOURS", "48") or 48)
     except ValueError:
         hours = 48.0
     return hours if hours > 0 else None
@@ -224,7 +225,7 @@ def expire_confirm_end_requests() -> int:
 
 def review_timeout_check() -> int:
     """FT-28: нет ответов по REVIEW_TIMEOUT_HOURS — публикуем с 'Голос N'."""
-    hours = int(os.environ.get("REVIEW_TIMEOUT_HOURS", "48") or 48)
+    hours = int(settings.get("REVIEW_TIMEOUT_HOURS", "48") or 48)
     now = dt.datetime.now(dt.timezone.utc)
     done = 0
     with get_session() as s:
@@ -294,7 +295,7 @@ def stalled_recording_watch() -> int:
     порога — без спама каждые 5 минут. Возвращает число поставленных
     salvage."""
     import os
-    minutes = int(os.environ.get("STALLED_RECORDING_MIN", "20") or 20)
+    minutes = int(settings.get("STALLED_RECORDING_MIN", "20") or 20)
     now = dt.datetime.now(dt.timezone.utc)
     with get_session() as s:
         ids = [j.id for j in s.scalars(
@@ -430,7 +431,7 @@ def stalled_launching_watch() -> int:
     job навсегда зависает в активном статусе и блокирует deploy-guard.
     По истечении LAUNCHING_STALL_MIN (30) ставим stop и переводим в failed."""
     try:
-        minutes = float(os.environ.get("LAUNCHING_STALL_MIN", "30") or 30)
+        minutes = float(settings.get("LAUNCHING_STALL_MIN", "30") or 30)
     except ValueError:
         minutes = 30.0
     if minutes <= 0:
@@ -480,8 +481,8 @@ def stalled_processing_watch() -> dict:
       4. после MAX_REQUEUES перезапусков — failed (stalled_processing), с
          уведомлением: бессмысленно гонять конвейер, который падает каждый
           раз. Возвращать dict с числами действий."""
-    minutes = int(os.environ.get("PROCESSING_STALL_MIN", "120") or 120)
-    max_requeues = int(os.environ.get("PROCESSING_MAX_REQUEUES", "3") or 3)
+    minutes = int(settings.get("PROCESSING_STALL_MIN", "120") or 120)
+    max_requeues = int(settings.get("PROCESSING_MAX_REQUEUES", "3") or 3)
     now = dt.datetime.now(dt.timezone.utc)
     out = {"requeued_failed": 0, "requeued_full": 0, "failed": 0}
     with get_session() as s:
@@ -561,7 +562,7 @@ def retention_purge() -> int:
     import os
     import shutil
     from pathlib import Path
-    days = int(os.environ.get("RETENTION_DAYS", "180") or 0)
+    days = int(settings.get("RETENTION_DAYS", "180") or 0)
     if days <= 0:
         return 0
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)

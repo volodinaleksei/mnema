@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from . import settings
 from .diarize import TurnTimeline
 
 DEFAULT_MAX_GAP_S = 20.0
@@ -54,7 +55,7 @@ def _speaker_key(seg) -> tuple:
 
 def max_gap_s() -> float:
     """Максимальный зазор между фрагментами для слияния (с)."""
-    raw = os.environ.get("COALESCE_MAX_GAP_S", "").strip()
+    raw = settings.get("COALESCE_MAX_GAP_S", "").strip()
     try:
         return float(raw) if raw else DEFAULT_MAX_GAP_S
     except ValueError:
@@ -63,7 +64,7 @@ def max_gap_s() -> float:
 
 def split_turns_enabled() -> bool:
     """Разбивать VAD-строку на реплики по границам говорящих (diar turns)."""
-    return os.environ.get("COALESCE_SPLIT_TURNS", "1").strip() != "0"
+    return settings.get("COALESCE_SPLIT_TURNS", "1").strip() != "0"
 
 
 def word_split_enabled() -> bool:
@@ -72,7 +73,7 @@ def word_split_enabled() -> bool:
     При частых перебиваниях смена голоса происходит внутри одной ASR-фразы;
     пословные таймстампы (asr_json[].w) позволяют разделить её на реплики
     разных говорящих. 0 = выключить (остаётся пофразовая резка)."""
-    return os.environ.get("DIAR_WORD_SPLIT", "1").strip() != "0"
+    return settings.get("DIAR_WORD_SPLIT", "1").strip() != "0"
 
 
 def split_parts_by_turns(parts: list[dict], tl, min_cov: float) -> list[dict]:
@@ -152,7 +153,7 @@ def split_parts_by_turns(parts: list[dict], tl, min_cov: float) -> list[dict]:
 
 def min_part_coverage() -> float:
     """Доля покрытия чужим голосом ASR-части, при которой она отделяется."""
-    raw = os.environ.get("COALESCE_PART_MIN_COVERAGE", "").strip()
+    raw = settings.get("COALESCE_PART_MIN_COVERAGE", "").strip()
     try:
         return float(raw) if raw else DEFAULT_MIN_PART_COVERAGE
     except ValueError:

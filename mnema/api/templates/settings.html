@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% block title %}Настройки — Mnema{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h2>Настройки</h2>
+  <span class="muted">{{ data.count }} операторских ключей</span>
+</div>
+
+<p class="muted">
+  Bootstrap-ключи (<code>DATABASE_URL</code>, <code>REDIS_URL</code>,
+  <code>API_TOKEN</code>, пути, порты и лимиты compose) здесь не показываются:
+  они остаются в <code>.env</code>, чтобы UI не мог потерять доступ к системе.
+  Значение из UI перекрывает <code>.env</code>; кнопка «↺» возвращает значение
+  из env/реестра.
+</p>
+
+{% if ok %}
+<div class="card settings-ok">Изменения сохранены.</div>
+{% endif %}
+
+{% if errors %}
+<div class="card settings-errors">
+  <b>Не сохранено:</b>
+  <ul>
+    {% for e in errors %}<li><code>{{ e.key }}</code>: {{ e.error }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<form method="post" action="/settings" id="settingsForm">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+
+{% set reload_labels = {
+  'hot': 'сразу (следующий шаг)',
+  'next_job': 'со следующего задания',
+  'restart_worker': 'нужен рестарт worker',
+  'restart_web_bot': 'нужен рестарт web-bot',
+  'restart_api': 'нужен рестарт api'
+} %}
+
+{% for g in data.groups %}
+<details class="settings-group" {% if loop.index <= 3 %}open{% endif %}>
+  <summary>{{ g["title"] }} <span class="muted">({{ g["keys"]|length }})</span></summary>
+  <div class="table-wrap">
+  <table class="settings-table">
+    {% for k in g["keys"] %}
+    <tr>
+      <td>
+        <div class="settings-label">{{ k.label }}</div>
+        <div class="muted" style="font-size:.75rem">{{ k.name }}</div>
+        <div class="settings-meta">
+          <span class="badge {{ 'done' if k.source == 'ui' else ('configured' if k.source == 'env' else 'not_configured') }}">
+            {{ 'UI' if k.source == 'ui' else ('env' if k.source == 'env' else 'default') }}
+          </span>
+          <span class="badge {{ 'done' if k.reload == 'hot' else 'awaiting_llm' }}">
+            {{ reload_labels.get(k.reload, k.reload) }}
+          </span>
+          {% if k.secret %}<span class="badge pending">секрет</span>{% endif %}
+        </div>
+      </td>
+      <td>
+        <div class="settings-input">
+        {% if k.secret %}
+          <input type="password" name="secret__{{ k.name }}" value=""
+                 placeholder="{{ 'задан' if k.has_value else 'не задан' }}"
+                 autocomplete="new-password">
+          {% if k.has_value %}
+          <label class="muted"><input type="checkbox" name="clear__{{ k.name }}" value="1"> очистить</label>
+          {% endif %}
+        {% elif k.kind == 'bool' %}
+          {% set cur = draft.get(k.name, k.value) %}
+          <select name="{{ k.name }}">
+            <option value="1" {% if cur in ('1', 'true', 'yes', 'on') %}selected{% endif %}>Включено</option>
+            <option value="0" {% if cur not in ('1', 'true', 'yes', 'on') %}selected{% endif %}>Выключено</option>
+          </select>
+        {% elif k.kind == 'enum' %}
+          {% set cur = (draft.get(k.name, k.value) or '')|lower %}
+          <select name="{{ k.name }}">
+            {% for c in k.choices %}
+            <option value="{{ c }}" {% if c|lower == cur %}selected{% endif %}>{{ c }}</option>
+            {% endfor %}
+          </select>
+        {% elif k.kind in ('int', 'float') %}
+          <input type="number" name="{{ k.name }}"
+                 step="{{ '1' if k.kind == 'int' else 'any' }}"
+                 {% if k.min is not none %}min="{{ k.min }}"{% endif %}
+                 {% if k.max is not none %}max="{{ k.max }}"{% endif %}
+                 value="{{ draft.get(k.name, k.value) }}">
+        {% else %}
+          <input type="text" name="{{ k.name }}"
+                 value="{{ draft.get(k.name, k.value) }}"
+                 {% if k.kind == 'cron' %}placeholder="0 9 * * *"{% endif %}>
+        {% endif %}
+        {% if k.source == 'ui' %}
+          <button type="submit" formaction="/settings/reset" formmethod="post"
+                  formnovalidate name="key" value="{{ k.name }}"
+                  title="Вернуть значение из env/реестра">↺</button>
+        {% endif %}
+        </div>
+        {% if k.help %}<div class="settings-help">{{ k.help }}</div>{% endif %}
+        {% if k.default and not k.secret %}<div class="settings-help">по умолчанию: <code>{{ k.default }}</code></div>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+</details>
+{% endfor %}
+
+<div class="settings-actions">
+  <button class="primary" type="submit">Сохранить</button>
+</div>
+</form>
+
+<details class="settings-group">
+  <summary>История изменений <span class="muted">({{ audit|length }})</span></summary>
+  <div class="table-wrap">
+  <table class="settings-table">
+    <tr><th>Когда</th><th>Ключ</th><th>Было</th><th>Стало</th><th>Кто</th></tr>
+    {% for row in audit %}
+    <tr>
+      <td class="nowrap">{{ row.ts|msk_sec }}</td>
+      <td><code>{{ row.key }}</code></td>
+      <td class="muted">{{ row.old_value if row.old_value is not none else '—' }}</td>
+      <td>{{ row.new_value if row.new_value is not none else '—' }}</td>
+      <td class="muted">{{ row.actor or '—' }}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="5" class="muted">Изменений ещё не было.</td></tr>
+    {% endfor %}
+  </table>
+  </div>
+</details>
+{% endblock %}

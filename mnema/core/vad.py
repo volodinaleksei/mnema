@@ -11,6 +11,8 @@ import time
 import wave
 from pathlib import Path
 
+from . import settings
+
 log = logging.getLogger("mnema.vad")
 
 TARGET_MAX_S = 15.0
@@ -19,14 +21,14 @@ MIN_SPEECH_S = 0.5
 
 def _retry_sec() -> float:
     try:
-        return max(0.0, float(os.environ.get("VAD_RETRY_SEC", "600")))
+        return max(0.0, float(settings.get("VAD_RETRY_SEC", "600")))
     except ValueError:
         return 600.0
 
 
 def segment_speech(wav: Path) -> list[dict]:
     """VAD-согласованный; OVERRIDE: VAD=energy (tests/без модели), как DIARIZER=off."""
-    if os.environ.get("VAD", "").lower() in ("energy", "off", "rms"):
+    if settings.get("VAD", "").lower() in ("energy", "off", "rms"):
         return _energy_segments(wav)
     backend = _get_silero()
     if backend is not None and wav.exists():

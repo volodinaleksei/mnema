@@ -353,8 +353,8 @@ web-bot и отменой незавершённых загрузок (как ca
 находит ICS-приглашения (`text/calendar`, `.ics`-вложения) и создаёт встречи
 в Mnema. Повторные письма обрабатываются по UID события: `REQUEST` обновляет
 ещё не начатую встречу, `METHOD:CANCEL` отменяет её. Реализация —
-`mnema/core/mail_sync.py`; настройки задаются **только через `.env`**
-(ключи реестра `MAIL_*`), пароль в API/логи не попадает.
+`mnema/core/mail_sync.py`; настройки задаются в `GET/POST /settings` или
+через `.env` (ключи реестра `MAIL_*`), пароль в API/логи не попадает.
 
 Сервер по умолчанию берётся из `SMTP_HOST` («тот же, что для рассылки»);
 отдельная учётка задаётся `MAIL_IMAP_USER` / `MAIL_IMAP_PASSWORD`.
@@ -420,8 +420,77 @@ web-bot и отменой незавершённых загрузок (как ca
 
 HTML-страница оператора: текущие параметры подключения, результат последней
 проверки, кнопки «Проверить подключение» / «Проверить почту сейчас» и список
-последних встреч с `created_by=mail`. Настройки здесь только отображаются —
-менять их нужно в `.env` с перезапуском api.
+последних встреч с `created_by=mail`. Значения можно менять на `/settings`
+(они применяются без рестарта: `load_config()` перечитывает их на каждом опросе).
+
+---
+
+## Настройки (`/api/settings`, `/settings`)
+
+Операторские настройки хранятся в трёх слоях, приоритет:
+**значение из UI (таблица `app_settings`) → переменная окружения → дефолт
+реестра** `mnema/core/registry.py`. Bootstrap-ключи (`DATABASE_URL`,
+`REDIS_URL`, `API_TOKEN`, пути, лимиты/порты compose, `DATA_DIR`,
+`ARCHIVE_DIR`) в UI не входят: их меняют только через `.env`/compose.
+Секреты (SMTP/IMAP/LLM/ASR/HF) в БД не попадают — они лежат в
+`DATA_DIR/secrets/app_secrets.json` (права `0600`, atomic replace, `flock`)
+и отдаются только в маскированном виде (`value: null`, `has_value`).
+
+UI показывает источник (`ui` | `env` | `default`) и момент применения:
+`hot` — на следующей границе запроса/задачи, `next_job` — со следующего
+задания, `restart_worker` — после рестарта worker (модели/устройство ASR),
+`restart_web_bot` — после рестарта web-bot. Изменение
+`SESSION_HEALTHCRON`/`ALERT_DIGEST_CRON` перепланирует задачи APScheduler.
+
+### `GET /api/settings`
+
+Возвращает группы и ключи без раскрытия секретов:
+
+```json
+{
+  "count": 99,
+  "groups": [{
+    "id": "mail", "title": "Почта (IMAP)",
+    "keys": [{
+      "name": "MAIL_POLL_MIN", "label": "Интервал опроса, мин",
+      "kind": "int", "reload": "hot", "secret": false,
+      "source": "env", "has_value": true, "value": "5",
+      "default": "5", "min": 1, "max": null, "choices": [],
+      "help": "...", "editable": true
+    }]
+  }]
+}
+```
+
+### `PATCH /api/settings`
+
+```json
+{"values": {"MAIL_POLL_MIN": "10"},
+ "secrets": {"SMTP_PASSWORD": "..."},
+ "clear_secrets": ["LLM_API_KEY"]}
+```
+
+Валидация типа/диапазона/enum/cron выполняется до записи: при ошибке —
+`422 {"detail": [{"key": "...", "error": "..."}]}`, ни одно значение не
+сохраняется. Секрет с пустой строкой эквивалентен `clear_secrets`.
+Ответ: `{"ok": true, "updated": [...], "settings": {…}}`.
+
+### `DELETE /api/settings/{key}`
+
+Сбрасывает UI-перекрытие: значение снова берётся из env/реестра. Для секрета
+удаляет его из `app_secrets.json`. Ответ — как у `PATCH`.
+
+### `GET /api/settings/audit?limit=50`
+
+История изменений: `key`, `old_value`, `new_value`, `actor`, `ts`. Значения
+секретов всегда `***`; actor — IP + отпечаток `API_TOKEN` (не сам токен).
+
+### `GET/POST /settings`, `POST /settings/reset`
+
+HTML-форма по группам. POST защищён double-submit CSRF-cookie
+(`mnema_csrf`, `SameSite=Lax`); при включённом `API_TOKEN` действует общий
+периметр. Кнопка «↺» возвращает значение из env/реестра. Внизу страницы —
+история последних 50 изменений (те же данные, что в `/api/settings/audit`).
 
 ---
 

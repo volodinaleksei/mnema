@@ -13,6 +13,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+from ..core import settings
 from ..core.db import get_session
 from ..core.models import (AudioFile, Job, Protocol, ReviewRequest, Segment,
                            SessionEvent, VoiceProfile)
@@ -40,6 +41,7 @@ def run_orchestrate(job_id: int) -> None:
     Ветки пишут в разные колонки одних и тех же сегментов: asr — text/lang/
     engine/confidence, speaker — speaker_*/diar_label/needs_review. Join
     запускается через RQ depends_on после обоих веток (wait-all)."""
+    settings.refresh_if_stale()
     try:
         run_prep(job_id)
         from ..core.queue import get_queue
@@ -64,6 +66,7 @@ def run_orchestrate(job_id: int) -> None:
 
 def run_prep(job_id: int) -> list[dict]:
     """Распаковка (wav/mp3) + VAD + создание rows сегментов (идемпотентно)."""
+    settings.refresh_if_stale()
     p = _job_paths(job_id)
     _prepare_wav(job_id, p)
     _maybe_drop_raw_source(job_id, p)
@@ -107,6 +110,7 @@ def _fail_branch(job_id: int, e: Exception, event: str) -> None:
 
 def run_asr_text(job_id: int) -> None:
     """Ветка транскрибирования: VAD-сегменты -> text (gigastt/faster-whisper)."""
+    settings.refresh_if_stale()
     try:
         p = _job_paths(job_id)
         wav = p["wav"]
@@ -140,6 +144,7 @@ def run_asr_text(job_id: int) -> None:
 
 def run_speaker_id(job_id: int) -> None:
     """Ветка говорящих: диаризация (как говорил) + voiceprint-матчинг (кто)."""
+    settings.refresh_if_stale()
     try:
         p = _job_paths(job_id)
         wav = p["wav"]
@@ -197,7 +202,7 @@ def run_speaker_id(job_id: int) -> None:
 def _overlap_ratio_min() -> float:
     """Доля доминантного говорящего, помечающая сегм смешанным (overlap)."""
     try:
-        return float(os.environ.get("OVERLAP_MIN_COVERAGE", "0.7") or 0.7)
+        return float(settings.get("OVERLAP_MIN_COVERAGE", "0.7") or 0.7)
     except ValueError:
         return 0.7
 
@@ -209,6 +214,7 @@ def run_join(job_id: int) -> None:
 
     Voiceprint-матчинг (_run_speaker) идёт в speaker-ветке (см. run_speaker_id),
     а НЕ здесь: RQ запускает этот join через depends_on после обоих веток."""
+    settings.refresh_if_stale()
     try:
         p = _job_paths(job_id)
         _write_steno(job_id, p)
@@ -226,7 +232,7 @@ def _route_awaiting_review_if_unresolved(job_id: int) -> bool:
     if review_requests_resolved(job_id):
         return False
     import datetime as dt
-    hours = int(os.environ.get("REVIEW_TIMEOUT_HOURS", "48") or 48)
+    hours = int(settings.get("REVIEW_TIMEOUT_HOURS", "48") or 48)
     with get_session() as s:
         job = s.get(Job, job_id)
         job.review_deadline = (dt.datetime.now(dt.timezone.utc)
@@ -238,6 +244,7 @@ def _route_awaiting_review_if_unresolved(job_id: int) -> bool:
 
 def run_asr_pipeline(job_id: int) -> None:
     """Последовательный режим (dev/tests/без redis): ветки в таком порядке."""
+    settings.refresh_if_stale()
     try:
         run_prep(job_id)
         run_asr_text(job_id)
@@ -413,6 +420,7 @@ def _register_audio_files(job_id: int, p: dict, dur: float) -> None:
 def run_structure(job_id: int) -> None:
     """Возврат после уточнения спикеров: steno.md с итоговыми именами + LLM.
     Тот же путь для resume/review-timeout/rerun: попытка разделения внутри."""
+    settings.refresh_if_stale()
     try:
         _write_steno(job_id, _job_paths(job_id))
         _run_split_and_structure(job_id)
@@ -477,6 +485,7 @@ def run_voice_enroll(job_id: int, cluster_label: str) -> None:
     Ref-set вместо EMA: каждый источник — отдельный эталон (ref_embeddings),
     матчинг идёт по max cosine; среднее embedding — продюсировано кеш.
     EMA, перемешивающий всех в один вектор, размывал похожие голоса."""
+    settings.refresh_if_stale()
     from ..core.speaker import _embedding_backend
     if _embedding_backend() != "pyannote":
         return
@@ -531,6 +540,7 @@ def run_profile_sample_enroll(profile_id: int, sample_path: str) -> None:
     """Embedding новой записи с микрофона (K1): api без ASR-склада только файл,
     живой вектор строит worker и докачивает в сеть эталонов. Идемпотентно по
     пути в ref_sources."""
+    settings.refresh_if_stale()
     from ..core.speaker import _embedding_backend, compute_embedding_for_file
     if _embedding_backend() != "pyannote":
         return
@@ -559,6 +569,7 @@ def run_profile_sample_enroll(profile_id: int, sample_path: str) -> None:
 def run_profile_reembed(profile_id: int) -> None:
     """ Удаление/обнуление эталона: пересчитать embedding профиля по
     оставшимся источникам. Только в worker (есть pyannote)."""
+    settings.refresh_if_stale()
     from ..core.speaker import _embedding_backend
     if _embedding_backend() != "pyannote":
         return
@@ -575,6 +586,7 @@ def run_reverify_profile(profile_id: int) -> None:
     """Ручная перепроверка человека: заново собрать эталон и пере-матчнуть
     все встречи, где он подтверждён. Открывают новые уточнения,
     закрываются совпавшие; трудных вкладов в match_stats не делается."""
+    settings.refresh_if_stale()
     from ..core.speaker import _embedding_backend
     if _embedding_backend() != "pyannote":
         return
@@ -752,21 +764,21 @@ def _supersede_empty_reviews(s, job_id: int) -> int:
 
 def _phrase_verify_min_s() -> float:
     try:
-        return float(os.environ.get("PHRASE_VERIFY_MIN_S", "1.0") or 1.0)
+        return float(settings.get("PHRASE_VERIFY_MIN_S", "1.0") or 1.0)
     except ValueError:
         return 1.0
 
 
 def _phrase_keep_cos() -> float:
     try:
-        return float(os.environ.get("PHRASE_KEEP_COS", "0.30") or 0.30)
+        return float(settings.get("PHRASE_KEEP_COS", "0.30") or 0.30)
     except ValueError:
         return 0.30
 
 
 def _phrase_match_cos() -> float:
     try:
-        return float(os.environ.get("PHRASE_MATCH_COS", "0.45") or 0.45)
+        return float(settings.get("PHRASE_MATCH_COS", "0.45") or 0.45)
     except ValueError:
         return 0.45
 
@@ -815,7 +827,7 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
     оператором кластеры (locked) и voice_mix не трогаем. multi_voice строки
     обрабатываются: после разбивки на одноголосые куски flag смешения
     снимается (если покрытие якоря больше не смешанное)."""
-    if os.environ.get("PHRASE_VERIFY", "1").strip() == "0":
+    if settings.get("PHRASE_VERIFY", "1").strip() == "0":
         return 0
     import tempfile
     from ..core.speaker import cosine, match_cluster, compute_embedding_for_file
@@ -1029,7 +1041,7 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
 def _embed_min_s() -> float:
     """EMBED_MIN_S: минимальная длительность фрагмента для embedding (s)."""
     try:
-        return float(os.environ.get("EMBED_MIN_S", "1.5") or 1.5)
+        return float(settings.get("EMBED_MIN_S", "1.5") or 1.5)
     except ValueError:
         return 1.5
 

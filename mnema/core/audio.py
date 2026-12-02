@@ -11,7 +11,15 @@ import subprocess
 import wave
 from pathlib import Path
 
-FFMPEG_TIMEOUT_S = float(os.environ.get("FFMPEG_TIMEOUT_S", "7200"))
+from . import settings
+
+
+def ffmpeg_timeout_s() -> float:
+    return settings.get_float("FFMPEG_TIMEOUT_S", 7200)
+
+
+def decode_guard_s() -> float:
+    return settings.get_float("DECODE_GUARD_S", 3600)
 
 
 def run(cmd: list[str], timeout: float | None = None,
@@ -28,7 +36,7 @@ def run(cmd: list[str], timeout: float | None = None,
     try:
         return subprocess.run(cmd, capture_output=True, text=True,
                               start_new_session=True,
-                              timeout=timeout or FFMPEG_TIMEOUT_S, **kw)
+                              timeout=timeout or ffmpeg_timeout_s(), **kw)
     except subprocess.TimeoutExpired as e:
         if e.stdout is not None and not isinstance(e.stdout, str):
             e.stdout = e.stdout.decode(errors="replace")
@@ -41,7 +49,7 @@ def run(cmd: list[str], timeout: float | None = None,
                 pass
         return subprocess.CompletedProcess(
             cmd, 124, stdout=e.stdout or "",
-            stderr=(e.stderr or "") + f"\nffmpeg run: timeout {timeout or FFMPEG_TIMEOUT_S}s")
+            stderr=(e.stderr or "") + f"\nffmpeg run: timeout {timeout or ffmpeg_timeout_s()}s")
 
 
 def _kill_group(pid: int) -> None:
@@ -375,24 +383,21 @@ def rms_at(wav: Path, t: float, dur: float = 1.0) -> float:
     return (sum(s * s for s in samples) / n) ** 0.5
 
 
-DECODE_GUARD_S = float(os.environ.get("DECODE_GUARD_S", "3600"))
-
-
 def decode_pcm16_16k(path: Path, max_s: float | None = None) -> bytes | None:
     """Любой аудиоформат -> PCM s16le mono 16 кГц байтами (None если не читается).
 
     max_s — защита от RAM-взрыва: длинные файлы не смешиваются целиком
-    (по умолчанию DECODE_GUARD_S). Возвращаются только первые max_s."""
+    (по умолчанию decode_guard_s()). Возвращаются только первые max_s."""
     if shutil.which("ffmpeg") is None:
         return None
-    limit = DECODE_GUARD_S if max_s is None else max_s
+    limit = decode_guard_s() if max_s is None else max_s
     args = ["ffmpeg", "-nostdin", "-v", "quiet", "-i", str(path)]
     if limit:
         args += ["-t", f"{limit:.3f}"]
     args += ["-ar", "16000", "-ac", "1", "-f", "s16le", "-"]
     try:
         r = subprocess.run(args, capture_output=True, stdin=subprocess.DEVNULL,
-                           start_new_session=True, timeout=FFMPEG_TIMEOUT_S)
+                           start_new_session=True, timeout=ffmpeg_timeout_s())
     except subprocess.TimeoutExpired as e:
         _kill_group(e.pid)
         return None

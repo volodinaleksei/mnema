@@ -6,10 +6,11 @@
 {% if not mail.configured %}
 <div class="card callout-warn">
   <strong>Интеграция выключена.</strong>
-  Задайте в <code>.env</code> ключи <code>MAIL_SCAN=1</code>,
-  <code>MAIL_IMAP_USER</code>, <code>MAIL_IMAP_PASSWORD</code> (хост по умолчанию —
-  <code>SMTP_HOST</code>, папка — <code>INBOX</code>) и перезапустите api.
-  Полный список ключей — в <code>.env.example</code> и <code>docs/api.md</code>.
+  Включите <code>MAIL_SCAN</code> и задайте учётку на странице
+  <a href="/settings">Настройки</a> (или в <code>.env</code>: <code>MAIL_SCAN=1</code>,
+  <code>MAIL_IMAP_USER</code>, <code>MAIL_IMAP_PASSWORD</code>; хост по умолчанию —
+  <code>SMTP_HOST</code>, папка — <code>INBOX</code>). Полный список ключей — в
+  <code>.env.example</code> и <code>docs/api.md</code>.
 </div>
 {% endif %}
 
@@ -28,8 +29,9 @@
     <tr><th>Помечать прочитанным</th><td>{{ 'да' if mail.mark_seen else 'нет' }}</td></tr>
   </table>
   </div>
-  <p class="muted">Настройки живут только в <code>.env</code> (<code>MAIL_*</code>);
-    после правки перезапустите контейнер api. Здесь показано текущее состояние.</p>
+  <p class="muted">Настройки меняются на странице <a href="/settings">Настройки</a>
+    (или в <code>.env</code>, ключи <code>MAIL_*</code>). Здесь показано текущее
+    состояние; изменения из UI применяются без рестарта api.</p>
 </div>
 
 <div class="card">

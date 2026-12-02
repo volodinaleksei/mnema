@@ -69,11 +69,29 @@
   `tests/test_registry.py` падает на дрейфе реестра и `.env.example`.
 - Схема БД меняется только вместе с миграцией (`alembic revision`), иначе
   `tests/test_migrations_drift.py` покажет расхождение моделей и head.
-- Секреты — в `.env` (untracked) и `mnema/core/secrets_store.py`; `.env` не
-  коммитить. Периметр закрывается `API_TOKEN`, noVNC без встроенной авторизации:
-  `VNC_PUBLISH_BIND=127.0.0.1:` и/или `VNC_PASSWORD`.
+- Секреты — в `.env` (untracked), `mnema/core/secrets_store.py` (пароли встреч)
+  и `mnema/core/app_secrets.py` (UI-секреты, `DATA_DIR/secrets/app_secrets.json`);
+  `.env` не коммитить. Периметр закрывается `API_TOKEN`, noVNC без встроенной
+  авторизации: `VNC_PUBLISH_BIND=127.0.0.1:` и/или `VNC_PASSWORD`.
 - Линтеров в проекте нет (нет ruff/flake8/pyproject): критерий качества — pytest,
   `node --test` и стиль окружающего кода.
+
+### Настройки из web-UI (`/settings`, `mnema/core/settings.py`)
+
+- Операторские ключи описаны в `SPECS` (`settings.py`: тип, группа, reload,
+  границы/enum) и проверяются на принадлежность `registry.KEY_INDEX`.
+  Приоритет: **UI (`app_settings`) → env → дефолт реестра**.
+- `settings.get()` — замена `os.environ.get()` в коде; сам в БД не ходит.
+  Перекрытие читается на границе запроса/задачи (`refresh_if_stale()`):
+  middleware api, `start_default_jobs`, cron- и worker-задачи, dispatch писем.
+  Иначе вложенная сессия посреди чужой транзакции ломает StaticPool в тестах.
+- Секреты — `DATA_DIR/secrets/app_secrets.json` (0600, atomic + flock), не в
+  БД; API/UI отдают только `has_value`, аудит пишет `***`.
+- Bootstrap-ключи (`DATABASE_URL`, `REDIS_URL`, `API_TOKEN`, пути, compose)
+  в UI не входят. `SESSION_HEALTHCRON`/`ALERT_DIGEST_CRON` перепланируются
+  сразу; модели/устройство ASR — после рестарта worker.
+- Тесты: `tests/test_settings.py`, `tests/test_settings_api.py`; проверка
+  «UI-ключ не читается мимо settings» ловит незамигрированные места.
 
 ## Правила работы (git)
 

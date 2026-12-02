@@ -26,6 +26,7 @@ from typing import Callable
 
 from sqlalchemy import select
 
+from . import settings
 from .db import get_session
 from .models import Notification
 from .tz import app_tz_label, fmt_local
@@ -54,7 +55,7 @@ def safe_screenshot_path(value: str | None) -> str | None:
 
 
 def env(name: str, default: str = "") -> str:
-    return os.environ.get(name, default).strip() or default
+    return settings.get(name, default).strip() or default
 
 
 def parse_notify_events(spec: str | None = None) -> dict[str, str]:
@@ -254,6 +255,7 @@ class NotifyService:
     def dispatch_pending(self, limit: int = 20) -> int:
         """Сериализует dispatch внутри процесса: maintenance и async-поток
         иначе могут выбрать одну pending-строку и отправить письмо дважды."""
+        settings.refresh_if_stale()
         with _DISPATCH_LOCK:
             return self._dispatch_pending(limit)
 
@@ -263,7 +265,7 @@ class NotifyService:
         P2-9: лимит попыток настраиваем (NOTIFY_MAX_ATTEMPTS); после него письмо
         в status='error' но не «навсегда» — оператор может вернуть в pending
         (обновление) и maintenance повторит."""
-        max_attempts = int(os.environ.get("NOTIFY_MAX_ATTEMPTS", "5") or 5)
+        max_attempts = int(settings.get("NOTIFY_MAX_ATTEMPTS", "5") or 5)
         sent = 0
         with get_session() as s:
             rows = s.scalars(select(Notification).where(
@@ -361,5 +363,5 @@ def _smtp_send(msg: EmailMessage) -> None:
 
 
 def _smtp_password() -> str:
-    """SMTP_PASSWORD_REF — ссылка на vault; v1: прямой SMTP_PASSWORD."""
+    """SMTP_PASSWORD (env или секрет, заданный через web-UI)."""
     return env("SMTP_PASSWORD")

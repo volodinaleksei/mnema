@@ -17,6 +17,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+from . import settings
 from .db import get_session
 from .models import Job, Protocol, SessionEvent
 from .tz import to_local
@@ -30,19 +31,19 @@ _PROTOCOL_SUFFIXES = {".md": " - протокол.md", ".docx": " - проток
 
 
 def export_dir() -> Path | None:
-    raw = (os.environ.get("EXPORT_DIR") or "").strip()
+    raw = (settings.get("EXPORT_DIR", "") or "").strip()
     return Path(raw) if raw else None
 
 
 def trim_silence_enabled() -> bool:
     """kill-switch EXPORT_TRIM_SILENCE (по умолчанию включён): обрезка ведущей
     и хвостовой тишины в копии шарами (оригиналы в /data не трогаются)."""
-    return os.environ.get("EXPORT_TRIM_SILENCE", "1").strip() != "0"
+    return settings.get("EXPORT_TRIM_SILENCE", "1").strip() != "0"
 
 
 def _env_float(name: str, default: float) -> float:
     try:
-        return float(os.environ.get(name, "") or default)
+        return float(settings.get(name, "") or default)
     except ValueError:
         return default
 
@@ -353,7 +354,7 @@ def _retry_window_cutoff() -> dt.datetime:
     заброшенными (повернуть выгрузку можно ручным export). OVERRIDE:
     EXPORT_RETRY_DAYS (0 = без окна)."""
     try:
-        days = float(os.environ.get("EXPORT_RETRY_DAYS", "60") or 60)
+        days = float(settings.get("EXPORT_RETRY_DAYS", "60") or 60)
     except ValueError:
         days = 60.0
     if days <= 0:

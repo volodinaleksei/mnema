@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
-import os
 import re
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import select
 
+from . import settings
 from .db import get_session
 from .models import Job, SessionEvent
 from .notify import NotifyService
@@ -124,7 +124,7 @@ def schedule_job_for(job_id: int) -> None:
     with get_session() as s:
         job = s.get(Job, job_id)
         start_at = job.start_at
-    prejoin = int(os.environ.get("BOT_PREJOIN_SECONDS", "300") or 300)
+    prejoin = int(settings.get("BOT_PREJOIN_SECONDS", "300") or 300)
     nowts = dt.datetime.now(dt.timezone.utc)
     if start_at is None:
         run_at = nowts
@@ -169,17 +169,33 @@ def get_scheduler() -> BackgroundScheduler:
     return _scheduler
 
 
+def _cron_jobs() -> list[tuple[str, str, object, str]]:
+    """(id, env-ключ, функция, дефолт) для перепланируемых cron-задач."""
+    return [
+        ("session_health", "SESSION_HEALTHCRON", session_health_job, "0 9 * * *"),
+        ("alert_digest", "ALERT_DIGEST_CRON", digest_job, "0 9 * * *"),
+    ]
+
+
+def reschedule_cron_jobs() -> None:
+    """Применяет SESSION_HEALTHCRON/ALERT_DIGEST_CRON без рестарта api."""
+    sch = get_scheduler()
+    for job_id, key, func, default in _cron_jobs():
+        try:
+            sch.remove_job(job_id)
+        except Exception:  # noqa: BLE001 — job мог ещё не существовать
+            pass
+        spec = settings.get(key, default).strip()
+        if spec:
+            sch.add_job(func, CronTrigger.from_crontab(spec),
+                        id=job_id, replace_existing=True)
+
+
 def start_default_jobs() -> None:
     sch = get_scheduler()
-    health = os.environ.get("SESSION_HEALTHCRON", "0 9 * * *").strip()
-    if health:
-        sch.add_job(session_health_job, CronTrigger.from_crontab(health),
-                    id="session_health", replace_existing=True)
-    digest = os.environ.get("ALERT_DIGEST_CRON", "0 9 * * *").strip()
-    if digest:
-        sch.add_job(digest_job, CronTrigger.from_crontab(digest),
-                    id="alert_digest", replace_existing=True)
-    # ежечасно: review timeouts + dispatch уведомлений
+    settings.refresh_if_stale()
+    reschedule_cron_jobs()
+    # каждые 5 минут: review timeouts + dispatch уведомлений
     sch.add_job(maintenance_job, "interval", minutes=5, id="maintenance",
                 replace_existing=True)
     # почта: тик раз в минуту, реальный интервал — MAIL_POLL_MIN
@@ -191,6 +207,7 @@ def start_default_jobs() -> None:
 
 def mail_sync_job() -> None:
     """Опрос почтового ящика (расписание из ICS-приглашений)."""
+    settings.refresh_if_stale()
     try:
         from .mail_sync import poll_once
         result = poll_once()
@@ -207,15 +224,18 @@ def mail_sync_job() -> None:
 
 def session_health_job() -> None:
     """Health-check Zoom-сессии (FT-24): проверка через web-bot queue."""
+    settings.refresh_if_stale()
     from . import jobs_launch
     jobs_launch.request_session_healthcheck()
 
 
 def digest_job() -> None:
+    settings.refresh_if_stale()
     NotifyService().build_digest()
 
 
 def maintenance_job() -> None:
+    settings.refresh_if_stale()
     from .pipeline import (expire_confirm_end_requests, retention_purge,
                            review_timeout_check, stalled_launching_watch,
                            stalled_processing_watch, stalled_recording_watch)

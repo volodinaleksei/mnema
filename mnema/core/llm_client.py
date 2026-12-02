@@ -14,6 +14,8 @@ import time
 
 import httpx
 
+from . import settings
+
 log = logging.getLogger("mnema.llm")
 
 # Глобальный бюджет времени для всей задачи LLM: retry + ожидание замка +
@@ -111,13 +113,13 @@ _THINK_REJECTED = False  # сервер не знает параметр think �
 
 def _thinking_enabled() -> bool:
     """размышления модели: по умолчанию минимум (off)."""
-    return os.environ.get("LLM_THINKING", "off").strip().lower() in (
+    return settings.get("LLM_THINKING", "off").strip().lower() in (
         "on", "1", "true", "yes")
 
 
 def llm_model() -> str:
-    m = os.environ.get("LLM_MODEL", "").strip()
-    allow = os.environ.get("LLM_MODEL_ALLOWLIST", "").strip()
+    m = settings.get("LLM_MODEL", "").strip()
+    allow = settings.get("LLM_MODEL_ALLOWLIST", "").strip()
     if allow and m not in [x.strip() for x in allow.split(",")]:
         raise LLMError(f"LLM_MODEL {m} не в ALLOWLIST")
     return m or "llama3-saiga:32b"
@@ -125,7 +127,7 @@ def llm_model() -> str:
 
 def _request_timeout_s() -> float:
     try:
-        return max(30.0, float(os.environ.get("LLM_REQUEST_TIMEOUT_S", "900") or 900))
+        return max(30.0, float(settings.get("LLM_REQUEST_TIMEOUT_S", "900") or 900))
     except ValueError:
         return 900.0
 
@@ -134,7 +136,7 @@ def _job_budget_s() -> float:
     """Тотальный бюджет одного протокола (map-reduce окна + reduce + retry).
     Держим ниже RQ default_timeout (4 ч), чтобы job не убивались посередине."""
     try:
-        return max(120.0, float(os.environ.get("LLM_JOB_BUDGET_S", "10800") or 10800))
+        return max(120.0, float(settings.get("LLM_JOB_BUDGET_S", "10800") or 10800))
     except ValueError:
         return 10800.0
 
@@ -145,12 +147,13 @@ def _max_tokens() -> int:
     без поля модель выкладывает штоп-потолок (на медленной модели >10 мин —
     HTTP-timeout рвёт запрос, retry нагромождает задачу на GPU по кругу)."""
     try:
-        return max(0, int(os.environ.get("LLM_MAX_TOKENS", "16000") or 0))
+        return max(0, int(settings.get("LLM_MAX_TOKENS", "16000") or 0))
     except ValueError:
         return 16000
 
 
 _OLLAMA_NATIVE: bool | None = None  # None = ещё не проверяли
+_OLLAMA_BASE: str | None = None     # для сброса кеша при смене LLM_BASE_URL
 
 
 def _ollama_base() -> str | None:
@@ -161,10 +164,13 @@ def _ollama_base() -> str | None:
     размышления кушают max_tokens и протокол приходит пустым/обрезанным
     (измерено: /v1 think=false -> 8000 токов размышлений, пустой content;
     родной /api/chat think=false -> чистый JSON без мыслей, ~6x быстрее)."""
-    global _OLLAMA_NATIVE
-    base = os.environ.get("LLM_BASE_URL", "").rstrip("/")
+    global _OLLAMA_NATIVE, _OLLAMA_BASE
+    base = settings.get("LLM_BASE_URL", "").rstrip("/")
     if not base:
         return None
+    if _OLLAMA_BASE != base:
+        _OLLAMA_NATIVE = None
+        _OLLAMA_BASE = base
     origin = base[:-3].rstrip("/") if base.endswith("/v1") else base
     if _OLLAMA_NATIVE is False:
         return None
@@ -186,8 +192,8 @@ def _post_chat(payload: dict):
     и ответ оборачивается в форму OpenAI, чтобы вызывающие коды не менялись.
     """
     from .llm_gate import LLMGateTimeout, llm_turn
-    base = os.environ.get("LLM_BASE_URL", "").rstrip("/")
-    key = os.environ.get("LLM_API_KEY", "").strip()
+    base = settings.get("LLM_BASE_URL", "").rstrip("/")
+    key = settings.get("LLM_API_KEY", "").strip()
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     native = _ollama_base()
     try:
@@ -337,7 +343,7 @@ def structure_transcript(transcript: str, topic: str = "", roster: str = "",
 def _structure_transcript_inner(transcript, topic, roster, meeting_date,
                                 prev_digest) -> dict:
     date_block = _meeting_date_block(meeting_date)
-    max_chars = int(os.environ.get("LLM_WINDOW_CHARS", "24000"))
+    max_chars = int(settings.get("LLM_WINDOW_CHARS", "60000"))
     if len(transcript) <= max_chars:
         user = (f"{date_block}ТЕМА: {topic}\n\nСТЕНОГРАММА:\n{transcript}")
         if roster:
@@ -513,7 +519,7 @@ def boundaries_windows(transcript: str, window_chars: int | None = None
     """Окна [start_offset, end_offset) с перекрытием 10% для скользящего поиска."""
     n = len(transcript)
     if window_chars is None:
-        window_chars = int(os.environ.get("SPLIT_WINDOW_CHARS", "40000") or 40000)
+        window_chars = int(settings.get("SPLIT_WINDOW_CHARS", "40000") or 40000)
     if n <= window_chars:
         return [(0, n)]
     overlap = max(1, int(window_chars * 0.1))
@@ -536,7 +542,7 @@ def detect_meeting_boundaries(transcript: str, topic: str = "",
     {t: сек, confidence: 0..1, topic_after: str}. При стенограмме же
     SPLIT_WINDOW_CHARS — скользящие окна с перекрытием, кандидаты
     мерятся по близости (<60 с — берётся с большей confidence)."""
-    max_chars = int(os.environ.get("SPLIT_WINDOW_CHARS", "40000") or 40000)
+    max_chars = int(settings.get("SPLIT_WINDOW_CHARS", "40000") or 40000)
     lines = [_compress_line(ln) for ln in transcript.splitlines() if ln.strip()]
     body = "\n".join(lines) or (transcript or "")
     candidates: list[dict] = []

@@ -7,32 +7,32 @@ export function loadConfig() {
     botName: process.env.BOT_NAME || "Mnema",
     urlTemplate: process.env.RECORDER_URL_TEMPLATE ||
       "https://app.zoom.us/wc/{meeting_id}/join?pwd={pwd}",
-    prejoinSeconds: int(process.env.BOT_PREJOIN_SECONDS, 300),
-    joinDeadlineMin: int(process.env.JOIN_DEADLINE_MIN, 10),
-    silenceEndTimeoutMin: int(process.env.SILENCE_END_TIMEOUT_MIN, 5),
+    prejoinSeconds: posInt(process.env.BOT_PREJOIN_SECONDS, 300, 1),
+    joinDeadlineMin: posInt(process.env.JOIN_DEADLINE_MIN, 10, 1),
+    silenceEndTimeoutMin: posInt(process.env.SILENCE_END_TIMEOUT_MIN, 5, 1),
     // ранний alert оператору: измеренная тишина >= это время после входа
     // (или последнего звука) -> письмо, чтобы успеть вмешаться; 0 — выключено
     silenceAlertMin: int(process.env.SILENCE_ALERT_MIN, 10),
     // автовыход: после включения записи ждём грейс-мин, дальнейший
     // уровень звука ниже порога (dBFS) >= silenceEndTimeoutMin подряд -> Leave
-    silenceGraceMin: int(process.env.SILENCE_GRACE_MIN, 30),
+    silenceGraceMin: posInt(process.env.SILENCE_GRACE_MIN, 30, 1),
     // порог в dBFS (всегда отрицательный). Раньше `<= 0` пропускало 0,
     // а `> 0` в измеряемом диапазоне бывает редко (0 dBFS = clip),
     // SILENCE_LEVEL_DB=0 делает каждый тик "тишиной" -> автовыход в любой
     // встрече после грейса.
     silenceLevelDb: silenceDb(process.env.SILENCE_LEVEL_DB, -50),
     maxDurationMin: posInt(process.env.BOT_MAX_DURATION_MIN, 360, 1),
-    pageReloadRetries: int(process.env.PAGE_RELOAD_RETRIES, 2),
+    pageReloadRetries: posInt(process.env.PAGE_RELOAD_RETRIES, 2, 0),
     announceEnabled: isAnnounceEnabled(process.env),
     announceWav: process.env.ANNOUNCE_WAV || "templates/announce.wav",
     headful: process.env.HEADFUL === "1",
-    captchaWaitMin: int(process.env.CAPTCHA_WAIT_MIN, 15),
+    captchaWaitMin: posInt(process.env.CAPTCHA_WAIT_MIN, 15, 1),
     chunkFlushMs: posInt(process.env.CHUNK_FLUSH_MS, 5000, 500),
     // молоток живости web-bot на общем /data для watchdog-а в api
     heartbeatFile: process.env.WEBBOT_HEARTBEAT_FILE
       || `${process.env.DATA_DIR || "/data"}/web-bot.heartbeat`,
-    vncMaxSlots: int(process.env.VNC_MAX_SLOTS, 20),
-    vncPublicPortBase: int(process.env.VNC_PUBLIC_PORT_BASE, 8080),
+    vncMaxSlots: posInt(process.env.VNC_MAX_SLOTS, 20, 1),
+    vncPublicPortBase: posInt(process.env.VNC_PUBLIC_PORT_BASE, 8080, 1),
     vncScreen: process.env.VNC_SCREEN || "1440x900x24",
     // необязательно: если задано — noVNC зайдёт через VNC-пароль (rfbauth);
     // rfb всегда только на loopback (-localhost), внешний путь — websockify
@@ -45,7 +45,7 @@ export function loadConfig() {
     vncPublishBind: process.env.VNC_PUBLISH_BIND || "",
     // disk-guard: меньше этого свободного места на томе /data -> alert, запись
     // продолжается пока может (данные важнее; чанки копятся в памяти)
-    minFreeDiskBytes: int(process.env.MIN_FREE_DISK_MB, 100) * 1_000_000,
+    minFreeDiskBytes: posInt(process.env.MIN_FREE_DISK_MB, 100, 0) * 1_000_000,
     // P1-4: X-API-Key во всех HTTP-запросах к api — в apiHeaders(), там же
     // и чтение API_TOKEN (поле cfg.apiKey никто не читал — удалено)
   };

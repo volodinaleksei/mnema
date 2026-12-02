@@ -35,3 +35,11 @@ test("BOT_MAX_DURATION_MIN не задан — default 360", () => {
   assert.equal(
     withEnv("BOT_MAX_DURATION_MIN", undefined, loadConfig).maxDurationMin, 360);
 });
+test("отрицательные временные env клампятся к безопасным значениям", () => {
+  assert.equal(withEnv("BOT_PREJOIN_SECONDS", "-5", loadConfig).prejoinSeconds, 1);
+  assert.equal(withEnv("JOIN_DEADLINE_MIN", "-5", loadConfig).joinDeadlineMin, 1);
+  assert.equal(withEnv("SILENCE_END_TIMEOUT_MIN", "-5", loadConfig).silenceEndTimeoutMin, 1);
+  assert.equal(withEnv("SILENCE_GRACE_MIN", "-5", loadConfig).silenceGraceMin, 1);
+  assert.equal(withEnv("CAPTCHA_WAIT_MIN", "-5", loadConfig).captchaWaitMin, 1);
+  assert.equal(withEnv("VNC_MAX_SLOTS", "-5", loadConfig).vncMaxSlots, 1);
+});

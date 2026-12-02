@@ -1,0 +1,419 @@
+"""Веб-интерфейс (FT-22): страницы и формы оператора."""
+from __future__ import annotations
+
+import datetime as dt
+from pathlib import Path
+
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from pydantic import BaseModel
+from sqlalchemy import func, select
+
+from ..core.capabilities import capability_status
+from ..core.db import get_session
+from ..core.jobs_api import cancel_job, create_job, delete_job, rename_job, update_job
+from ..core.models import (AudioFile, Job, Notification, PresetLink, Protocol,
+                           ReviewRequest, Segment, SessionEvent, SessionHealth,
+                           Upload, VoiceProfile)
+from ..core.notify import NotifyService  # noqa: F401
+from ..core.pipeline import transition  # noqa: F401
+from ..core.presets_api import add_preset, delete_preset, get_preset_join, list_presets
+from ..core.scheduler import import_ics
+from ..core.tz import local_to_utc
+from ..core.zoom_link import link_valid
+from ..core import uploads as uploads_svc
+from ..core import vnc as vnc_svc
+from .common import templates, vnc_payload as _vnc_payload
+from .jobs import api_job_leave
+from .vnc import api_job_vnc
+
+router = APIRouter()
+
+@router.get("/", response_class=HTMLResponse)
+def web_dashboard(request: Request):
+    caps = capability_status(probe=False)
+    with get_session() as s:
+        active = s.scalars(select(Job).where(
+            Job.status.in_(("scheduled", "launching", "recording", "processing",
+                            "uploading"))
+        ).order_by(Job.id).limit(20)).all()
+        recent_failed = s.scalars(select(Job).where(
+            Job.status == "failed").order_by(Job.ended_ts.desc()).limit(10)).all()
+        h = s.scalars(select(SessionHealth).order_by(SessionHealth.checked_ts.desc())).first()
+    queue_ok = _queue_ok()
+    setup = vnc_svc.get_setup()
+    if setup:
+        setup["url"] = _vnc_payload(request, setup)
+    vnc_jobs: dict[int, dict] = {}
+    for key, sess in vnc_svc.read_sessions().items():
+        if key.startswith("job-") and sess.get("job_id") is not None:
+            sess["url"] = _vnc_payload(request, sess)
+            vnc_jobs[int(sess["job_id"])] = sess
+    from ..core.stages import running_stage_title
+    job_stage = {}
+    for j in active:
+        if j.status == "processing":
+            t = running_stage_title(j.id)
+            if t:
+                job_stage[j.id] = t
+    from ..core.mail_sync import status as mail_status
+    return templates.TemplateResponse(request, "dashboard.html", {
+        "request": request, "caps": caps, "active": active,
+        "recent_failed": recent_failed, "zoom_health": h, "queue_ok": queue_ok,
+        "vnc_setup": setup, "vnc_jobs": vnc_jobs, "job_stage": job_stage,
+        "mail_state": mail_status(),
+        "job_status_counts": _status_counts()})
+
+
+def _queue_ok() -> bool:
+    try:
+        from redis import Redis
+        from ..core.queue import redis_url
+        Redis.from_url(redis_url(), socket_connect_timeout=1).ping()
+        return True
+    except Exception:
+        return False
+
+
+def _status_counts() -> dict:
+    from sqlalchemy import func
+    with get_session() as s:
+        rows = s.execute(select(Job.status, func.count()).group_by(Job.status)).all()
+        return dict(rows)
+
+
+@router.get("/jobs", response_class=HTMLResponse)
+def web_jobs(request: Request, status: str | None = None, error: str | None = None):
+    with get_session() as s:
+        q = select(Job).order_by(Job.id.desc()).limit(200)
+        if status:
+            q = q.where(Job.status == status)
+        jobs = s.scalars(q).all()
+    error_text = {"link": "Некорректная ссылка Zoom: нужна ссылка вида "
+                          "https://us06web.zoom.us/j/123456789?pwd=... или ID встречи (9–11 цифр)",
+                  "date": "Некорректная дата начала",
+                  "preset": "Предопределённая ссылка не найдена",
+                  "end_before_start": "Время окончания должно быть позже времени начала"}.get(error or "", None)
+    return templates.TemplateResponse(request, "jobs.html", {
+        "request": request, "jobs": jobs, "status_filter": status,
+        "presets": list_presets(),
+        "error_text": error_text})
+
+
+@router.post("/presets/add")
+async def web_preset_add(request: Request):
+    form = await request.form()
+    try:
+        add_preset(title=str(form.get("title", "")),
+                   meeting_link=str(form.get("meeting_link", "")),
+                   pwd=str(form.get("pwd", "")).strip() or None)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return RedirectResponse("/jobs", status_code=303)
+
+
+@router.post("/presets/{pid}/delete")
+async def web_preset_delete(pid: int):
+    if not delete_preset(pid):
+        raise HTTPException(404)
+    return HTMLResponse("ok")
+
+
+class WebJobForm(BaseModel):
+    meeting_link: str
+    topic: str | None = None
+    start_at: str | None = None  # ISO или пустой=для нецентрального
+
+
+@router.post("/jobs/create")
+async def web_job_create(request: Request):
+    form = await request.form()
+    preset_id = str(form.get("preset_id", "")).strip()
+    link = str(form.get("meeting_link", "")).strip()
+    pwd: str | None = None
+    if preset_id:
+        # applyPreset() заполняет meeting_link ссылкой пресета (readonly), а
+        # пароль в полях формы нет: пресет важнее скопированной ссылки.
+        # Условие "and not link" раньше его пропускало -> job без pwd_ref,
+        # бот упирался в экран пинкода (встреча 56).
+        try:
+            preset = get_preset_join(int(preset_id))
+        except ValueError:
+            return RedirectResponse("/jobs?error=preset", status_code=303)
+        if preset is None:
+            return RedirectResponse("/jobs?error=preset", status_code=303)
+        link, pwd = preset
+    topic = str(form.get("topic", "")).strip()
+    start_raw = form.get("start_at", "")
+    start_now = str(form.get("start_now", "")).lower() in ("1", "true", "on") \
+        or form.get("mode") == "start_now"
+    if not link_valid(link):
+        return RedirectResponse("/jobs?error=link", status_code=303)
+    start_at = None
+    if start_raw and not start_now:
+        try:
+            start_at = dt.datetime.fromisoformat(start_raw)
+        except ValueError:
+            return RedirectResponse("/jobs?error=date", status_code=303)
+        start_at = local_to_utc(start_at)  # datetime-local = время оператора (МСК)
+    end_raw = str(form.get("end_at", "")).strip()
+    end_at = None
+    if end_raw:
+        try:
+            end_at = dt.datetime.fromisoformat(end_raw)
+        except ValueError:
+            return RedirectResponse("/jobs?error=date", status_code=303)
+        end_at = local_to_utc(end_at)
+    if end_at is not None and start_at is not None and end_at <= start_at:
+        return RedirectResponse("/jobs?error=end_before_start", status_code=303)
+    try:
+        job = create_job(meeting_link=link, pwd=pwd, topic=topic, start_at=start_at,
+                         end_at=end_at, created_by="web")
+    except ValueError:
+        return RedirectResponse("/jobs?error=end_before_start", status_code=303)
+    return RedirectResponse(f"/jobs/{job.id}", status_code=303)
+
+
+@router.post("/jobs/{jid}/cancel")
+async def web_job_cancel(jid: int, request: Request):
+    cancel_job(jid)
+    return HTMLResponse("ok")
+
+
+@router.post("/jobs/{jid}/rename")
+async def web_job_rename(jid: int, request: Request):
+    form = await request.form()
+    topic = str(form.get("topic", "")).strip()
+    if not topic:
+        raise HTTPException(422, "Название не может быть пустым")
+    job = rename_job(jid, topic)
+    if job is None:
+        raise HTTPException(404)
+    return HTMLResponse(job.topic)
+
+
+@router.post("/jobs/{jid}/update")
+async def web_job_update(jid: int, request: Request):
+    """Редактирование всех параметров ещё не начатой встречи."""
+    form = await request.form()
+    start_raw = str(form.get("start_at", "")).strip()
+    end_raw = str(form.get("end_at", "")).strip()
+    start_at = end_at = None
+    try:
+        if start_raw:
+            start_at = local_to_utc(dt.datetime.fromisoformat(start_raw))
+        if end_raw:
+            end_at = local_to_utc(dt.datetime.fromisoformat(end_raw))
+    except ValueError:
+        raise HTTPException(422, "Некорректное время")
+    link = str(form.get("meeting_link", "")).strip()
+    if link and not link_valid(link):
+        raise HTTPException(422, "Некорректная ссылка Zoom")
+    try:
+        job = update_job(jid, meeting_link=link,
+                         pwd=str(form.get("pwd", "")).strip(),
+                         topic=str(form.get("topic", "")),
+                         start_at=start_at, end_at=end_at)
+    except KeyError:
+        raise HTTPException(404)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return RedirectResponse(f"/jobs/{job.id}", status_code=303)
+
+
+@router.post("/jobs/{jid}/delete")
+async def web_job_delete(jid: int):
+    with get_session() as s:
+        job = s.get(Job, jid)
+        if job is None:
+            raise HTTPException(404)
+        if job.status in ("launching", "recording"):
+            raise HTTPException(409, "Остановите встречу перед удалением")
+    delete_job(jid)
+    return RedirectResponse("/jobs", status_code=303)
+
+
+@router.post("/jobs/{jid}/leave")
+async def web_job_leave(jid: int):
+    r = api_job_leave(jid)
+    return JSONResponse(r)
+
+
+@router.post("/jobs/{jid}/vnc")
+async def web_job_vnc(jid: int, request: Request):
+    return api_job_vnc(jid, request)
+
+
+@router.post("/jobs/{jid}/rerun-llm")
+def web_job_rerun_llm(jid: int):
+    """Ручной перезапуск LLM-анализа после уточнения спикеров (кнопка в WEB)."""
+    from ..core.pipeline import rerun_llm_analysis
+    try:
+        started = rerun_llm_analysis(jid)
+    except KeyError:
+        raise HTTPException(404)
+    if not started:
+        raise HTTPException(409, "перезапуск допустим только для done/awaiting_llm")
+    return {"ok": True, "status": "processing"}
+
+
+@router.post("/jobs/import-ics")
+async def web_import_ics(file: UploadFile = File(...)):
+    raw = await file.read(64 * 1024 * 1024 + 1)
+    if len(raw) > 64 * 1024 * 1024:
+        raise HTTPException(413, "Слишком большой .ics (макс. 64 МБ)")
+    text = raw.decode("utf-8", errors="replace")
+    # parse + N*(create_job+scheduler add) — тяжёлый синхронный код: внешний,
+    # чтобы не блокировать event loop на все htmx-опросы
+    from ..core.scheduler import parse_ics
+    try:
+        await run_in_threadpool(parse_ics, text)
+    except Exception:  # noqa: BLE001 — битый календарь = 400, а не 500
+        raise HTTPException(400, "Некорректный файл .ics") from None
+    n = await run_in_threadpool(import_ics, text)
+    return {"imported": n}
+
+
+@router.get("/jobs/upload", response_class=HTMLResponse)
+def web_upload_page(request: Request, job_id: int | None = None):
+    return templates.TemplateResponse(request, "upload.html", {
+        "request": request, "chunk_mb": uploads_svc.chunk_mb(),
+        "upload_job_id": job_id})
+
+
+@router.get("/jobs/{jid}", response_class=HTMLResponse)
+def web_job_detail(request: Request, jid: int):
+    with get_session() as s:
+        job = s.get(Job, jid)
+        if job is None:
+            raise HTTPException(404)
+        events = s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == jid).order_by(SessionEvent.ts.desc()).limit(300)).all()
+        audio = s.scalars(select(AudioFile).where(AudioFile.job_id == jid)).all()
+        proto = s.scalars(select(Protocol).where(Protocol.job_id == jid)).first()
+        reviews = s.scalars(select(ReviewRequest).where(
+            ReviewRequest.job_id == jid,
+            ReviewRequest.status == "pending")).all()
+        up = s.scalars(select(Upload).where(
+            Upload.job_id == jid).order_by(Upload.id.desc()).limit(1)).first()
+    pwd_present = job.pwd_ref is not None
+    with get_session() as s:
+        parent = s.get(Job, job.parent_job_id) if job.parent_job_id else None
+        children = s.scalars(select(Job).where(
+            Job.parent_job_id == jid).order_by(Job.id)).all()
+    sj = job.split_json or {}
+    boundaries = sj.get("boundaries") or []
+    vsess = vnc_svc.get_for_job(jid)
+    if vsess:
+        vsess["url"] = _vnc_payload(request, vsess)
+    from ..core.stages import build_stages
+    return templates.TemplateResponse(request, "job_detail.html", {
+        "request": request, "job": job, "events": events, "audio": audio,
+        "protocol": proto, "reviews": reviews, "pwd_present": pwd_present,
+        "upload": up, "stages": build_stages(jid), "vnc_session": vsess,
+        "parent_job": parent, "child_jobs": children,
+        "split_boundaries": boundaries,
+        "split_boundary": sj.get("boundary_t")})
+
+
+@router.get("/jobs/{jid}/log", response_class=HTMLResponse)
+def web_job_log(request: Request, jid: int):
+    from ..core.stages import build_stages
+    with get_session() as s:
+        job = s.get(Job, jid)
+        if job is None:
+            raise HTTPException(404)
+        events = s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == jid).order_by(SessionEvent.ts.desc()).limit(300)).all()
+    return templates.TemplateResponse(request, "job_log.html", {
+        "request": request, "job": job, "events": events,
+        "stages": build_stages(jid)})
+
+
+@router.get("/jobs/{jid}/stages", response_class=HTMLResponse)
+def web_job_stages(request: Request, jid: int):
+    from ..core.stages import build_stages
+    with get_session() as s:
+        job = s.get(Job, jid)
+        if job is None:
+            raise HTTPException(404)
+    return templates.TemplateResponse(request, "job_stages.html", {
+        "request": request, "job": job, "stages": build_stages(jid)})
+
+
+@router.get("/protocols", response_class=HTMLResponse)
+def web_protocols(request: Request):
+    with get_session() as s:
+        protos = s.scalars(select(Protocol).order_by(Protocol.created_ts.desc()).limit(200)).all()
+        # только связанные встречи: `select(Job)` без фильтра грузил всю
+        # таблицу каждый раз (сотни записей при выключенном retention)
+        job_ids = {p.job_id for p in protos}
+        jobs = ({j.id: j for j in s.scalars(select(Job).where(
+            Job.id.in_(job_ids))).all()} if job_ids else {})
+    return templates.TemplateResponse(request, "protocols.html", {
+        "request": request, "protocols": protos, "jobs": jobs})
+
+
+@router.get("/protocols/{pid}", response_class=HTMLResponse)
+def web_protocol(request: Request, pid: int):
+    with get_session() as s:
+        p = s.get(Protocol, pid)
+        if p is None:
+            raise HTTPException(404)
+        job = s.get(Job, p.job_id)
+        segs = s.scalars(select(Segment).where(
+            Segment.job_id == p.job_id, Segment.excluded.is_(False)
+        ).order_by(Segment.t_start)).all()
+        turns = job.diar_turns if job is not None else None
+    from ..core.coalesce import coalesce_segments, expand_segments
+    segs = coalesce_segments(expand_segments(list(segs), turns))
+    md = ""
+    if p.md_path and Path(p.md_path).exists():
+        md = Path(p.md_path).read_text(encoding="utf-8")
+    return templates.TemplateResponse(request, "protocol_detail.html", {
+        "request": request, "protocol": p, "job": job, "segments": segs, "md": md})
+
+
+@router.get("/reviews", response_class=HTMLResponse)
+def web_reviews(request: Request, job_id: int | None = None):
+    with get_session() as s:
+        crit = [ReviewRequest.status == "pending"]
+        if job_id is not None:
+            crit.append(ReviewRequest.job_id == job_id)
+        pending = s.scalars(select(ReviewRequest).where(*crit)
+                            .order_by(ReviewRequest.id.desc())).all()
+        profiles = sorted(s.scalars(select(VoiceProfile)).all(),
+                          key=lambda v: (v.employee_name or "").lower())
+        # см. web_protocols: темы только для связанных встреч
+        review_job_ids = {r.job_id for r in pending}
+        jobs = ({j.id: j for j in s.scalars(select(Job).where(
+            Job.id.in_(review_job_ids))).all()} if review_job_ids else {})
+        # эталонные фрагменты: по сегменту на кластеры
+        refsegs = {}
+        for r in pending:
+            seg = s.scalars(select(Segment).where(
+                Segment.job_id == r.job_id,
+                Segment.speaker_id == r.cluster_label,
+                Segment.excluded.is_(False))
+                .order_by(Segment.t_start))
+            refsegs[r.id] = list(seg)
+    return templates.TemplateResponse(request, "reviews.html", {
+        "request": request, "pending": pending, "profiles": profiles,
+        "jobs": jobs, "refsegs": refsegs, "job_id": job_id})
+
+
+@router.get("/mail", response_class=HTMLResponse)
+def web_mail(request: Request):
+    """Почта: настройки только из .env, здесь — состояние и ручной опрос."""
+    from ..core.mail_sync import recent_jobs, status as mail_status
+    return templates.TemplateResponse(request, "mail.html", {
+        "request": request, "mail": mail_status(), "jobs": recent_jobs()})
+
+
+@router.get("/voices", response_class=HTMLResponse)
+def web_voices(request: Request):
+    with get_session() as s:
+        profiles = s.scalars(select(VoiceProfile)).all()
+    return templates.TemplateResponse(request, "voices.html", {
+        "request": request, "profiles": profiles})

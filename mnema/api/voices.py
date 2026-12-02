@@ -1,0 +1,322 @@
+"""Реестр голосов (/api/voice-profiles*): CRUD, эталоны, кластеры."""
+from __future__ import annotations
+
+import datetime as dt
+from pathlib import Path
+
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel
+from sqlalchemy import select
+
+from ..core import settings
+from ..core.db import get_session
+from ..core.models import AudioFile, Job, Protocol, ReviewRequest, Segment, VoiceProfile
+from ..core import uploads as uploads_svc  # noqa: F401
+from .common import log
+from .media import SAMPLE_MIME, serve_path as _serve_path
+
+router = APIRouter()
+
+@router.get("/api/voice-profiles")
+def api_profiles():
+    with get_session() as s:
+        rows = s.scalars(select(VoiceProfile)).all()
+        return [{"id": v.id, "employee_name": v.employee_name,
+                 "employee_id": v.employee_id, "position": v.position,
+                 "samples": len(v.sample_paths or []),
+                 "consent": v.consent_ts is not None,
+                 "match_stats": v.match_stats} for v in rows]
+
+
+class ProfileIn(BaseModel):
+    employee_name: str
+    employee_id: str | None = None
+    position: str | None = None
+    consent: bool = False
+
+
+@router.post("/api/voice-profiles")
+def api_create_profile(body: ProfileIn):
+    """FT-29: регистрация голоса (embedding досылается через samples)."""
+    if not body.consent:
+        raise HTTPException(400, "GT-31: без согласия профиль не создаётся")
+    with get_session() as s:
+        v = VoiceProfile(employee_name=body.employee_name, employee_id=body.employee_id,
+                         position=(body.position or "").strip() or None,
+                         consent_ts=dt.datetime.now(dt.timezone.utc))
+        s.add(v)
+        s.commit()
+        s.refresh(v)
+        return {"id": v.id}
+
+
+@router.delete("/api/voice-profiles/{vid}")
+def api_delete_profile(vid: int):
+    """FT-31: удаление профиля + эталонов и embedding."""
+    with get_session() as s:
+        v = s.get(VoiceProfile, vid)
+        if v is None:
+            raise HTTPException(404)
+        for p in (v.sample_paths or []):
+            try:
+                Path(p).unlink(missing_ok=True)
+            except OSError:
+                pass
+        # ReviewRequest.candidate_profile_id — FK без ON DELETE: на Postgres
+        # удаление профиля с историей сравнений упало бы. Историю оставляем,
+        # ссылку на удалённый профиль — обнуляем.
+        for r in s.scalars(select(ReviewRequest).where(
+                ReviewRequest.candidate_profile_id == vid)).all():
+            r.candidate_profile_id = None
+        s.delete(v)
+        s.commit()
+    return {"ok": True}
+
+
+def _stream_upload_to(file: UploadFile, dest: Path, max_bytes: int) -> int:
+    """Переписывает upload чанками с потолком: `write_bytes(await file.read())`
+    держал весь file в RAM (10 GB POST = 10 GB RSS) и пускал quality_gate
+    лишь после полной записи."""
+    written = 0
+    with open(dest, "wb") as out:
+        while True:
+            chunk = file.file.read(1024 * 1024)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > max_bytes:
+                out.close()
+                dest.unlink(missing_ok=True)
+                raise HTTPException(413, f"Файл больше {max_bytes // 1024 // 1024} MB")
+            out.write(chunk)
+    return written
+
+
+def sample_max_bytes() -> int:
+    return int(settings.get_float("SAMPLE_MAX_MB", 64) * 1024 * 1024)
+
+
+@router.post("/api/voice-profiles/{vid}/sample")
+async def api_upload_sample(vid: int, file: UploadFile = File(...)):
+    """FT-29a: запись с микрофона (MediaRecorder webm). Embedding считает
+    WORKER (там pyannote + GPU): в api-без-ASR раньше записывался 32-D
+    hash-заглушка, который безвозвратно портил профиль (cosine к 512-D
+    эталонам ~0). Если API собран с ASR — считаем inline, иначе в очередь.
+
+    Удалённый режим кэширует: качество проверяется здесь (ffmpeg есть
+    в обоих образах), embedding — в worker. Тяжёлые шаги (ffprobe в
+    quality_gate, инференс pyannote) уходят в threadpool, чтобы не вешать
+    event loop (htmx-опросы, статусы от web-bot) на десятки секунд."""
+    with get_session() as s:
+        if s.get(VoiceProfile, vid) is None:
+            raise HTTPException(404)
+    from ..core.paths import voice_samples_dir
+    dest_dir = voice_samples_dir(vid)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / f"sample_{dt.datetime.now(dt.timezone.utc):%Y%m%d_%H%M%S}.webm"
+    try:
+        await run_in_threadpool(_stream_upload_to, file, dest, sample_max_bytes())
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
+    from ..core.speaker import _embedding_backend, compute_embedding_for_file, quality_gate
+    ok, reason = await run_in_threadpool(quality_gate, dest)
+    if not ok:
+        dest.unlink(missing_ok=True)
+        return {"ok": False, "reason": reason}
+    if _embedding_backend() == "pyannote":
+        emb = await run_in_threadpool(compute_embedding_for_file, dest)
+        if not emb:
+            dest.unlink(missing_ok=True)
+            return {"ok": False,
+                    "reason": "не удалось построить embedding (сработало?)"}
+        with get_session() as s:
+            v = s.get(VoiceProfile, vid)
+            if v is None:
+                raise HTTPException(404)
+            v.sample_paths = list(v.sample_paths or []) + [str(dest)]
+            _append_sample_ref(s, v, emb)
+            s.commit()
+        return {"ok": True}
+    # api без pyannote: эталон добавляется (DATA_DIR — общий volume с worker),
+    # embedding поставит worker
+    with get_session() as s:
+        v = s.get(VoiceProfile, vid)
+        if v is None:
+            raise HTTPException(404)
+        v.sample_paths = list(v.sample_paths or []) + [str(dest)]
+        s.commit()
+    from ..core.queue import enqueue_job
+    enqueued = enqueue_job("speaker", "mnema.worker.tasks.run_profile_sample_enroll",
+                           vid, str(dest)) is not None
+    return {"ok": True, "pending_embedding": True, "worker_queued": enqueued}
+
+
+def _append_sample_ref(s, v: VoiceProfile, emb: list[float]) -> None:
+    """Добавить эталон записи в сеть ref_embeddings (идемпотентность по пути)."""
+    from ..core.speaker_backfill import append_ref
+    append_ref(v, emb, f"path:{v.sample_paths[-1] if v.sample_paths else 'ref'}")
+
+
+def _profile_or_404(vid: int):
+    with get_session() as s:
+        return s.get(VoiceProfile, vid)
+
+
+def _profile_sample_paths(vid: int) -> list[str]:
+    v = _profile_or_404(vid)
+    if v is None:
+        raise HTTPException(404)
+    return list(v.sample_paths or [])
+
+
+@router.get("/api/voice-profiles/{vid}/samples")
+def api_profile_samples(vid: int):
+    """Список эталонов профиля: каждый доступен для прослушивания по url."""
+    out = []
+    for i, p in enumerate(_profile_sample_paths(vid)):
+        path = Path(p)
+        out.append({"index": i, "name": path.name, "exists": path.is_file(),
+                    "size": path.stat().st_size if path.is_file() else None,
+                    "url": f"/api/voice-profiles/{vid}/samples/{i}"})
+    return out
+
+
+@router.get("/api/voice-profiles/{vid}/samples/{idx}")
+def api_profile_sample_file(vid: int, idx: int, request: Request = None):
+    """Прослушивать / скачивать один эталон (Range поддерживается)."""
+    paths = _profile_sample_paths(vid)
+    if idx < 0 or idx >= len(paths) or not Path(paths[idx]).is_file():
+        raise HTTPException(404, "Эталон отсутствует")
+    path = Path(paths[idx])
+    return _serve_path(path, SAMPLE_MIME.get(path.suffix.lower(),
+                                             "application/octet-stream"), request)
+
+
+@router.delete("/api/voice-profiles/{vid}/samples/{idx}")
+def api_delete_profile_sample(vid: int, idx: int):
+    """Удалить один эталон; embedding профиля пересчитывается в worker по
+    оставшимся эталонам/кластерам."""
+    with get_session() as s:
+        v = s.get(VoiceProfile, vid)
+        if v is None:
+            raise HTTPException(404)
+        paths = list(v.sample_paths or [])
+        if idx < 0 or idx >= len(paths):
+            raise HTTPException(404, "Эталон отсутствует")
+        removed = paths.pop(idx)
+        v.sample_paths = paths
+        s.commit()
+    try:
+        Path(removed).unlink(missing_ok=True)
+    except OSError:
+        pass
+    try:
+        from ..core.queue import enqueue_job
+        enqueue_job("speaker", "mnema.worker.tasks.run_profile_reembed", vid)
+    except Exception:  # noqa: BLE001 — удаление не роняется очередью
+        pass
+    return {"ok": True, "samples": len(paths)}
+
+
+class ProfilePatch(BaseModel):
+    employee_name: str | None = None
+    employee_id: str | None = None
+    position: str | None = None
+
+
+@router.patch("/api/voice-profiles/{vid}")
+def api_patch_profile(vid: int, body: ProfilePatch):
+    """Правка реестра: ФИО/должность; переименование резоня в сегментах
+    подтверждённых кластеров + освежение выгрузных протоколов."""
+    if body.employee_name is not None and not body.employee_name.strip():
+        raise HTTPException(400, "ФИО не может быть пустым")
+    touched_protocol_ids: list[int] = []
+    with get_session() as s:
+        v = s.get(VoiceProfile, vid)
+        if v is None:
+            raise HTTPException(404)
+        old_name = v.employee_name
+        if body.employee_name is not None:
+            v.employee_name = body.employee_name.strip()
+        if body.employee_id is not None:
+            v.employee_id = body.employee_id.strip() or None
+        if body.position is not None:
+            v.position = body.position.strip() or None
+        name = v.employee_name
+        if v.employee_name != old_name:
+            reviews = s.scalars(select(ReviewRequest).where(
+                ReviewRequest.candidate_profile_id == vid,
+                ReviewRequest.status == "confirmed")).all()
+            job_ids = {r.job_id for r in reviews}
+            for r in reviews:
+                for seg in s.scalars(select(Segment).where(
+                        Segment.job_id == r.job_id,
+                        Segment.speaker_id == r.cluster_label,
+                        Segment.speaker_name == old_name)).all():
+                    seg.speaker_name = name
+                    seg.speaker_source = "voiceprint"
+            if job_ids:
+                touched_protocol_ids = s.scalars(select(Protocol.id).where(
+                    Protocol.job_id.in_(job_ids))).all()
+        s.commit()
+    if touched_protocol_ids:
+        try:
+            from ..core.protocol_md import refresh_protocol
+            for pid in touched_protocol_ids:
+                refresh_protocol(pid)
+        except Exception:  # noqa: BLE001 — выгрузки не критичны для правки
+            pass
+    return {"ok": True, "employee_name": name}
+
+
+@router.get("/api/voice-profiles/{vid}/clusters")
+def api_profile_clusters(vid: int):
+    """Кластеры человека (подтверждённые + ждущие уточнения) с фрагментами
+    для прослушивания: audio + #t= (как в /reviews)."""
+    with get_session() as s:
+        if s.get(VoiceProfile, vid) is None:
+            raise HTTPException(404)
+        rows = s.scalars(select(ReviewRequest).where(
+            ReviewRequest.candidate_profile_id == vid,
+            ReviewRequest.status.in_(("confirmed", "pending")))
+            .order_by(ReviewRequest.id.desc())).all()
+        out = []
+        for r in rows:
+            job = s.get(Job, r.job_id)
+            files = s.scalars(select(AudioFile).where(
+                AudioFile.job_id == r.job_id,
+                AudioFile.kind.in_(("wav", "mp3")))).all()
+            by_kind = {f.kind: f for f in files if Path(f.path).exists()}
+            picked = by_kind.get("wav") or by_kind.get("mp3")
+            segs = s.scalars(select(Segment).where(
+                Segment.job_id == r.job_id,
+                Segment.speaker_id == r.cluster_label,
+                Segment.excluded.is_(False)).order_by(Segment.t_start)).all()
+            out.append({"review_id": r.id, "job_id": r.job_id,
+                        "topic": job.topic if job else "",
+                        "cluster_label": r.cluster_label, "status": r.status,
+                        "answered_by": r.answered_by, "similarity": r.similarity,
+                        "has_audio": picked is not None,
+                        "audio_format": picked.kind if picked else None,
+                        "segments": [{"t_start": round(seg.t_start, 2),
+                                      "t_end": round(seg.t_end, 2),
+                                      "text": (seg.text or "")[:160]}
+                                     for seg in segs]})
+        return out
+
+
+@router.post("/api/voice-profiles/{vid}/reverify")
+def api_reverify_profile(vid: int):
+    """Ручной перезапуск распознавания для человека: пересобрать эталон из
+    подтверждённых кластеров и заново опознать все его встречи (отработает
+    в worker, там pyannote)."""
+    if _profile_or_404(vid) is None:
+        raise HTTPException(404)
+    from ..core.queue import enqueue_job
+    try:
+        rq = enqueue_job("speaker", "mnema.worker.tasks.run_reverify_profile", vid)
+    except Exception:  # noqa: BLE001 — если redis лёг, отказываем с честным ответом
+        rq = None
+    return {"ok": True, "queued": rq is not None}

@@ -85,12 +85,13 @@ def test_finished_parallel_cancel_returns_already_not_500(client, monkeypatch):
     # закоммитил свой переход: наш стал недопустимым (ValueError) —
     # ответ 'already', а не 500 (retry web-bot не должен падать)
     jid = _mkjob("recording")
-    import mnema.api.main as api_main
+    import mnema.api.jobs as jobs_routes
 
     def _race(*a, **kw):
         raise ValueError("Недопустимый переход статуса: cancelled -> processing")
 
-    monkeypatch.setattr(api_main, "transition", _race)
+    # split по доменам (аудит 12.2026): finished живёт в mnema.api.jobs
+    monkeypatch.setattr(jobs_routes, "transition", _race)
     r = client.post(f"/api/jobs/{jid}/finished", json={})
     assert r.status_code == 200
     assert r.json().get("already") is True

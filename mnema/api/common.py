@@ -1,0 +1,214 @@
+"""Общая инфраструктура api: шаблоны и Jinja-фильтры, CSRF-хелперы,
+ссылки noVNC, служебные хелперы настроек. Используется всеми роутерами
+(аудит 12.2026: раньше всё это было в api/main.py на 2200+ строк)."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from fastapi import Request
+from fastapi.responses import HTMLResponse
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import func, select
+
+from ..core import settings
+from ..core import vnc as vnc_svc
+from ..core.db import get_session
+from ..core.models import Job, ReviewRequest, SettingsAudit
+from ..core.notify import NotifyService
+from ..core.tz import app_tz_label, fmt_local, local_utc_offset
+from ..core.log_setup import setup_logging
+
+log = setup_logging("api")
+
+TEMPLATES_DIR = Path(__file__).parent / "templates"
+templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+def sidebar_counts() -> dict[str, int]:
+    """Счётчики для бокового меню: ожидающие уточнения и активные записи.
+
+    Меню не должно падать из-за БД: любая ошибка -> нули (badge не показывается).
+    """
+    counts = {"reviews": 0, "active": 0}
+    try:
+        with get_session() as s:
+            counts["reviews"] = int(
+                s.scalar(select(func.count()).select_from(ReviewRequest)
+                         .where(ReviewRequest.status == "pending")) or 0)
+            counts["active"] = int(
+                s.scalar(select(func.count()).select_from(Job)
+                         .where(Job.status.in_(("launching", "recording")))) or 0)
+    except Exception:  # noqa: BLE001
+        return {"reviews": 0, "active": 0}
+    return counts
+
+
+templates.env.globals["sidebar_counts"] = sidebar_counts
+
+
+def human_size(n):
+    if not n:
+        return "?"
+    size = float(n)
+    for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
+        if size < 1024 or unit == "ТБ":
+            return f"{size:.1f} {unit}".replace(".0 ", " ")
+        size /= 1024
+
+
+def human_duration(seconds):
+    if seconds is None:
+        return "?"
+    total = int(round(float(seconds)))
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    if h:
+        return f"{h} ч {m} мин {s} с"
+    if m:
+        return f"{m} мин {s} с"
+    return f"{s} с"
+
+
+templates.env.filters["msk"] = lambda v: fmt_local(v)
+templates.env.filters["human_duration"] = human_duration
+templates.env.filters["msk_sec"] = lambda v: fmt_local(v, "%d.%m.%Y %H:%M:%S")
+templates.env.filters["human_size"] = human_size
+templates.env.filters["dt_local"] = lambda v: (
+    fmt_local(v, "%Y-%m-%dT%H:%M") if v else "")
+
+
+def stats_text(stats: dict | None) -> str:
+    """Match_stats профиля в человеко-читаемом виде (вместо сырого dict)."""
+    if not stats:
+        return "—"
+    labels = [("confirmed", "подтверждено"), ("auto_confirmed", "авто"),
+              ("enrollments", "enroll"), ("backfill_clusters", "кластеров в эталоне")]
+    parts = [f"{lbl}: {stats[key]}" for key, lbl in labels if stats.get(key)]
+    for ev in ("reverify_done", "reverify_failed", "profile_reembed"):
+        info = stats.get(ev)
+        if isinstance(info, dict) and info.get("ts"):
+            mark = "ошибка перепроверки" if ev == "reverify_failed" else ev
+            parts.append(f"{mark}: {info['ts'][:16].replace('T', ' ')} ({info.get('detail', '')})")
+    return "; ".join(parts) or "—"
+
+
+templates.env.globals["stats_text"] = stats_text
+templates.env.globals["app_tz_label"] = app_tz_label
+templates.env.globals["local_utc_offset"] = local_utc_offset
+
+
+# --- CSRF: защита браузерной сессии (cookie mnema_token) ---------------------
+# Угроза (аудит 12.2026): cross-site форма/подзапрос с cookie оператора —
+# POST /presets/add, /jobs/create, /jobs/{id}/delete|rename|leave|rerun-llm,
+# /jobs/import-ics и cookie-auth вызовы /api/* не проверяли CSRF (в отличие
+# от /settings). SameSite=Lax уже не отправляет cookie на cross-site POST;
+# для запросов, несущих mnema_token (сессия оператора), дополнительно требуем
+# same-origin (браузер шлёт Origin на любом POST) или double-submit
+# cookie mnema_csrf против hidden-поля/заголовка X-CSRF-Token.
+# Не браузерная сессия — проходит без CSRF: запросы без mnema_token (curl,
+# web-bot, open-режим) и клиенты с явным X-API-Key/Bearer в заголовке.
+CSRF_COOKIE = "mnema_csrf"
+
+
+def csrf_token(request: Request) -> str:
+    import secrets
+    return request.cookies.get(CSRF_COOKIE) or secrets.token_urlsafe(32)
+
+
+def csrf_match(request: Request, supplied: str) -> bool:
+    import secrets
+    cookie = request.cookies.get(CSRF_COOKIE, "")
+    return bool(cookie and supplied and secrets.compare_digest(cookie, supplied))
+
+
+def csrf_ok(request: Request, form) -> bool:
+    """Проверка для серверно-рендеренных форм (hidden-поле csrf)."""
+    return csrf_match(request, str(form.get("csrf", "")))
+
+
+def same_origin(request: Request) -> bool:
+    """Origin/Referer, если присутствуют, указывают на этот же host."""
+    from urllib.parse import urlparse
+    req_host = (request.url.hostname or "").lower()
+    for h in ("origin", "referer"):
+        v = request.headers.get(h)
+        if v:
+            try:
+                return (urlparse(v).hostname or "").lower() == req_host
+            except ValueError:
+                return False
+    return False
+
+
+def vnc_url(request: Request, port: int) -> str:
+    host = (request.url.hostname if request else None) or "localhost"
+    return f"http://{host}:{port}/vnc.html"
+
+
+VNC_LIVE_STATUSES = ("ready", "running")
+
+
+def vnc_payload(request: Request, sess: dict | None) -> str | None:
+    """Ссылка noVNC для живой сессии (инициализация — None). Единственная точка
+    построения ссылки: статусы и public_port читаются здесь, не в шаблонах."""
+    if not sess or sess.get("status") not in VNC_LIVE_STATUSES:
+        return None
+    return vnc_url(request, sess.get("public_port", vnc_svc.public_port_base()))
+
+
+def externalize_vnc_url(vnc_url: str | None, base_url: str) -> str | None:
+    """Переписывает host ссылки noVNC на внешний (из MNEMA_PUBLIC_URL):
+    ссылка в письме открывается оператором не из docker-сети. Внутренний
+    host (localhost/api) — не пишем, пусть остаётся как есть."""
+    if not vnc_url:
+        return None
+    public_host = base_url.split("//", 1)[-1].split(":", 1)[0]
+    if not public_host or public_host in ("localhost", "api"):
+        return vnc_url
+    port = vnc_url.rsplit(":", 1)[-1].split("/", 1)[0]
+    return f"http://{public_host}:{port}/vnc.html"
+
+
+def settings_actor(request: Request) -> str:
+    import hashlib
+    host = request.client.host if request.client else "?"
+    token = os.environ.get("API_TOKEN", "").strip()
+    tag = (hashlib.sha256(token.encode()).hexdigest()[:8]
+           if token else "no-token")
+    return f"{host}/{tag}"
+
+
+def settings_after_change(updated: list[str]) -> None:
+    """Перепланировать cron, если он входит в изменённые ключи."""
+    if not any(k in ("SESSION_HEALTHCRON", "ALERT_DIGEST_CRON") for k in updated):
+        return
+    try:
+        from ..core.scheduler import reschedule_cron_jobs
+        reschedule_cron_jobs()
+    except Exception as e:  # noqa: BLE001 — настройка сохранена, cron поправится рестартом
+        log.error("settings: cron reschedule failed: %s", e)
+
+
+
+def recent_settings_audit(limit: int = 50):
+    with get_session() as s:
+        return s.scalars(select(SettingsAudit)
+                         .order_by(SettingsAudit.ts.desc(),
+                                   SettingsAudit.id.desc())
+                         .limit(limit)).all()
+
+
+def render_settings(request: Request, status_code: int = 200,
+                     errors: list[dict] | None = None,
+                     ok: bool = False,
+                     draft: dict[str, str] | None = None):
+    token = csrf_token(request)
+    resp = templates.TemplateResponse(request, "settings.html", {
+        "request": request, "data": settings.describe(), "csrf": token,
+        "errors": errors or [], "ok": ok, "draft": draft or {},
+        "audit": recent_settings_audit()})
+    resp.status_code = status_code
+    resp.set_cookie(CSRF_COOKIE, token, httponly=False, samesite="lax",
+                    secure=(request.url.scheme == "https"))
+    return resp
+

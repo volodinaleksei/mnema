@@ -1,0 +1,276 @@
+"""REST встреч (/api/jobs*): CRUD, статусы web-bot, finished/leave, alert."""
+from __future__ import annotations
+
+import datetime as dt
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
+from sqlalchemy import select
+
+from ..core.db import get_session
+from ..core.jobs_api import cancel_job, create_job
+from ..core.models import AudioFile, Job, SessionEvent
+from ..core.notify import NotifyService, safe_screenshot_path
+from ..core.pipeline import transition
+from ..core.secrets_store import get_pwd
+from ..core import vnc as vnc_svc
+from .common import externalize_vnc_url as _externalize_vnc_url
+from .common import vnc_payload as _vnc_payload
+from .media import safe_job_audio_path as _safe_job_audio_path
+
+router = APIRouter()
+
+class JobIn(BaseModel):
+    meeting_link: str | None = None
+    meeting_id: str | None = None
+    pwd: str | None = None
+    topic: str | None = None
+    start_at: dt.datetime | None = None
+    duration_max_min: int | None = None
+
+
+@router.get("/api/jobs")
+def api_jobs(status: str | None = None):
+    with get_session() as s:
+        q = select(Job).order_by(Job.start_at.desc()).limit(200)
+        if status:
+            q = q.where(Job.status == status)
+        jobs = s.scalars(q).all()
+        return [{
+            "id": j.id, "zoom_meeting_id": j.zoom_meeting_id, "topic": j.topic,
+            "start_at": j.start_at, "status": j.status, "fail_reason": j.fail_reason,
+            "started_ts": j.started_ts, "ended_ts": j.ended_ts,
+        } for j in jobs]
+
+
+@router.post("/api/jobs")
+def api_create_job(body: JobIn):
+    try:
+        job = create_job(meeting_link=body.meeting_link, meeting_id=body.meeting_id,
+                         pwd=body.pwd, topic=body.topic or "",
+                         start_at=body.start_at,
+                         duration_max_min=body.duration_max_min)
+    except ValueError as e:
+        # валидация create_job (нет ссылки/UID, end_at <= start_at и т.п.) —
+        # ошибка клиента, а не 500
+        raise HTTPException(400, str(e))
+    return {"id": job.id, "status": job.status}
+
+
+@router.delete("/api/jobs/{jid}")
+def api_cancel_job(jid: int):
+    job = cancel_job(jid)
+    if job is None:
+        raise HTTPException(404)
+    return {"id": job.id, "status": job.status}
+
+
+@router.get("/api/jobs/{jid}")
+def api_job(jid: int):
+    with get_session() as s:
+        job = s.get(Job, jid)
+        if job is None:
+            raise HTTPException(404)
+        events = s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == jid).order_by(SessionEvent.ts)).all()
+        audio = s.scalars(select(AudioFile).where(AudioFile.job_id == jid)).all()
+        child_ids = s.scalars(select(Job.id).where(
+            Job.parent_job_id == jid).order_by(Job.id)).all()
+        return {
+            "id": job.id, "zoom_meeting_id": job.zoom_meeting_id, "topic": job.topic,
+            "status": job.status, "error": job.error, "fail_reason": job.fail_reason,
+            "start_at": job.start_at, "started_ts": job.started_ts,
+            "ended_ts": job.ended_ts, "note": job.note,
+            "parent_job_id": job.parent_job_id, "child_job_ids": list(child_ids),
+            "split": job.split_json,
+            "events": [{"ts": e.ts, "event": e.event, "detail": e.detail} for e in events],
+            "audio": [{"kind": a.kind, "duration_s": a.duration_s, "bytes": a.bytes} for a in audio],
+        }
+
+
+@router.get("/api/jobs/{jid}/join-info")
+def api_join_info(jid: int):
+    """Внутренний endpoint для web-bot: meeting_id + pwd (из secrets store).
+    В сетевом периметре (HT-3); pwd туда не пишется в public API."""
+    with get_session() as s:
+        job = s.get(Job, jid)
+        if job is None:
+            raise HTTPException(404)
+        return {"meeting_id": job.zoom_meeting_id, "pwd": get_pwd(job.pwd_ref),
+                "join_link": job.join_link, "end_at": job.end_at}
+
+
+# внутренние события от web-bot (FT-9 event-log + статусы)
+class EventIn(BaseModel):
+    event: str
+    detail: str | None = None
+
+
+class StatusIn(BaseModel):
+    status: str
+    fail_reason: str | None = None
+    error: str | None = None
+    attempts: int | None = None
+    screenshot_path: str | None = None
+
+
+@router.post("/api/jobs/{jid}/events")
+def api_job_event(jid: int, body: EventIn):
+    with get_session() as s:
+        if s.get(Job, jid) is None:
+            raise HTTPException(404)
+        s.add(SessionEvent(job_id=jid, event=body.event, detail=body.detail))
+        s.commit()
+    return {"ok": True}
+
+
+@router.post("/api/jobs/{jid}/status")
+def api_job_status(jid: int, body: StatusIn):
+    if body.attempts is not None:
+        with get_session() as s:
+            j = s.get(Job, jid)
+            if j is None:
+                raise HTTPException(404)
+            j.join_attempts = body.attempts
+            s.commit()
+    # идемпотентность по status: retry после сетевого таймаута (web-bot уже
+    # доставил) не должен давать 409 — клиент не различает 'уже применено'
+    # от 'запрещённый переход'. attempts применён выше только если job
+    # существует; переход — ниже.
+    with get_session() as s:
+        j = s.get(Job, jid)
+        if j is None:
+            raise HTTPException(404)
+        if j.status == body.status:
+            return {"ok": True, "status": body.status, "already": True}
+    from ..core.pipeline import TransitionRace
+    try:
+        transition(jid, body.status, fail_reason=body.fail_reason, error=body.error,
+                   event=f"status:{body.status}",
+                   screenshot_path=safe_screenshot_path(body.screenshot_path))
+    except TransitionRace as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    except KeyError:
+        raise HTTPException(404)
+    return {"ok": True, "status": body.status}
+
+
+class FinishedIn(BaseModel):
+    webm_path: str | None = None
+    wav_path: str | None = None
+    mp3_path: str | None = None
+    duration_s: float | None = None
+    sizes: dict[str, int] | None = None
+
+
+
+
+@router.post("/api/jobs/{jid}/finished")
+def api_job_finished(jid: int, body: FinishedIn):
+    """web-bot сообщает о завершении записи: audio_files + processing (FT-34).
+    Идемпотентен: повторный finished (retry по сети, salvage убитого web-bot)
+    не даёт 409 — пишем файлы (dedup по kind). Из failed (salvage
+    упавшей задачи, данные на диске) возвращаем задачу в processing;
+    из остальных статусов (done/cancelled/...) — просто ok без transition."""
+    from ..core.pipeline import register_recording_finished
+    with get_session() as s:
+        job = s.get(Job, jid)
+        if job is None:
+            raise HTTPException(404)
+        recoverable = job.status == "failed"
+        already = job.status not in ("recording", "launching", "scheduled",
+                                     "failed")
+    webm_path = _safe_job_audio_path(body.webm_path, jid)
+    wav_path = _safe_job_audio_path(body.wav_path, jid)
+    mp3_path = _safe_job_audio_path(body.mp3_path, jid)
+    register_recording_finished(jid, webm_path=webm_path, duration_s=body.duration_s)
+    sizes = body.sizes or {}
+
+    def _add(kind: str, path: str | None) -> None:
+        if not path:
+            return
+        from ..core.models import AudioFile
+        with get_session() as s:
+            exists = s.scalars(select(AudioFile).where(
+                AudioFile.job_id == jid, AudioFile.kind == kind)).first()
+            if exists is None:
+                s.add(AudioFile(job_id=jid, kind=kind, path=path,
+                                bytes=sizes.get(kind), duration_s=body.duration_s))
+                s.commit()
+    _add("wav", wav_path)
+    _add("mp3", mp3_path)
+    if already:
+        return {"ok": True, "already": True}
+    from ..core.pipeline import TransitionRace
+    try:
+        transition(jid, "processing", event="recording_finished")
+    except (TransitionRace, ValueError):
+        # параллельный writer (cancel/finished retry) уже сменил status —
+        # это не 500, а штатное "уже не recording". ValueError — переход
+        # стал недопустимым между нашим чтением и UPDATE (напр. cancel).
+        return {"ok": True, "already": True}
+    if recoverable:
+        with get_session() as s:
+            s.add(SessionEvent(job_id=jid, event="recording_recovered",
+                               detail="finished после failed — данные на диске, "
+                                      "возвращена в processing"))
+            s.commit()
+    from ..core.queue import enqueue_job
+    enqueue_job("prep", "mnema.worker.tasks.run_orchestrate", jid)
+    return {"ok": True}
+
+
+@router.post("/api/jobs/{jid}/leave")
+def api_job_leave(jid: int):
+    """Ручное завершение встречи: web-bot выходит из созвона (кнопка в WEB).
+    Запись корректно завершается и уходит в processing (recording) /
+    отменяется (launching, если бот ещё не вошёл)."""
+    from ..core.jobs_launch import request_stop
+    with get_session() as s:
+        job = s.get(Job, jid)
+        if job is None:
+            raise HTTPException(404)
+        if job.status not in ("launching", "recording"):
+            raise HTTPException(409, f"выход невозможен для статуса: {job.status}")
+        s.add(SessionEvent(job_id=jid, event="leave_requested",
+                           detail="ручное завершение оператором"))
+        s.commit()
+        status = job.status
+    stop_queued = request_stop(jid, reason="manual_leave")
+    return {"ok": True, "status": status, "stop_queued": stop_queued}
+
+
+class AlertIn(BaseModel):
+    subject: str
+    body: str
+    dedup_key: str | None = "alert"
+    job_id: int | None = None
+
+
+@router.post("/api/alert")
+def api_alert(body: AlertIn, request: Request):
+    """Внутренний сигнал от web-bot (напр. reCAPTCHA, §12) -> e-mail.
+    С job_id пишем тему/ссылку на задачу + кликабельную noVNC-ссылку,
+    если экранная сессия встречи ещё жива (нужно вмешательство)."""
+    data: dict = {"message": body.body}
+    ns = NotifyService()
+    if body.job_id is not None:
+        with get_session() as s:
+            j = s.get(Job, body.job_id)
+            if j is not None:
+                data["job_id"] = j.id
+                data["topic"] = j.topic
+        data["job_url"] = f"{ns.base_url}/jobs/{body.job_id}"
+        vnc_url = _externalize_vnc_url(
+            _vnc_payload(request, vnc_svc.get_for_job(body.job_id)), ns.base_url)
+        if vnc_url:
+            data["vnc_url"] = vnc_url
+    n = ns.enqueue("alert",
+                   f"[Mnema] {body.subject}", body.body,
+                   dedup_key=body.dedup_key or "alert",
+                   data=data)
+    ns.dispatch_pending_async(limit=5)  # P2-9: SMTP вне HTTP
+    return {"queued": n.id if n else None}
+

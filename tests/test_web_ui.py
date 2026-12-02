@@ -100,13 +100,13 @@ def test_sidebar_counts_helper_returns_dict(web):
 
 
 def test_sidebar_counts_helper_survives_db_error(monkeypatch):
-    from mnema.api import main as api_main
+    from mnema.api import common
 
     def boom(*_a, **_kw):
         raise RuntimeError("db down")
 
-    monkeypatch.setattr(api_main, "get_session", boom)
-    assert api_main._sidebar_counts() == {"reviews": 0, "active": 0}
+    monkeypatch.setattr(common, "get_session", boom)
+    assert common.sidebar_counts() == {"reviews": 0, "active": 0}
 
 
 def test_job_detail_has_breadcrumbs_and_em_dash_for_missing_zoom_id(web):

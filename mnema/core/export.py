@@ -108,9 +108,6 @@ def _occupied_audio_stems(day_dir: Path, own_paths: set[str]) -> set[str]:
             if stem.endswith(suf):
                 stem = stem[: -len(suf)]
                 break
-        m = re.search(r" \(\d+\)$", stem)
-        if m:
-            stem = stem[: m.start()]
         stems.add(stem)
     return stems
 

@@ -171,6 +171,20 @@ def test_export_collision_second_job_gets_suffix(env, monkeypatch, tmp_path):
     assert (d / "Sinhr.mp3").is_file() and (d / "Sinhr (2).mp3").is_file()
 
 
+def test_export_collision_third_job_gets_next_suffix(env, monkeypatch, tmp_path):
+    from mnema.core import export
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
+    (tmp_path / "share").mkdir()
+    ids = [_mkjob(topic="Sinhr", ended_ts=DAY_UTC) for _ in range(3)]
+    for jid in ids:
+        _mk_audio(jid)
+    for jid in ids:
+        assert export.export_recording(jid) is True
+    d = tmp_path / "share" / "30.09.26"
+    names = sorted(f.name for f in d.iterdir())
+    assert names == ["Sinhr (2).mp3", "Sinhr (3).mp3", "Sinhr.mp3"]
+
+
 def test_export_idempotent_same_path_no_suffix(env, monkeypatch, tmp_path):
     from mnema.core import export
     monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))

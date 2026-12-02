@@ -908,3 +908,12 @@ def test_detect_with_budget_sets_deadline(monkeypatch):
     monkeypatch.setattr(llm_client, "detect_meeting_boundaries", fake)
     assert sp._detect_with_budget("text", "topic", 1.0) == []
     assert seen["deadline"] is not None
+
+
+def test_slice_duration_uses_mp3_when_wav_absent(tmp_path, monkeypatch):
+    from mnema.core import audio
+    from mnema.core.split import _slice_duration
+    p = {"wav": tmp_path / "missing.wav", "mp3": tmp_path / "meeting.mp3"}
+    p["mp3"].write_bytes(b"ID3")
+    monkeypatch.setattr(audio, "ffprobe_duration", lambda path: 12.5)
+    assert _slice_duration(p, ("mp3",)) == 12.5

@@ -562,6 +562,11 @@ def _slice_duration(p: dict, kinds: tuple[str, ...]) -> float:
         d = wav_duration_s(p["wav"])
         if d > 0:
             return d
+    if "mp3" in kinds and p["mp3"].exists():
+        from .audio import ffprobe_duration
+        d = ffprobe_duration(p["mp3"])
+        if d > 0:
+            return d
     return 0.0
 
 

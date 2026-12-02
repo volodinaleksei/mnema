@@ -17,7 +17,7 @@ def _make_wav(path, seconds, rate=16000, nch=1, sw=2):
 def fake_post(monkeypatch):
     calls = []
 
-    def fake(base, headers, model, body):
+    def fake(base, headers, model, body, **kw):
         with wave.open(io.BytesIO(body), "rb") as w:
             dur = w.getnframes() / w.getframerate()
         calls.append({"size": len(body), "dur": dur})
@@ -166,7 +166,7 @@ def test_gigastt_transcribe_applies_retrofit(tmp_path, monkeypatch):
     """Регрессия: стенограмма получает пунктуацию из top-level text gigastt."""
     from mnema.core import asr_client
 
-    def fake_post(base, headers, model, body):
+    def fake_post(base, headers, model, body, **kw):
         return {"text": "Zaprotokoliruem vstrechu.",
                 "segments": [{"start": 0.0, "end": 2.0, "text": " zaprotokoliruem vstrechu"}],
                 "language": "ru"}
@@ -182,7 +182,7 @@ def test_chunked_path_retrofits_each_chunk(tmp_path, monkeypatch):
     """Пунктуация не теряется при чанковании большого файла."""
     from mnema.core import asr_client
 
-    def fake_post(base, headers, model, body):
+    def fake_post(base, headers, model, body, **kw):
         return {"text": "Predlozhenie.",
                 "segments": [{"start": 0.0, "end": 2.0, "text": " predlozhenie"}],
                 "language": "ru"}
@@ -222,7 +222,7 @@ def test_chunked_words_get_absolute_times(tmp_path, monkeypatch):
     попадает не в те реплики."""
     from mnema.core import asr_client
 
-    def fake_post(base, headers, model, body):
+    def fake_post(base, headers, model, body, **kw):
         return {"segments": [{"start": 0.0, "end": 2.0, "text": "a b",
                               "words": [{"word": "a", "start": 0.0, "end": 1.0},
                                         {"word": "b", "start": 1.0, "end": 2.0}]}],
@@ -342,7 +342,7 @@ def test_gigastt_transcribe_uses_top_level_words(tmp_path, monkeypatch):
                          {"word": "b", "start": 1.0, "end": 1.5},
                          {"word": "c", "start": 2.0, "end": 2.5},
                          {"word": "d", "start": 3.0, "end": 3.5}]}
-    monkeypatch.setattr(asr_client, "_gigastt_post", lambda *a: payload)
+    monkeypatch.setattr(asr_client, "_gigastt_post", lambda *a, **kw: payload)
     wav = tmp_path / "top.wav"
     _make_wav(wav, 5)
     out = asr_client._gigastt_transcribe(wav, [{"t_start": 0.0, "t_end": 5.0}])
@@ -359,7 +359,7 @@ def test_gigastt_transcribe_keeps_words_on_token_mismatch(tmp_path, monkeypatch)
                          {"word": "b", "start": 1.0, "end": 1.5},
                          {"word": "c", "start": 2.0, "end": 2.5},
                          {"word": "d", "start": 3.0, "end": 3.5}]}
-    monkeypatch.setattr(asr_client, "_gigastt_post", lambda *a: payload)
+    monkeypatch.setattr(asr_client, "_gigastt_post", lambda *a, **kw: payload)
     wav = tmp_path / "mismatch.wav"
     _make_wav(wav, 5)
     out = asr_client._gigastt_transcribe(wav, [{"t_start": 0.0, "t_end": 5.0}])
@@ -370,7 +370,7 @@ def test_gigastt_transcribe_keeps_words_on_token_mismatch(tmp_path, monkeypatch)
 def test_chunked_top_level_words_get_absolute_times(tmp_path, monkeypatch):
     from mnema.core import asr_client
 
-    def fake_post(base, headers, model, body):
+    def fake_post(base, headers, model, body, **kw):
         return {"segments": [{"start": 0.0, "end": 2.0, "text": "a b"}],
                 "words": [{"word": "a", "start": 0.0, "end": 1.0},
                           {"word": "b", "start": 1.0, "end": 2.0}],

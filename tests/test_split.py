@@ -669,6 +669,32 @@ def test_child_route_after_structure_reaches_done(env, monkeypatch):
 
 
 # ---------------------------------------------------------------- сбой применения
+def test_trim_straddler_also_trims_asr_json_and_text(env):
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, Segment
+
+    with get_session() as s:
+        job = Job(topic="Straddle", status="processing")
+        s.add(job)
+        s.flush()
+        seg = Segment(job_id=job.id, t_start=0.0, t_end=100.0,
+                      text="first tail", asr_json=[
+                          {"s": 0.0, "e": 40.0, "t": "first"},
+                          {"s": 60.0, "e": 100.0, "t": "tail"}])
+        s.add(seg)
+        jid = job.id
+        s.commit()
+    with get_session() as s:
+        sp._trim_straddlers(s, jid, 50.0)
+        s.commit()
+    with get_session() as s:
+        seg = s.query(Segment).filter_by(job_id=jid).one()
+        assert seg.t_end == 50.0
+        assert [p["t"] for p in seg.asr_json] == ["first"]
+        assert seg.text == "first"
+
+
 def _mk_job_straddle(topic: str = "Планёрка"):
     """30 сегментов по 120 с; сегмент 14 удлинён до 2100 и пересекает границу,
     к которой пришёллись кандидаты 1910 -> 1920 (snap внутри речи не нужен:

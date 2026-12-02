@@ -323,11 +323,39 @@ def _model_name() -> str | None:
 def _trim_straddlers(s, job_id: int, b: float) -> None:
     """Реплика, начатая до границы и окончившаяся после неё, остаётся
     предыдущей части, но обрезается по границу: текст не выходит за усечённое
-    аудио части (хвост слышен потомку, текст — нет)."""
-    s.execute(update(Segment)
-              .where(Segment.job_id == job_id,
-                     Segment.t_start < b, Segment.t_end > b)
-              .values(t_end=b))
+    аудио части (хвост слышен потомку, текст — нет).
+
+    2026: вместе с t_end обрезаем asr_json и text; иначе coalesce/плеер
+    показывали начало следующей встречи в протоколе родителя."""
+    rows = s.scalars(select(Segment).where(
+        Segment.job_id == job_id,
+        Segment.t_start < b, Segment.t_end > b)).all()
+    for seg in rows:
+        seg.t_end = b
+        parts = list(seg.asr_json or [])
+        if not parts:
+            continue
+        kept = []
+        for p in parts:
+            try:
+                start = float(p.get("s", 0))
+                end = float(p.get("e", 0))
+            except (TypeError, ValueError):
+                continue
+            if start >= b:
+                continue
+            if end > b:
+                p = dict(p)
+                p["e"] = b
+                words = p.get("words")
+                if words:
+                    p["words"] = [w for w in words
+                                  if float(w.get("s", 0)) < b]
+            kept.append(p)
+        seg.asr_json = kept
+        texts = [(p.get("t") or "").strip() for p in kept]
+        if texts and all(texts):
+            seg.text = " ".join(texts)
 
 
 def split_job(job_id: int) -> list[int]:

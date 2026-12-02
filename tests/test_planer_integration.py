@@ -62,7 +62,7 @@ def file_client(tmp_path, monkeypatch):
         yield c
 
 
-PLANER = dt.datetime(2026, 11, 20, 10, 0)  # naive = MSK = 07:00 UTC
+PLANER = dt.datetime(2027, 11, 20, 10, 0)  # naive = MSK = 07:00 UTC
 
 
 def as_utc(value: str) -> dt.datetime:
@@ -88,7 +88,7 @@ def test_create_uses_room_preset_and_msk(client, rooms):
     j = r.json()
     assert j["status"] == "scheduled"
     assert j["deduplicated"] is False
-    assert as_utc(j["start_at"]) == dt.datetime(2026, 11, 20, 7, 0, tzinfo=dt.timezone.utc)
+    assert as_utc(j["start_at"]) == dt.datetime(2027, 11, 20, 7, 0, tzinfo=dt.timezone.utc)
     card = client.get(f"/api/jobs/{j['id']}").json()
     assert card["topic"] == "Planerka"
     detail = [e for e in card["events"] if e["event"] == "created"][0]["detail"]
@@ -208,7 +208,7 @@ def test_update_by_title_changes_time(client, rooms):
         "end_at": (new_start + dt.timedelta(hours=1)).isoformat()})
     assert r.status_code == 200, r.text
     assert r.json()["id"] == jid
-    assert as_utc(r.json()["start_at"]) == dt.datetime(2026, 11, 20, 9, 0, tzinfo=dt.timezone.utc)
+    assert as_utc(r.json()["start_at"]) == dt.datetime(2027, 11, 20, 9, 0, tzinfo=dt.timezone.utc)
 
 
 def test_update_with_new_title(client, rooms):
@@ -282,7 +282,7 @@ def test_delete_disambiguates_by_date(client, rooms):
     id2 = client.post("/api/planer/meetings", json=_body(start_at=d2.isoformat())).json()["id"]
     ambiguous = client.delete("/api/planer/meetings", params={"title": "Planerka"})
     assert ambiguous.status_code == 409
-    r = client.delete("/api/planer/meetings", params={"title": "Planerka", "date": "2026-11-21"})
+    r = client.delete("/api/planer/meetings", params={"title": "Planerka", "date": "2027-11-21"})
     assert r.status_code == 200
     assert r.json()["id"] == id2
     assert client.get(f"/api/jobs/{id1}").json()["status"] == "scheduled"
@@ -297,7 +297,7 @@ def test_date_filter_deeper_than_limit(client, rooms):
             start_at=(PLANER + dt.timedelta(days=n + 1)).isoformat())).json()["id"]
         oldest = jid if n == 0 else oldest
     r = client.delete("/api/planer/meetings",
-                      params={"title": "Planerka", "date": "2026-11-21"})
+                      params={"title": "Planerka", "date": "2027-11-21"})
     assert r.status_code == 200, r.text
     assert r.json()["id"] == oldest
 

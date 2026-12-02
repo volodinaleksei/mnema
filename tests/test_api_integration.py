@@ -114,6 +114,17 @@ def test_job_rename_returns_json_not_html(client):
     assert r.json()["topic"] == payload
 
 
+def test_finished_after_done_is_noop(client):
+    jid = client.post("/api/jobs", json={"meeting_id": "9814832997"}).json()["id"]
+    _to_status(client, jid, ["launching", "recording", "processing", "done"])
+    r = client.post(f"/api/jobs/{jid}/finished",
+                    json={"webm_path": "/etc/passwd"})
+    assert r.status_code == 200
+    assert r.json().get("already") is True
+    detail = client.get(f"/api/jobs/{jid}").json()
+    assert detail["audio"] == []
+
+
 def test_create_job_from_raw_meeting_id_keeps_join_link_empty(client):
     """UI разрешает вводить номер встречи: он не должен попадать в
     join_link как есть (web-bot тогда делает page.goto('123456789'))."""

@@ -203,6 +203,10 @@ def api_job_finished(jid: int, body: FinishedIn):
         already = job.status not in ("recording", "launching", "scheduled",
                                      "failed")
         status_at_read = job.status
+    if already and status_at_read != "processing":
+        # Для done/cancelled/awaiting_* повторный finished — no-op: не пишем
+        # AudioFile и не трогаем пути, запись уже обработана/отменена.
+        return {"ok": True, "already": True}
     webm_path = _safe_job_audio_path(body.webm_path, jid)
     wav_path = _safe_job_audio_path(body.wav_path, jid)
     mp3_path = _safe_job_audio_path(body.mp3_path, jid)

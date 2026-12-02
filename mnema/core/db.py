@@ -47,6 +47,9 @@ def _init_sqlite_pragmas(engine) -> None:
         cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA busy_timeout=30000")
         cur.execute("PRAGMA synchronous=NORMAL")
+        # SQLite по умолчанию НЕ проверяет FOREIGN KEY; на Postgres проверяет.
+        # Без этого осиротевшие protocol/segment/review-строки молча копятся.
+        cur.execute("PRAGMA foreign_keys=ON")
         cur.close()
 
 

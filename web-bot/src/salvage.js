@@ -402,19 +402,25 @@ export async function salvageFromDisk(jobId, cfg, onEvent = () => {}) {
   const webmPath = path.join(jobDir, "raw.webm");
   const wavPath = path.join(jobDir, "meeting.wav");
   const mp3Path = path.join(jobDir, "meeting.mp3");
-  if (fs.existsSync(webmPath) && fs.statSync(webmPath).size > 0) {
+  if (fs.existsSync(webmPath) && fs.statSync(webmPath).size >= MIN_SEGMENT_BYTES) {
     // finalize уже пробегал, но результат мог не дойти до API (web-bot умер
-    // между finalize и POST /finished) — отдай пути для повторного finished
-    const sizes = {};
-    for (const [k, p] of [["webm", webmPath], ["wav", wavPath], ["mp3", mp3Path]])
-      if (fs.existsSync(p)) sizes[k] = fs.statSync(p).size;
-    return {
-      ok: true, already_finalized: true, webm: webmPath,
-      wav: fs.existsSync(wavPath) ? wavPath : null,
-      mp3: fs.existsSync(mp3Path) ? mp3Path : null,
-      duration_s: (await probeDuration(webmPath)) || null, sizes,
-      end_reason: "already_finalized",
-    };
+    // между finalize и POST /finished) — отдай пути для повторного finished.
+    // Проверяем, что raw.webm реально декодируется: kill между rename и
+    // валидацией оставляет недописанный файл, который нельзя считать готовым.
+    const duration = await probeDuration(webmPath);
+    if (duration > 0) {
+      const sizes = {};
+      for (const [k, p] of [["webm", webmPath], ["wav", wavPath], ["mp3", mp3Path]])
+        if (fs.existsSync(p)) sizes[k] = fs.statSync(p).size;
+      return {
+        ok: true, already_finalized: true, webm: webmPath,
+        wav: fs.existsSync(wavPath) ? wavPath : null,
+        mp3: fs.existsSync(mp3Path) ? mp3Path : null,
+        duration_s: duration, sizes,
+        end_reason: "already_finalized",
+      };
+    }
+    onEvent(ERROR, "raw.webm не декодируется — пересобираю из сырых сегментов");
   }
   const allSegs = rawSegsFromDisk(jobDir);
   if (!allSegs.some((s) => s.bytes >= MIN_SEGMENT_BYTES)) {

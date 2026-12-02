@@ -41,6 +41,13 @@ function streamedWebm(p, seconds) {
   return p;
 }
 
+function fileWebm(p, seconds) {
+  execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi",
+    "-i", `sine=frequency=440:duration=${seconds}`, "-c:a", "libopus",
+    "-b:a", "64k", "-ar", "48000", "-f", "webm", p]);
+  return p;
+}
+
 test("rawSegsFromDisk: порядок по n, epoch по байтам, прочие файлы игнор", async () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "salv-"));
   // <256b сегменты filterUsableSegs отбрасывает — делаем >1KiB каждому
@@ -60,18 +67,18 @@ test("rawSegsFromDisk: пустой/отсутствующий каталог �
   assert.deepEqual(rawSegsFromDisk("/nonexistent/xyz"), []);
 });
 
-test("salvage: уже finalize (raw.webm есть) — отдай пути, не пересобирай", async () => {
+test("salvage: уже finalize (raw.webm есть) — отдай пути, не пересобирай",
+  { skip: !haveFfmpeg() }, async () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "salv-"));
   const jobDir = path.join(d, "jobs", "77");
   fs.mkdirSync(jobDir, { recursive: true });
-  fs.writeFileSync(path.join(jobDir, "raw.webm"), Buffer.alloc(5000));
-  fs.writeFileSync(path.join(jobDir, "raw.0_w1.webm"), Buffer.alloc(5000));
+  fileWebm(path.join(jobDir, "raw.webm"), 3);
   const cfg = { dataDir: d };
   const res = await salvageFromDisk(77, cfg);
   assert.equal(res.ok, true);
   assert.equal(res.already_finalized, true);
   assert.equal(res.end_reason, "already_finalized");
-  assert.equal(res.sizes.webm, 5000);
+  assert.ok(res.sizes.webm > 0);
 });
 
 test("salvage: сырые без финальных и не больше MIN_SEGMENT_BYTES — no_raw_segments", async () => {
@@ -174,4 +181,16 @@ test("salvage: crash посреди реэнкода — tmp не «уже final
   assert.ok(res.duration_s >= 2, `пересборка из сырых: ${res.duration_s}`);
   assert.ok(!fs.readdirSync(jobDir).some((f) => f.includes(".donor.")),
     "tmp реэнкода убран");
+});
+
+test("salvage: битый raw.webm не считается already_finalized",
+  { skip: !haveFfmpeg() }, async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "salv-"));
+  const jobDir = path.join(d, "jobs", "46");
+  fs.mkdirSync(jobDir, { recursive: true });
+  fs.writeFileSync(path.join(jobDir, "raw.webm"), Buffer.alloc(5000, 0x42));
+  streamedWebm(path.join(jobDir, "raw.0_w1.webm"), 3);
+  const res = await salvageFromDisk(46, { dataDir: d });
+  assert.notEqual(res.already_finalized, true);
+  assert.equal(res.ok, true, `fail=${res.fail_reason}`);
 });

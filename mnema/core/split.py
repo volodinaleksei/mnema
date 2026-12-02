@@ -270,11 +270,23 @@ def _child_topic(boundary: dict, idx: int, parent_topic: str) -> str:
 
 def _ensure_full_copy(p: dict) -> None:
     """Полная копия meeting-full.* — единственный шанс сохранить запись
-    целиком при усечении (raw.* мог быть удалён KEEP_UPLOADED_SOURCE=0)."""
+    целиком при усечении (raw.* мог быть удалён KEEP_UPLOADED_SOURCE=0).
+
+    Пишем через .part+os.replace: kill посередине не оставит усечённый
+    meeting-full, который потом считался бы готовым."""
     for key, full_key in (("wav", "full_wav"), ("mp3", "full_mp3")):
         full: Path = p[full_key]
-        if not full.exists() and p[key].exists():
-            shutil.copyfile(str(p[key]), str(full))
+        src: Path = p[key]
+        if not src.exists():
+            continue
+        if full.exists() and full.stat().st_size >= src.stat().st_size * 0.9:
+            continue
+        tmp = full.with_name(full.name + ".part")
+        try:
+            shutil.copyfile(str(src), str(tmp))
+            os.replace(tmp, full)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def _slice_audio(job_id: int, src: Path, dst: Path, lo: float, hi: float) -> bool:

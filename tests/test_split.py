@@ -863,3 +863,35 @@ def test_split_stage_failed_on_partial_json(env):
         s.commit()
     st = {s_["key"]: s_["state"] for s_ in build_stages(jid)}
     assert st["split"] == "failed"
+
+
+def test_ensure_full_copy_is_atomic_and_repairs_truncated(tmp_path):
+    from mnema.core.split import _ensure_full_copy
+
+    wav = tmp_path / "meeting.wav"
+    mp3 = tmp_path / "meeting.mp3"
+    full_wav = tmp_path / "meeting-full.wav"
+    full_mp3 = tmp_path / "meeting-full.mp3"
+    wav.write_bytes(b"W" * 1000)
+    mp3.write_bytes(b"M" * 1000)
+    full_wav.write_bytes(b"short")
+    full_mp3.write_bytes(b"short")
+    _ensure_full_copy({"wav": wav, "mp3": mp3,
+                       "full_wav": full_wav, "full_mp3": full_mp3})
+    assert full_wav.read_bytes() == wav.read_bytes()
+    assert full_mp3.read_bytes() == mp3.read_bytes()
+    assert not full_wav.with_name(full_wav.name + ".part").exists()
+    assert not full_mp3.with_name(full_mp3.name + ".part").exists()
+
+
+def test_ensure_full_copy_keeps_complete_copy(tmp_path):
+    from mnema.core.split import _ensure_full_copy
+
+    wav = tmp_path / "meeting.wav"
+    full_wav = tmp_path / "meeting-full.wav"
+    wav.write_bytes(b"W" * 1000)
+    full_wav.write_bytes(b"F" * 1000)
+    _ensure_full_copy({"wav": wav, "mp3": tmp_path / "missing.mp3",
+                       "full_wav": full_wav,
+                       "full_mp3": tmp_path / "meeting-full.mp3"})
+    assert full_wav.read_bytes() == b"F" * 1000

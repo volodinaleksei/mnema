@@ -79,6 +79,9 @@
   reverse-proxy/ssh-туннель, `API_TOKEN` и/или `VNC_PASSWORD`. В web-bot
   смонтированы только `jobs/`, профили Zoom и скриншоты: БД, `secrets/`,
   биометрия и архив перекрыты пустыми read-only путями (`config/web-bot-empty`).
+- `INTERNAL_API_TOKEN` (опционально) отделяет внутренние ручки web-bot
+  (`join-info/events/status/finished/confirm-end`, `/api/alert`) от
+  операторского `API_TOKEN`.
 - Линтеров в проекте нет (нет ruff/flake8/pyproject): критерий качества — pytest,
   `node --test` и стиль окружающего кода.
 

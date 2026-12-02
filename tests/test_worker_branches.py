@@ -199,3 +199,20 @@ def test_supersede_all_empty_reviews_after_rediarization():
             select(ReviewRequest).where(ReviewRequest.job_id == jid))}
     assert rows["SPEAKER_00"] == "superseded"
     assert rows["SPEAKER_01"] == "pending"
+
+
+def test_bump_auto_confirmed_updates_attached_profile():
+    from mnema.core.models import VoiceProfile
+    from mnema.core.speaker_match import _bump_auto_confirmed
+
+    with get_session() as s:
+        v = VoiceProfile(employee_name="Ivan")
+        s.add(v)
+        s.commit()
+        detached = v
+        vid = v.id
+    with get_session() as s:
+        _bump_auto_confirmed(s, detached)
+        s.commit()
+    with get_session() as s:
+        assert s.get(VoiceProfile, vid).match_stats["auto_confirmed"] == 1

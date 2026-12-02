@@ -19,7 +19,7 @@ from .db import get_session
 from .diarize import TurnTimeline
 from .embedding import cluster_embedding
 from .log_setup import setup_logging
-from .models import Job, ReviewRequest, Segment, SessionEvent
+from .models import Job, ReviewRequest, Segment, SessionEvent, VoiceProfile
 from .paths import job_paths
 from .speaker import (compute_embedding_for_file, cosine, match_cluster)
 from .vad import extract_wav_slice
@@ -116,9 +116,7 @@ def run_speaker(job_id: int) -> None:
                         existing.status = "confirmed"
                         existing.answered_by = "voiceprint"
                         existing.answered_ts = datetime.now(timezone.utc)
-                        stats = dict(profile.match_stats or {})
-                        stats["auto_confirmed"] = stats.get("auto_confirmed", 0) + 1
-                        profile.match_stats = stats
+                        _bump_auto_confirmed(s, profile)
             else:
                 rv = ReviewRequest(job_id=job_id, cluster_label=label,
                                    candidate_profile_id=(profile.id if verdict in ("auto", "hint") and profile else None),
@@ -128,9 +126,7 @@ def run_speaker(job_id: int) -> None:
                                    answered_ts=datetime.now(timezone.utc) if auto else None)
                 s.add(rv)
                 if auto:
-                    stats = dict(profile.match_stats or {})
-                    stats["auto_confirmed"] = stats.get("auto_confirmed", 0) + 1
-                    profile.match_stats = stats
+                    _bump_auto_confirmed(s, profile)
             s.commit()
     from ..core.db import get_session as _gs
     with _gs() as s:
@@ -146,8 +142,24 @@ def run_speaker(job_id: int) -> None:
                 supersede_empty_reviews(s, job_id)
         except Exception as e:  # noqa: BLE001 — resort не ронит speaker-этап
             log.warning("phrase_resort failed (%r) — skip", e)
+            s.rollback()  # не коммитить половину переносов/новых Segment
         s.add(SessionEvent(job_id=job_id, event="voiceprint_done"))
         s.commit()
+
+
+def _bump_auto_confirmed(s, profile) -> None:
+    """Инкремент статистики в ПРИВЯЗАННОМ к текущей сессии профиле.
+
+    match_cluster отдаёт VoiceProfile из закрытой сессии; запись в него
+    терялась при commit."""
+    if profile is None:
+        return
+    attached = s.get(VoiceProfile, profile.id)
+    if attached is None:
+        return
+    stats = dict(attached.match_stats or {})
+    stats["auto_confirmed"] = stats.get("auto_confirmed", 0) + 1
+    attached.match_stats = stats
 
 
 def supersede_empty_reviews(s, job_id: int, all_labels: bool = False) -> int:

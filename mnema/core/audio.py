@@ -158,8 +158,11 @@ def webm_to_wav16k(webm: Path, wav: Path) -> None:
 
 
 def _mp3_tmp_path(mp3: Path) -> Path:
-    """Временный путь рядом с mp3: финальный файл не бывает недописанным."""
-    return mp3.with_name(f".{mp3.name}.part-{os.getpid()}")
+    """Временный путь рядом с mp3: финальный файл не бывает недописанным.
+
+    Суффикс .mp3 обязателен: ffmpeg определяет формат вывода по расширению.
+    """
+    return mp3.with_name(f".{mp3.stem}.part-{os.getpid()}{mp3.suffix}")
 
 
 def wav16k_to_mp3(wav: Path, mp3: Path, bitrate: str = "64k") -> bool:

@@ -88,6 +88,11 @@ def should_try_split(job, segs: list) -> str | None:
     if not split_enabled():
         return "disabled"
     if job.split_json is not None:
+        # partial без детей — kill до первого коммита: безопасно начать заново.
+        # partial с детьми — уже созданные встречи нельзя дублировать.
+        if (job.split_json.get("partial")
+                and not job.split_json.get("children")):
+            return None
         return "already_decided"
     if job.parent_job_id is not None:
         return "child_job"
@@ -227,18 +232,21 @@ def _abort_partial(job_id: int, accepted: list[dict],
         try:
             with get_session() as s:
                 job = s.get(Job, job_id)
-                if job is not None and job.split_json is None:
-                    job.split_json = {
-                        "boundaries": [
-                            {"t": float(bb["t"]),
-                             "confidence": float(bb["confidence"]),
-                             "topic_before": job.topic or "",
-                             "topic_after": bb.get("topic_after") or ""}
-                            for bb in accepted[len(accepted) - len(child_ids):]],
-                        "children": sorted(child_ids),
-                        "partial": True,
-                        "error": error[:500],
-                        "ts": dt.datetime.now(dt.timezone.utc).isoformat()}
+                if job is not None:
+                    sj = dict(job.split_json or {})
+                    sj["boundaries"] = [
+                        {"t": float(bb["t"]),
+                         "confidence": float(bb["confidence"]),
+                         "topic_before": job.topic or "",
+                         "topic_after": bb.get("topic_after") or ""}
+                        for bb in accepted[len(accepted) - len(child_ids):]]
+                    sj["children"] = sorted(
+                        set(list(sj.get("children") or []) + child_ids))
+                    sj["partial"] = True
+                    sj["error"] = error[:500]
+                    sj.setdefault("ts", dt.datetime.now(
+                        dt.timezone.utc).isoformat())
+                    job.split_json = sj
                 s.commit()
         except Exception:  # noqa: BLE001 — маркировка best effort
             pass
@@ -366,6 +374,25 @@ def split_job(job_id: int) -> list[int]:
     p = _job_paths(job_id)
     _ensure_full_copy(p)
 
+    # Маркер «разделение начато» пишем ДО первого потомка. Если процесс
+    # убьют между коммитами, rerun увидит partial+children и не создаст
+    # дубликатов (раньше marker писался только в конце/на исключении).
+    with get_session() as s:
+        job = s.get(Job, job_id)
+        if job is not None and job.split_json is None:
+            job.split_json = {
+                "partial": True,
+                "planned_boundaries": [
+                    {"t": float(bb["t"]),
+                     "confidence": float(bb["confidence"]),
+                     "topic_after": bb.get("topic_after") or ""}
+                    for bb in accepted],
+                "boundaries": [],
+                "children": [],
+                "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
+            }
+            s.commit()
+
     child_ids: list[int] = []
     # справа налево: сегменты переезжают ровно один раз (хвост уже снят с
     # родителя предыдущим шагом), пересчёт t=0 — один раз на хвост.
@@ -400,6 +427,22 @@ def split_job(job_id: int) -> list[int]:
                 _rebase_child_asr_json(s, cid, b, hi)
                 s.commit()
             child_ids.append(cid)
+            # Фиксируем прогресс сразу: kill после этой точки не должен
+            # привести к повторному созданию этого же потомка.
+            with get_session() as s:
+                job = s.get(Job, job_id)
+                if job is not None:
+                    sj = dict(job.split_json or {})
+                    sj["children"] = sorted(set(
+                        list(sj.get("children") or []) + [cid]))
+                    sj["boundaries"] = list(sj.get("boundaries") or []) + [{
+                        "t": float(accepted[idx]["t"]),
+                        "confidence": float(accepted[idx]["confidence"]),
+                        "topic_before": job_topic or "",
+                        "topic_after": accepted[idx].get("topic_after") or "",
+                    }]
+                    job.split_json = sj
+                    s.commit()
             # 7b: пресет этапов-предков — иначе stages потомка вечно показывают
             # prep/asr/speaker «running» (ветки у потомка не запускаются)
             for ev in ("vad_done", "asr_done", "diar_done", "voiceprint_done",
@@ -441,6 +484,7 @@ def split_job(job_id: int) -> list[int]:
                                     "topic_before": job_topic,
                                     "topic_after": bb.get("topic_after") or ""}
                                    for bb in accepted],
+                    "children": sorted(child_ids),
                     "model": _model_name(),
                     "skipped": None,
                     "ts": dt.datetime.now(dt.timezone.utc).isoformat(),

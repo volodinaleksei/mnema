@@ -179,6 +179,40 @@ def test_should_try_split_already_decided(env, monkeypatch):
         assert sp.should_try_split(job, lite) == "already_decided"
 
 
+def test_should_try_split_partial_without_children_can_retry(env, monkeypatch):
+    """Kill до первого коммита: marker partial без children — retry безопасен."""
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    _stub_llm_ok(monkeypatch)
+    jid = _mk_job()
+    with get_session() as s:
+        job = s.get(Job, jid)
+        job.split_json = {"partial": True, "children": [],
+                          "planned_boundaries": [{"t": 60.0}]}
+        s.commit()
+    lite = [type("Lite", (), {"t_end": float(i * 60)})() for i in range(40)]
+    with get_session() as s:
+        job = s.get(Job, jid)
+        assert sp.should_try_split(job, lite) is None
+
+
+def test_should_try_split_partial_with_children_is_decided(env, monkeypatch):
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    _stub_llm_ok(monkeypatch)
+    jid = _mk_job()
+    with get_session() as s:
+        job = s.get(Job, jid)
+        job.split_json = {"partial": True, "children": [999]}
+        s.commit()
+    lite = [type("Lite", (), {"t_end": float(i * 60)})() for i in range(40)]
+    with get_session() as s:
+        job = s.get(Job, jid)
+        assert sp.should_try_split(job, lite) == "already_decided"
+
+
 def test_should_try_split_child_never(env, monkeypatch):
     from mnema.core import split as sp
     from mnema.core.db import get_session

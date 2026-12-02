@@ -43,7 +43,9 @@ else
   echo "уже есть — пропускаю (правьте вручную при необходимости)"
 fi
 
-FSTAB_LINE="$SMB_PATH $MOUNT_POINT cifs credentials=$CREDS_FILE,vers=3.0,iocharset=utf8,file_mode=0664,dir_mode=0775,_netdev,noserverino 0 0"
+SMB_UID="${SMB_UID:-10001}"
+SMB_GID="${SMB_GID:-10001}"
+FSTAB_LINE="$SMB_PATH $MOUNT_POINT cifs credentials=$CREDS_FILE,vers=3.0,iocharset=utf8,uid=$SMB_UID,gid=$SMB_GID,file_mode=0664,dir_mode=0775,_netdev,noserverino 0 0"
 
 echo
 echo "==> 3. Добавьте в /etc/fstab (скрипт НЕ правит fstab автоматически):"
@@ -54,9 +56,19 @@ if [[ "${ans,,}" == "y" ]]; then
   mkdir -p "$MOUNT_POINT"
   mount -a
   TEST_FILE="$MOUNT_POINT/.mnema-write-test.$$"
-  if touch "$TEST_FILE" 2>/dev/null; then
+  if command -v setpriv >/dev/null 2>&1; then
+    if setpriv --reuid="$SMB_UID" --regid="$SMB_GID" --clear-groups \
+        touch "$TEST_FILE" 2>/dev/null; then
+      rm -f "$TEST_FILE"
+      echo "OK: $MOUNT_POINT доступен на запись от uid $SMB_UID"
+    else
+      echo "НАСТОРОЖЕННОСТЬ: $MOUNT_POINT НЕ доступен на запись от uid $SMB_UID" >&2
+      echo "Проверьте uid=/gid= в fstab (сейчас uid=$SMB_UID,gid=$SMB_GID)" >&2
+      exit 1
+    fi
+  elif touch "$TEST_FILE" 2>/dev/null; then
     rm -f "$TEST_FILE"
-    echo "OK: $MOUNT_POINT доступен на запись"
+    echo "OK: $MOUNT_POINT доступен на запись (проверено от root; setpriv не найден)" >&2
   else
     echo "НАСТОРОЖЕННОСТЬ: $MOUNT_POINT НЕ доступен на запись" >&2
     exit 1

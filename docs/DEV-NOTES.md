@@ -228,8 +228,9 @@
 - Транспорт — CIFS-маунт на хосте (`//server/share` → `/mnt/mnema-export`,
   настройка: `scripts/smb-mount.sh`), bind-mount в `worker`/`api` как `/export`.
   В коде — обычная запись файлов, SMB-библиотек нет.
-- Хостовый маунт **обязательно** с `iocharset=utf8` (есть в fstab-строке
-  скрипта), иначе имена кириллицей бьются.
+- Хостовый маунт **обязательно** с `iocharset=utf8` и `uid=10001,gid=10001`
+  (есть в fstab-строке скрипта: контейнеры работают от uid 10001, без этого
+  каталог root-owned и `export_configured()` тихо выключает выгрузку), иначе имена кириллицей бьются.
 - `.env` на сервере (untracked): `EXPORT_HOST_DIR=/mnt/mnema-export`,
   `EXPORT_DIR=/export`. Без них выгрузка — no-op (`export_configured()=False`).
 - Проверка после деплоя: `docker exec mnema-worker-1 printenv EXPORT_DIR`

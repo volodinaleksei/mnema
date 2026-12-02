@@ -12,3 +12,7 @@ test("recording status is confirmed before finished", () => {
   assert.ok(confirm < finished,
     "recording status must be confirmed before finished");
 });
+
+test("startup salvage scan finishes before launch queue", () => {
+  assert.ok(src.includes("await startupSalvageScan()"));
+});

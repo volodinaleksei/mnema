@@ -166,7 +166,13 @@ async function main() {
   installShutdown();
   startHeartbeatFile();
   await startupCleanup();
-  startupSalvageScan().catch((e) => log.error("salvage scan:", e.message));
+  // Дожидаемся salvage-скана до чтения launch-очереди: иначе новый
+  // рекордер и salvage могут одновременно писать в один каталог job.
+  try {
+    await startupSalvageScan();
+  } catch (e) {
+    log.error("salvage scan:", e.message);
+  }
   try {
     await ensureSetup();
   } catch (e) {

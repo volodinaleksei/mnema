@@ -307,3 +307,16 @@ def test_protocol_md_write_is_atomic(tmp_path):
     _write_text_atomic(p, "hello")
     assert p.read_text(encoding="utf-8") == "hello"
     assert not p.with_name(p.name + ".part").exists()
+
+
+def test_protocol_docx_write_is_atomic(tmp_path, monkeypatch):
+    from mnema.core import protocol_md
+
+    def fake_write(job, data, segments, path):
+        path.write_bytes(b"PK")
+
+    monkeypatch.setattr(protocol_md, "write_docx", fake_write)
+    p = tmp_path / "protocol.docx"
+    protocol_md._write_docx_atomic(None, {}, [], p)
+    assert p.read_bytes() == b"PK"
+    assert not p.with_name(p.name + ".part").exists()

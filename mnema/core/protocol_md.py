@@ -21,6 +21,17 @@ def _write_text_atomic(path: Path, text: str) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def _write_docx_atomic(job, data: dict, segments: list, path: Path) -> None:
+    """docx тоже пишем через .part: читатель не должен увидеть половину файла."""
+    import os
+    tmp = path.with_name(path.name + ".part")
+    try:
+        write_docx(job, data, segments, tmp)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _humanize_duration(sec: float) -> str:
     sec = int(sec or 0)
     h, m, s = sec // 3600, (sec % 3600) // 60, sec % 60
@@ -208,7 +219,7 @@ def assemble_protocol(job, data: dict, segments: list, out_dir: Path) -> tuple[s
     _write_text_atomic(md, render_markdown(job, data, segments))
     docx = out_dir / "protocol.docx"
     try:
-        write_docx(job, data, segments, docx)
+        _write_docx_atomic(job, data, segments, docx)
         docx_path = str(docx)
     except Exception:  # noqa: BLE001 — docx не критичен (md главный)
         docx_path = None
@@ -240,7 +251,7 @@ def refresh_protocol(pid: int) -> bool:
     _write_text_atomic(md_path, render_markdown(job, data, segs))
     if docx_path_str:
         try:
-            write_docx(job, data, segs, Path(docx_path_str))
+            _write_docx_atomic(job, data, segs, Path(docx_path_str))
         except Exception:  # noqa: BLE001 — docx не критичен (md главный)
             pass
     from . import export

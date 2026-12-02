@@ -1,7 +1,7 @@
 """/health (без синхронных probe) и /api/capabilities (свежие пробы)."""
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
@@ -9,18 +9,23 @@ from ..core.capabilities import capability_status
 from ..core.db import get_session
 from ..core.models import SessionHealth
 from ..core.queue import redis_url
+from .common import token_ok
 
 router = APIRouter()
 
 @router.get("/health")
-def health():
+def health(request: Request):
     """P2-5: раньше всегда возвращал 200/"ok", даже когда redis лежал и
     очередь мертва — дефект был невидим мониторингу. Теперь при queue_ok=false
     — 503 "degraded" (compose-healthcheck и мониторинг видят). Возможности
     (llm/asr/mail) в status не входят: они capability, не зависимость запуска.
     Аудит 12.2026: capabilities БЕЗ синхронных probe (2×5 с на каждый
     healthcheck-интервал 30 с → api уходил в unhealthy при живой БД);
-    свежий probe — GET /api/capabilities."""
+    свежий probe — GET /api/capabilities.
+    Аудит 12.2026 (периметр): при заданном API_TOKEN анонимный запрос получает
+    только status/queue (healthcheck compose не знает токен); capabilities и
+    состояние Zoom-сессии — по токену."""
+    full = token_ok(request)
     caps = capability_status(probe=False)
     session_ok = None
     with get_session() as s:
@@ -49,7 +54,11 @@ def health():
         "queue": queue_ok,
     }
     if degraded:
-        return JSONResponse(payload, status_code=503)
+        return JSONResponse(payload if full else
+                            {"status": payload["status"], "queue": queue_ok},
+                            status_code=503)
+    if not full:
+        return {"status": payload["status"], "queue": queue_ok}
     return payload
 
 

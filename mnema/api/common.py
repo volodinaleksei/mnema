@@ -24,6 +24,21 @@ log = setup_logging("api")
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
+def token_ok(request: Request) -> bool:
+    """P1-4: проверка API_TOKEN (x-api-key / Bearer / cookie mnema_token).
+    Живёт в common: /health (health.py) тоже её использует, а импорт main
+    из роутеров дал бы цикл."""
+    import secrets
+    token = os.environ.get("API_TOKEN", "").strip()
+    if not token:
+        return True
+    auth = request.headers.get("authorization", "")
+    supplied = (request.headers.get("x-api-key")
+                or (auth[7:] if auth.lower().startswith("bearer ") else "")
+                or request.cookies.get("mnema_token") or "").strip()
+    return bool(supplied) and secrets.compare_digest(supplied, token)
+
+
 def sidebar_counts() -> dict[str, int]:
     """Счётчики для бокового меню: ожидающие уточнения и активные записи.
 

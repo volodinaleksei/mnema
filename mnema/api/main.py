@@ -160,15 +160,9 @@ AUTH_EXEMPT_PREFIXES = ("/health", "/static/", "/auth/", "/confirm-end/")
 
 
 def _token_ok(request: Request) -> bool:
-    import secrets
-    token = os.environ.get("API_TOKEN", "").strip()
-    if not token:
-        return True
-    auth_header = request.headers.get("authorization", "")
-    supplied = (request.headers.get("x-api-key")
-                or (auth_header[7:] if auth_header.lower().startswith("bearer ") else "")
-                or request.cookies.get("mnema_token") or "").strip()
-    return bool(supplied) and secrets.compare_digest(supplied, token)
+    # Аудит 12.2026: реализация в common.token_ok (используется и в /health)
+    from .common import token_ok
+    return token_ok(request)
 
 
 @app.middleware("http")

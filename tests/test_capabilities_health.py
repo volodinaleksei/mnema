@@ -111,3 +111,27 @@ def test_capabilities_probe_false_uses_cache_not_network(monkeypatch):
     assert out["llm"]["state"] == "misconfigured"
     caps_mod._cooldowns.clear()
     st.clear_cache()
+
+
+def test_health_anonymous_stripped_when_api_token_set(web, monkeypatch):
+    """Аудит 12.2026 (периметр): /health без токена отдаёт внутренности
+    (capabilities, состояние Zoom-сессии). С заданным API_TOKEN анонимный
+    запрос получает только status/queue (healthcheck compose не знает
+    токен); с корректным X-API-Key — полный payload."""
+    monkeypatch.setenv("API_TOKEN", "sekrit")
+    r = web.get("/health")
+    body = r.json()
+    assert r.status_code in (200, 503)
+    assert body["status"] in ("ok", "degraded")
+    # урезанный payload: только status и queue (аудит 12.2026)
+    assert set(body) == {"status", "queue"}
+    r2 = web.get("/health", headers={"X-API-Key": "sekrit"})
+    full = r2.json()
+    assert "capabilities" in full and "zoom_session" in full
+
+
+def test_health_full_payload_without_api_token(web, monkeypatch):
+    # API_TOKEN не задан (open-режим): полный payload как раньше
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    r = web.get("/health")
+    assert "capabilities" in r.json()

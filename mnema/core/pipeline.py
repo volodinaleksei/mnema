@@ -14,12 +14,16 @@ from sqlalchemy import select
 
 from . import settings
 from .db import get_session
-from .models import (AudioFile, ConfirmEndRequest, Job, Notification, Protocol,
-                     ReviewRequest, SessionEvent)
+from .models import (AudioFile, ConfirmEndRequest, JOB_STATUSES, Job,
+                     Notification, Protocol, ReviewRequest, SessionEvent)
 from .notify import NotifyService
 
 log = logging.getLogger("mnema.pipeline")
 
+# JOB_STATUSES из models.py — SSOT по составу статусов (аудит 12.2026:
+# константы объявлялись, но не использовались). Матрица ниже — единственное
+# место с правилами переходов; соответствие состава фиксируют тесты
+# (tests/test_transitions_matrix.py).
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     "scheduled": {"launching", "processing", "cancelled", "failed",
                   "uploading"},
@@ -49,6 +53,9 @@ def _check_transition(cur: str, new_status: str, attempt: int) -> None:
     'already', а не ValueError/500. Иные недопустимые переходы — ValueError."""
     if cur == new_status:
         raise TransitionRace(f"уже в {new_status}")
+    if new_status not in JOB_STATUSES:
+        # ловит опечатки статуса раньше, чем «недопустимый переход»
+        raise ValueError(f"Неизвестный статус: {new_status!r}")
     if new_status not in ALLOWED_TRANSITIONS.get(cur, set()):
         raise ValueError(f"Недопустимый переход статуса: {cur} -> {new_status}")
 
@@ -579,7 +586,8 @@ def retention_purge() -> int:
                 Job.parent_job_id == j.id).limit(1)).first()
             if has_child is not None:
                 continue
-            data_dir = Path(os.environ.get("DATA_DIR", "/data"))
+            from .paths import data_dir
+            data_dir_path = data_dir()
             for a in s.scalars(select(AudioFile).where(
                     AudioFile.job_id == j.id)):
                 try:
@@ -607,9 +615,9 @@ def retention_purge() -> int:
                 for row in s.scalars(select(coll).where(
                         coll.job_id == j.id)):
                     s.delete(row)
-            job_dir = data_dir / "jobs" / str(j.id)
+            job_dir_path = data_dir_path / "jobs" / str(j.id)
             try:
-                shutil.rmtree(job_dir, ignore_errors=True)
+                shutil.rmtree(job_dir_path, ignore_errors=True)
             except OSError:
                 pass
             s.delete(j)

@@ -480,11 +480,22 @@ def _host_secret_errors(normalized: dict[str, str],
         if not new_host or new_host == effective(host_key)[0].strip():
             continue
         for secret_key in secret_keys:
+            new_secret = secrets.get(secret_key)
+            new_ok = new_secret is not None and str(new_secret).strip()
+            # Секрет из .env нельзя «очистить» через UI: после удаления
+            # UI-значения effective() снова возьмёт env. Поэтому смена хоста
+            # без нового непустого секрета при env-секрете запрещена.
+            if os.environ.get(secret_key, "").strip() and not new_ok:
+                errors.append({
+                    "key": host_key,
+                    "error": (f"{secret_key} задан в .env; смените хост "
+                              f"в .env вместе с секретом или передайте новый "
+                              f"{secret_key} через UI"),
+                })
+                continue
             if not effective(secret_key)[0]:
                 continue
-            supplied = secret_key in secrets
-            cleared = secret_key in clear
-            if supplied or cleared:
+            if new_ok or secret_key in clear:
                 continue
             errors.append({
                 "key": host_key,

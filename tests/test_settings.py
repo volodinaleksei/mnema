@@ -232,3 +232,15 @@ def test_refresh_keeps_last_overlay_when_db_fails(store, monkeypatch):
     monkeypatch.setattr(settings, "get_session", broken)
     settings.refresh()
     assert settings._overlay().get("MAIL_POLL_MIN") == "9"
+
+
+def test_host_change_rejected_when_secret_is_in_env(store, monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "env-key")
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    with pytest.raises(settings.SettingsError) as exc:
+        settings.apply(values={"LLM_BASE_URL": "http://attacker.example"},
+                       actor="test")
+    assert "в .env" in exc.value.errors[0]["error"]
+    settings.apply(values={"LLM_BASE_URL": "http://attacker.example"},
+                   secrets={"LLM_API_KEY": "new-key"}, actor="test")
+    assert settings.get("LLM_API_KEY") == "new-key"

@@ -52,6 +52,16 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _trim_key() -> str:
+    """Ключ идемпотентности выгрузки: смена параметров trim должна
+    перевыгрузить копию, а не оставить старую обрезку."""
+    if not trim_silence_enabled():
+        return "off"
+    return (f"pad={_env_float('EXPORT_TRIM_PAD_S', 0.5):g};"
+            f"noise={_env_float('EXPORT_TRIM_NOISE_DB', -30.0):g};"
+            f"min={_env_float('EXPORT_TRIM_MIN_S', 0.5):g}")
+
+
 def export_configured() -> bool:
     """EXPORT_DIR задан, каталог существует и доступен на запись."""
     d = export_dir()
@@ -256,12 +266,14 @@ def export_recording(job_id: int) -> bool:
         ej = job.export_json or {}
         old = str(ej.get("audio") or "")
         src_size = src.stat().st_size
+        trim = _trim_key()
         try:
             done_size = int(ej.get("src_size") or 0)
         except (TypeError, ValueError):
             done_size = -1
-        if old and Path(old).is_file() and done_size == src_size:
-            return True  # уже выгружено, идемпотентно (источник не менялся)
+        if (old and Path(old).is_file() and done_size == src_size
+                and str(ej.get("trim_key") or "") == trim):
+            return True  # уже выгружено, идемпотентно (источник/trim не менялись)
         day_dir = export_day_dir(_day_dt(job))
         stem = _ensure_day_and_stem(job, day_dir)
         dst = day_dir / f"{stem}{src.suffix.lower()}"
@@ -279,7 +291,8 @@ def export_recording(job_id: int) -> bool:
                     payload.unlink()
                 except OSError:
                     pass
-        _update_export_json(job_id, audio=str(dst), src_size=str(src_size))
+        _update_export_json(job_id, audio=str(dst), src_size=str(src_size),
+                            trim_key=trim)
         _event(job_id, "audio_exported",
                f"{dst} (тишина по краям обрезана)" if payload else str(dst))
         return True

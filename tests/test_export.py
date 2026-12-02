@@ -610,3 +610,14 @@ def test_retention_keeps_unexported_job(env, monkeypatch, tmp_path):
         s.get(Job, jid).export_json = {"audio": str(tmp_path / "share" / "x.mp3")}
         s.commit()
     assert retention_purge() == 1
+
+
+def test_trim_key_changes_with_trim_settings(env, monkeypatch):
+    from mnema.core import export
+    monkeypatch.setenv("EXPORT_TRIM_SILENCE", "1")
+    monkeypatch.setenv("EXPORT_TRIM_PAD_S", "0.5")
+    first = export._trim_key()
+    monkeypatch.setenv("EXPORT_TRIM_PAD_S", "1.0")
+    assert export._trim_key() != first
+    monkeypatch.setenv("EXPORT_TRIM_SILENCE", "0")
+    assert export._trim_key() == "off"

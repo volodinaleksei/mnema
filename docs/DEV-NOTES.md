@@ -27,7 +27,8 @@
     Postgres = смена `DATABASE_URL`).
 - Внешние сервисы **не деплоятся**: ASR (`ASR_BASE_URL`, fallback
   faster-whisper в worker) и LLM (`LLM_BASE_URL`, ollama). Пустые/недоступные →
-  деградация: `awaiting_llm` + письмо, `misconfigured` на `/health`.
+  деградация: `awaiting_llm` + письмо, `misconfigured` в `/api/capabilities`
+  (и на дашборде после probe; `/health` внешние сервисы не опрашивает).
 - Статусы Job: `scheduled → launching → recording → processing →
   [awaiting_review?] → [awaiting_llm?] → done | failed`; архив —
   `scheduled → uploading → processing → …`; `failed → processing | uploading`,
@@ -163,7 +164,7 @@
   требуют заголовок `X-API-Key` (или Bearer/cookie); `curl` /api на сервере без
   токена вернёт 401 = «неизвестное состояние», деплой заблокируется. Деплой-гард
   берёт токен из `deploy-gpu.local.env` (локально) и из серверного `.env`
-  (на сервере); web-bot получает его же через `env_file: .env` и шлёт `X-API-Key`
+  (на сервере); web-bot получает его же явным pass-through в compose и шлёт `X-API-Key`
   в каждом запросе. `/health`, `/static/`, `/auth/`, `/confirm-end/` — без токена.
   Миграции БД api поднимает сам при старте (`ALEMBIC_UPGRADE_ON_START=1` в
   compose; в шапке deploy-скрипта `alembic upgrade head` остался как страховка).

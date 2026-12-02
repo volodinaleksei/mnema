@@ -193,7 +193,9 @@ Capabilities (деградация без внешних сервисов):
 
 - `LLM_BASE_URL` пуст → запись и стенограмма делаются, Job → `awaiting_llm` + письмо;
 - `ASR_BASE_URL` пуст → fallback faster‑whisper в worker;
-- задан, но не отвечает → `misconfigured` видно на `/health` и в алерте;
+- задан, но не отвечает → `misconfigured` видно в `/api/capabilities`
+  (свежий probe) и на дашборде после первого probe; `/health` внешние
+  сервисы не опрашивает;
 - `MAIL_SCAN=0`/нет `MAIL_IMAP_HOST` → почта не опрашивается (`mail: not_configured`);
   при включении — `MAIL_IMAP_USER`/`MAIL_IMAP_PASSWORD` и, при необходимости,
   `MAIL_IMAP_SENDERS`; хост по умолчанию — `SMTP_HOST`.

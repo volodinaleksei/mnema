@@ -58,6 +58,10 @@ REST API сервиса `api` (FastAPI). Реализация: `mnema/api/main.p
 `Referrer-Policy: no-referrer`. Защищённые эндпоинты, которые теперь требуют
 ключ при заданном `API_TOKEN`: в т.ч. `GET /api/jobs/{jid}/join-info` и
 `POST /api/alert` (web-bot и deploy guard передают `X-API-Key`).
+Дополнительно можно задать `INTERNAL_API_TOKEN`: тогда внутренние ручки
+web-bot (`/api/jobs/{id}/join-info|events|status|finished|confirm-end`,
+`/api/alert`) требуют именно его, а операторский `API_TOKEN` к ним доступа не
+даёт.
 
 ## Статусы встречи (Job)
 

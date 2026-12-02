@@ -214,6 +214,12 @@ def run_speaker_id(job_id: int) -> None:
         # оркестрации. Сходящий вариант: PHRASE_VERIFY=0 и посторонний
         # rerun `_run_speaker` (backfill) после asr_done.
         _run_speaker(job_id)
+        # Повторная диаризация могла переименовать кластеры: pending-вопросы
+        # про метки, которых больше нет, закрываем, иначе job висит до 48 ч.
+        with get_session() as s:
+            from ..core.speaker_match import supersede_empty_reviews
+            supersede_empty_reviews(s, job_id, all_labels=True)
+            s.commit()
     except Exception as e:  # noqa: BLE001
         _fail_branch(job_id, e, "speaker_error")
         raise

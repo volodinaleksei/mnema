@@ -175,3 +175,26 @@ def test_overlap_ratio_min_from_settings(monkeypatch):
         assert _overlap_ratio_min() == pytest.approx(0.7)  # ValueError -> дефолт
     finally:
         st.clear_cache()
+
+
+def test_supersede_all_empty_reviews_after_rediarization():
+    from sqlalchemy import select
+    from mnema.core.models import ReviewRequest, Segment
+    from mnema.core.speaker_match import supersede_empty_reviews
+
+    jid = _mk_job("awaiting_review")
+    with get_session() as s:
+        s.add(ReviewRequest(job_id=jid, cluster_label="SPEAKER_00"))
+        s.add(ReviewRequest(job_id=jid, cluster_label="SPEAKER_01"))
+        s.add(Segment(job_id=jid, speaker_id="SPEAKER_01", t_start=0,
+                      t_end=1, text="x"))
+        s.commit()
+    with get_session() as s:
+        n = supersede_empty_reviews(s, jid, all_labels=True)
+        s.commit()
+    assert n == 1
+    with get_session() as s:
+        rows = {r.cluster_label: r.status for r in s.scalars(
+            select(ReviewRequest).where(ReviewRequest.job_id == jid))}
+    assert rows["SPEAKER_00"] == "superseded"
+    assert rows["SPEAKER_01"] == "pending"

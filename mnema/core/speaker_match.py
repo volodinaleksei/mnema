@@ -150,16 +150,20 @@ def run_speaker(job_id: int) -> None:
         s.commit()
 
 
-def supersede_empty_reviews(s, job_id: int) -> int:
+def supersede_empty_reviews(s, job_id: int, all_labels: bool = False) -> int:
     """Закрывает pending review-request кластеров без сегментов (после resort).
 
-    Только синтетические подкластеры (метка с дефисом: -x<id>/< -p<id>):
-    обычные pyannote-метки не должны исчезать без оператора."""
+    По умолчанию — только синтетические подкластеры (метка с дефисом:
+    -x<id>/< -p<id>): обычные pyannote-метки не должны исчезать без оператора.
+    all_labels=True — после полной повторной диаризации: метки могли
+    смениться, и вопрос про несуществующий кластер надо закрыть."""
     n = 0
     for rv in s.scalars(select(ReviewRequest).where(
             ReviewRequest.job_id == job_id,
             ReviewRequest.status == "pending")).all():
-        if not rv.cluster_label or "-" not in rv.cluster_label:
+        if not rv.cluster_label:
+            continue
+        if not all_labels and "-" not in rv.cluster_label:
             continue
         left = s.scalars(select(Segment.id).where(
             Segment.job_id == job_id,

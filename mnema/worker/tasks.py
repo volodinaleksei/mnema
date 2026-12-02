@@ -350,6 +350,16 @@ def _wav_looks_complete(wav: Path, raw_dur_s: float) -> bool:
     return got >= raw_dur_s * 0.8
 
 
+def _is_split_parent(job) -> bool:
+    """Родитель уже разделённой записи: его wav намеренно усечён.
+
+    Повторный prep не должен восстанавливать полную запись из raw: иначе
+    протокол «части 1» снова получит текст всех потомков."""
+    return bool(job is not None and job.parent_job_id is None
+                and isinstance(job.split_json, dict)
+                and job.split_json.get("boundaries"))
+
+
 def _ensure_mp3(p: dict, raw: Path) -> None:
     """Досоздать отсутствующий/обрезанный mp3 при уже готовом wav.
 
@@ -386,6 +396,15 @@ def _prepare_wav(job_id: int, p: dict) -> None:
     raw = _find_raw(p["dir"])
     if raw is None:
         return
+    with get_session() as s:
+        split_parent = _is_split_parent(s.get(Job, job_id))
+    if split_parent:
+        if p["wav"].exists() and p["wav"].stat().st_size > 44:
+            _ensure_mp3(p, raw)
+            return
+        raise RuntimeError(
+            f"job {job_id}: wav разделённой встречи отсутствует; "
+            "полную запись из raw не восстанавливаем")
     if p["wav"].exists() and p["wav"].stat().st_size > 44:
         from ..core.audio import decoded_duration_s, ffprobe_duration
         raw_dur = (ffprobe_duration(raw) if raw.suffix.lower() != ".webm"

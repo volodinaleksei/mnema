@@ -109,3 +109,53 @@ def test_ensure_mp3_keeps_complete_file(tmp_path, monkeypatch):
     monkeypatch.setattr(audio, "ffprobe_duration", lambda p: 100.0)
     tasks._ensure_mp3({"wav": wav, "mp3": mp3}, raw)
     assert mp3.read_bytes() == b"good"
+
+
+def test_is_split_parent_detects_boundaries():
+    from types import SimpleNamespace
+    from mnema.worker.tasks import _is_split_parent
+    assert _is_split_parent(SimpleNamespace(
+        parent_job_id=None, split_json={"boundaries": [{"t": 1}]})) is True
+    assert _is_split_parent(SimpleNamespace(
+        parent_job_id=None, split_json={"skipped": "x"})) is False
+    assert _is_split_parent(SimpleNamespace(
+        parent_job_id=5, split_json={"boundaries": [{"t": 1}]})) is False
+
+
+def test_prepare_wav_does_not_restore_split_parent(db, monkeypatch):
+    from mnema.core import audio
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    from mnema.worker import tasks
+
+    jid = _mkjob()
+    with get_session() as s:
+        job = s.get(Job, jid)
+        job.split_json = {"boundaries": [{"t": 60.0}]}
+        s.commit()
+    p = tasks._job_paths(jid)
+    p["dir"].mkdir(parents=True, exist_ok=True)
+    p["wav"].write_bytes(b"RIFF" + b"\0" * 100)
+    p["dir"].joinpath("raw.webm").write_bytes(b"webm")
+    monkeypatch.setattr(audio, "webm_to_mp3", lambda src, dst: False)
+    monkeypatch.setattr(tasks, "_wav_to_mp3", lambda pp: False)
+
+    tasks._prepare_wav(jid, p)
+    assert p["wav"].read_bytes() == b"RIFF" + b"\0" * 100
+
+
+def test_prepare_wav_split_parent_without_wav_fails(db):
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    from mnema.worker import tasks
+
+    jid = _mkjob()
+    with get_session() as s:
+        job = s.get(Job, jid)
+        job.split_json = {"boundaries": [{"t": 60.0}]}
+        s.commit()
+    p = tasks._job_paths(jid)
+    p["dir"].mkdir(parents=True, exist_ok=True)
+    p["dir"].joinpath("raw.webm").write_bytes(b"webm")
+    with pytest.raises(RuntimeError, match="разделённой"):
+        tasks._prepare_wav(jid, p)

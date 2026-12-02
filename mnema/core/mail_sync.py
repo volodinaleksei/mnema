@@ -673,9 +673,6 @@ def _poll_locked(cfg: MailConfig) -> dict:
             for uid in uids[:cfg.max_per_poll]:
                 result["messages"] += 1
                 result["uids_processed"] += 1
-                # фиксируем до обработки: «отравленное» письмо не должно
-                # блокировать все следующие (head-of-line)
-                state["last_uid"] = uid
                 try:
                     size = _fetch_size(conn, uid)
                     if size is not None and size > MAX_MESSAGE_BYTES:
@@ -684,15 +681,18 @@ def _poll_locked(cfg: MailConfig) -> dict:
                                     "(RFC822.SIZE %s) — skipped",
                                     uid, MAX_MESSAGE_BYTES // (1024 * 1024),
                                     size)
+                        state["last_uid"] = uid
                         continue
                     raw = _fetch_raw(conn, uid)
                     if raw is None:
                         result["errors"] += 1
+                        state["last_uid"] = uid
                         continue
                     if len(raw) > MAX_MESSAGE_BYTES:
                         result["errors"] += 1
                         log.warning("mail: UID %s exceeds %s MB — skipped",
                                     uid, MAX_MESSAGE_BYTES // (1024 * 1024))
+                        state["last_uid"] = uid
                         continue
                     mail = parse_email(raw)
                     ours = _process_message(cfg, mail, result)
@@ -701,10 +701,14 @@ def _poll_locked(cfg: MailConfig) -> dict:
                             _mark_seen(conn, uid)
                         except Exception as e:  # noqa: BLE001 — флаг не критичен
                             log.warning("mail: UID %s STORE: %s", uid, e)
-                except Exception as e:  # noqa: BLE001 — остальные письма важнее
+                    # Только после успешной обработки: транзиентная ошибка
+                    # (БД/сеть) не должна «съесть» приглашение навсегда.
+                    state["last_uid"] = uid
+                except Exception as e:  # noqa: BLE001 — письмо важнее остальных
                     result["errors"] += 1
                     log.warning("mail: UID %s not processed: %s: %s",
                                 uid, type(e).__name__, e)
+                    break  # last_uid не двигаем — повторим это письмо
     except Exception as e:  # noqa: BLE001 — сеть/логин/папка
         result["ok"] = False
         result["error"] = f"{type(e).__name__}: {e}"[:500]

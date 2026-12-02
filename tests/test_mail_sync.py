@@ -749,3 +749,33 @@ def test_dashboard_shows_mail_row(client, monkeypatch):
     assert r.status_code == 200
     assert "Почта (расписание)" in r.text
     assert "imap.example.ru" in r.text
+
+
+def test_transient_error_does_not_lose_message(db, conn, monkeypatch):
+    """last_uid двигается только после успешной обработки: сбой БД не съедает invite."""
+    from mnema.core import mail_sync
+
+    conn.messages[1] = make_email(make_ics(uid="u1@example.ru"),
+                                  message_id="<u1@x>")
+    conn.messages[2] = make_email(make_ics(uid="u2@example.ru"),
+                                  message_id="<u2@x>")
+    real = mail_sync._process_message
+    calls = {"n": 0}
+
+    def flaky(cfg, mail, result):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("db locked")
+        return real(cfg, mail, result)
+
+    monkeypatch.setattr(mail_sync, "_process_message", flaky)
+    first = mail_sync.poll_once(force=True)
+    assert first["errors"] == 1
+    assert _jobs() == []
+    assert mail_sync._read_state().get("last_uid") in (None, 0)
+
+    monkeypatch.setattr(mail_sync, "_process_message", real)
+    second = mail_sync.poll_once(force=True)
+    assert second["imported"] == 2
+    assert len(_jobs()) == 2
+    assert mail_sync._read_state()["last_uid"] == 2

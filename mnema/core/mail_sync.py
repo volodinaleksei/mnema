@@ -152,7 +152,8 @@ def load_config() -> MailConfig:
 # ------------------------------------------------------------------ state
 
 def _state_path() -> Path:
-    return Path(os.environ.get("DATA_DIR", "/data")) / "mail_state.json"
+    from .paths import mail_state_path
+    return mail_state_path()
 
 
 def _read_state() -> dict:

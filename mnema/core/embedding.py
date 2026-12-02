@@ -1,0 +1,86 @@
+"""Embedding кластера говорящих (аудит 12.2026).
+
+Раньше `core/speaker.py` и `core/speaker_backfill.py` импортировали
+приватный `_cluster_embedding` из worker.tasks — core зависел от worker
+(слой был вывернут). Здесь — общая логика в core; worker.tasks оставляет
+тонкие алиасы для обратной совместимости вызовов.
+"""
+from __future__ import annotations
+
+import math
+import tempfile
+from pathlib import Path
+
+from . import settings
+from .diarize import label_at_turns
+from .speaker import compute_embedding_for_file
+from .vad import extract_wav_slice
+
+EMBED_MAX_SEGS = 10        # лучших фрагментов на кластер (качество > скорость)
+
+
+def embed_min_s() -> float:
+    """EMBED_MIN_S: минимальная длительность фрагмента для embedding (s)."""
+    try:
+        return float(settings.get("EMBED_MIN_S", "1.5") or 1.5)
+    except ValueError:
+        return 1.5
+
+
+def turn_subrange(turns: list, t0: float, t1: float, label: str
+                  ) -> tuple[float, float] | None:
+    """Самый длинный подинтервал [t0, t1], покрытый turn `label`."""
+    best: tuple[float, float] | None = None
+    for ts, te, spk in turns:
+        if spk != label:
+            continue
+        a, b = max(ts, t0), min(te, t1)
+        if b - a <= 0:
+            continue
+        if best is None or (b - a) > (best[1] - best[0]):
+            best = (a, b)
+    return best
+
+
+def cluster_embedding(wav: Path, segs: list, turns: list | None = None
+                      ) -> list[float] | None:
+    """Среднее по ЛУЧШИМ чистым фрагментам кластера.
+
+    Раньше брались первые 5 сегментов >= 1.5 s — самые ранние, а не самые
+    богатые; теперь отбор по длительности. Если есть turns диаризации,
+    в embedding берётся только часть сегмента, покрытая turn кластера
+    (чистый подинтервал >= EMBED_MIN_S); сегменты с наложением пропускаются."""
+    cands: list[tuple[float, float, float]] = []  # (dur, t0, t1)
+    overlap_min = 0.7
+    for seg in segs:
+        if seg.speaker_source in ("multi_voice", "voice_mix"):
+            continue
+        t0, t1 = seg.t_start, seg.t_end
+        if turns:
+            label, ratio = label_at_turns(turns, t0, t1)
+            if ratio >= overlap_min and label:
+                clean = turn_subrange(turns, t0, t1, label)
+                if clean is None:
+                    continue
+                t0, t1 = clean
+            else:
+                continue  # наложение / метка не ясна — в шумные эталоны не идёт
+        if t1 - t0 >= embed_min_s():
+            cands.append((t1 - t0, t0, t1))
+    cands.sort(reverse=True)
+    cands = cands[:EMBED_MAX_SEGS]
+    if not cands:
+        return None
+    vecs = []
+    for _dur, t0, t1 in cands:
+        with tempfile.NamedTemporaryFile(suffix=".wav") as tf:
+            extract_wav_slice(wav, t0, t1, Path(tf.name))
+            vec = compute_embedding_for_file(Path(tf.name))
+        if vec:
+            vecs.append(vec)
+    if not vecs:
+        return None
+    n = len(vecs[0])
+    mean = [sum(v[i] for v in vecs) / len(vecs) for i in range(n)]
+    norm = math.sqrt(sum(x * x for x in mean)) or 1.0
+    return [x / norm for x in mean]

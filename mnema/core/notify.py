@@ -38,7 +38,8 @@ log = logging.getLogger("mnema.notify")
 
 def screenshot_root() -> Path:
     """Каталог скриншотов сбоев на общем volume api/worker/web-bot."""
-    return Path(os.environ.get("DATA_DIR", "/data")) / "failure_screenshots"
+    from .paths import screenshots_dir
+    return screenshots_dir()
 
 
 def safe_screenshot_path(value: str | None) -> str | None:

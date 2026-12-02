@@ -145,9 +145,8 @@ def _fail(job_id: int, exc: Exception) -> None:
 
 
 def _event(job_id: int, event: str, detail: str) -> None:
-    with get_session() as s:
-        s.add(SessionEvent(job_id=job_id, event=event, detail=detail[:500]))
-        s.commit()
+    from .events import log_event
+    log_event(job_id, event, detail)
 
 
 def _update_export_json(job_id: int, **fields: str) -> None:
@@ -193,8 +192,8 @@ def _atomic_copy(src: Path, dst: Path, job_id: int) -> None:
 
 
 def _find_source_audio(job_id: int) -> Path | None:
-    from ..worker.tasks import _job_paths
-    p = _job_paths(job_id)
+    from .paths import job_paths
+    p = job_paths(job_id)
     for key in ("mp3", "wav"):
         path = p[key]
         if path.exists() and path.stat().st_size > 0:

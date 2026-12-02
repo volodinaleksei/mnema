@@ -700,13 +700,16 @@ def test_apply_failure_raises_with_children_and_marked_partial(env, monkeypatch)
     _stub_detect(monkeypatch, [
         {"t": 2750.0, "confidence": 0.9, "topic_after": "Вторая"},
         {"t": 5500.0, "confidence": 0.9, "topic_after": "Третья"}])
-    real_paths = tk._job_paths
+    # split берёт пути из core.paths (аудит 12.2026: core больше не
+    # импортирует _job_paths из worker) — глушим там
+    import mnema.core.paths as core_paths
+    real_paths = core_paths.job_paths
 
     def boom_paths(job_id):
         if job_id != jid:  # paths первого же потомка — диск сгорел
             raise RuntimeError("диск сгорел")
         return real_paths(job_id)
-    monkeypatch.setattr(tk, "_job_paths", boom_paths)
+    monkeypatch.setattr(core_paths, "job_paths", boom_paths)
     with pytest.raises(sp.SplitApplyError) as ei:
         sp.split_job(jid)
     assert len(ei.value.child_ids) == 1  # правый хвост успел отделиться (коммит)

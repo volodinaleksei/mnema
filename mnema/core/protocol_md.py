@@ -7,11 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .coalesce import coalesce_segments, expand_segments, speaker_display
-
-
-def _fmt(sec: float) -> str:
-    sec = int(sec or 0)
-    return f"{sec // 3600:02d}:{(sec % 3600) // 60:02d}:{sec % 60:02d}"
+from .fmt import fmt_ts as _fmt
 
 
 def _humanize_duration(sec: float) -> str:

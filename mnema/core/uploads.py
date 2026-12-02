@@ -69,7 +69,8 @@ def keep_source() -> bool:
 
 
 def _uploads_dir() -> Path:
-    d = Path(os.environ.get("DATA_DIR", "/data")) / "uploads"
+    from .paths import uploads_dir
+    d = uploads_dir()
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -92,7 +93,8 @@ def _check_free_space(need: int | None) -> None:
     if need is None:
         return
     reserve = max(1, int(settings.get("UPLOAD_CONCURRENT_RESERVE", "2") or 2))
-    free = _free_bytes(Path(os.environ.get("DATA_DIR", "/data")))
+    from .paths import data_dir
+    free = _free_bytes(data_dir())
     if free is not None and free < need * reserve:
         raise ValueError("На диске мало свободного места для загрузки "
                          "(с запасом на параллельные загрузки)")
@@ -256,7 +258,8 @@ def finalize(upload_id: int) -> Job:
         duration = probe["duration_s"] or 0.0
         ext = path.suffix.lower()
         # перенос в канонический каталог job'а
-        dest_dir = Path(os.environ.get("DATA_DIR", "/data")) / "jobs" / str(job_id)
+        from .paths import job_dir
+        dest_dir = job_dir(job_id)
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest = dest_dir / f"raw{ext}"
         if ext == ".webm":

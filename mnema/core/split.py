@@ -27,7 +27,8 @@ from sqlalchemy import select, update
 
 from . import settings
 from .db import get_session
-from .models import AudioFile, Job, Segment, SessionEvent
+from .fmt import fmt_ts as _fmt  # noqa: E402  (общий форматтер, core/fmt.py)
+from .models import AudioFile, Job, Segment
 
 
 def split_enabled() -> bool:
@@ -191,14 +192,8 @@ def _clip_turns(turns: list | None, lo: float, hi: float) -> list | None:
 
 
 def _event(job_id: int, event: str, detail: str) -> None:
-    with get_session() as s:
-        s.add(SessionEvent(job_id=job_id, event=event, detail=detail[:1000]))
-        s.commit()
-
-
-def _fmt(sec: float) -> str:
-    sec = max(0, int(sec))
-    return f"{sec // 3600:02d}:{(sec % 3600) // 60:02d}:{sec % 60:02d}"
+    from .events import log_event
+    log_event(job_id, event, detail)
 
 
 def _persist_skip(job_id: int, reason: str) -> None:
@@ -334,8 +329,7 @@ def split_job(job_id: int) -> list[int]:
     LLMError из детекции — наружу (caller пишет split_skipped и не роняет
     job); всё после «граница принята» не откатывается."""
     from .llm_client import detect_meeting_boundaries
-    from ..worker.tasks import _job_paths
-
+    from .paths import job_paths as _job_paths
     with get_session() as s:
         job = s.get(Job, job_id)
         if job is None:
@@ -476,8 +470,8 @@ def _slice_duration(p: dict, kinds: tuple[str, ...]) -> float:
 
 
 def _transcript_for_split(job_id: int) -> str:
-    from ..worker.tasks import _fmt, _transcript_lines
-    from .coalesce import coalesce_segments, expand_segments, speaker_display
+    from .coalesce import coalesce_segments, expand_segments, speaker_display, transcript_lines
+    from .fmt import fmt_ts as _fmt
     with get_session() as s:
         job = s.get(Job, job_id)
         turns = job.diar_turns if job is not None else None
@@ -487,7 +481,7 @@ def _transcript_for_split(job_id: int) -> str:
     gap = silence_gap_s()
     expanded = expand_segments(list(segs), turns)
     if gap <= 0:
-        return _transcript_lines(segs, turns)
+        return transcript_lines(segs, turns)
     disp = coalesce_segments(expanded)
     out: list[str] = []
     prev_end: float | None = None

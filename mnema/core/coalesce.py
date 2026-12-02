@@ -305,3 +305,14 @@ def coalesce_segments(segments: list) -> list[DisplaySegment]:
             ))
         last_end = seg.t_end if seg.t_end is not None else seg.t_start
     return out
+
+
+def transcript_lines(segs: list, turns: list | None = None) -> str:
+    """Стенограмма как текст: "ЧЧ:ММ:СС Имя: реплика" (аудит 12.2026 —
+    раньше `_transcript_lines` жил в worker.tasks и импортировался из core)."""
+    from .fmt import fmt_ts
+    out = []
+    for seg in coalesce_segments(expand_segments(list(segs), turns)):
+        mix = " [два голоса]" if getattr(seg, "two_voices", False) else ""
+        out.append(f"{fmt_ts(seg.t_start)} {speaker_display(seg)}{mix}: {seg.text}")
+    return "\n".join(out)

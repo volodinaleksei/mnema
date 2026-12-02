@@ -192,7 +192,8 @@ def _cluster_embedding_for(s, job_id: int, cluster_label: str) -> list[float] | 
     if _embedding_backend() != "pyannote":
         return None
     try:
-        from ..worker.tasks import _cluster_embedding, _job_paths
+        from .embedding import cluster_embedding as _cluster_embedding
+        from .paths import job_paths as _job_paths
         from .models import Job
         wav = _job_paths(job_id)["wav"]
         if not wav.exists():

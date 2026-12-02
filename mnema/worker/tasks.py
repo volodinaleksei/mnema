@@ -22,15 +22,13 @@ log = logging.getLogger("mnema.tasks")
 
 
 def _data_dir() -> Path:
-    return Path(os.environ.get("DATA_DIR", "/data"))
+    from ..core.paths import data_dir
+    return data_dir()
 
 
 def _job_paths(job_id: int) -> dict[str, Path]:
-    d = _data_dir() / "jobs" / str(job_id)
-    d.mkdir(parents=True, exist_ok=True)
-    return {"dir": d, "webm": d / "raw.webm", "wav": d / "meeting.wav",
-            "mp3": d / "meeting.mp3", "steno": d / "steno.md",
-            "full_wav": d / "meeting-full.wav", "full_mp3": d / "meeting-full.mp3"}
+    from ..core.paths import job_paths
+    return job_paths(job_id)
 
 
 # ---------------------------------------------------------------- ASR (FT-11..15)
@@ -471,9 +469,8 @@ def _run_split_and_structure(job_id: int) -> None:
 
 
 def _log_event(job_id: int, event: str, detail: str) -> None:
-    with get_session() as s:
-        s.add(SessionEvent(job_id=job_id, event=event, detail=detail[:1000]))
-        s.commit()
+    from ..core.events import log_event
+    log_event(job_id, event, detail)
 
 
 def run_voice_enroll(job_id: int, cluster_label: str) -> None:
@@ -1038,79 +1035,11 @@ def _phrase_resort(s, job_id: int, wav: Path, segs: list,
     return created
 
 
-def _embed_min_s() -> float:
-    """EMBED_MIN_S: минимальная длительность фрагмента для embedding (s)."""
-    try:
-        return float(settings.get("EMBED_MIN_S", "1.5") or 1.5)
-    except ValueError:
-        return 1.5
-
-
-EMBED_MAX_SEGS = 10        # лучших фрагментов на кластер (качество > скорость)
-
-
-def _cluster_embedding(wav: Path, segs: list, turns: list | None = None
-                       ) -> list[float] | None:
-    """Среднее по ЛУЧШИМ чистым фрагментам кластера.
-
-    Раньше брались первые 5 сегментов >= 1.5 s — самые ранние, а не самые
-    богатые; теперь отбор по длительности. Если есть turns диаризации,
-    в embedding берётся только часть сегмента, покрытая turn кластера
-    (чистый подинтервал >= EMBED_MIN_S); сегменты с наложением пропускаются."""
-    from ..core.vad import extract_wav_slice
-    from ..core.diarize import label_at_turns
-    import tempfile
-    cands: list[tuple[float, float, float]] = []  # (dur, t0, t1)
-    overlap_min = 0.7
-    for seg in segs:
-        if seg.speaker_source in ("multi_voice", "voice_mix"):
-            continue
-        t0, t1 = seg.t_start, seg.t_end
-        if turns:
-            label, ratio = label_at_turns(turns, t0, t1)
-            if ratio >= overlap_min and label:
-                clean = _turn_subrange(turns, t0, t1, label)
-                if clean is None:
-                    continue
-                t0, t1 = clean
-            else:
-                continue  # наложение / метка не ясна — в шумные эталоны не идёт
-        if t1 - t0 >= _embed_min_s():
-            cands.append((t1 - t0, t0, t1))
-    cands.sort(reverse=True)
-    cands = cands[:EMBED_MAX_SEGS]
-    if not cands:
-        return None
-    vecs = []
-    for _dur, t0, t1 in cands:
-        with tempfile.NamedTemporaryFile(suffix=".wav") as tf:
-            extract_wav_slice(wav, t0, t1, Path(tf.name))
-            from ..core.speaker import compute_embedding_for_file
-            vec = compute_embedding_for_file(Path(tf.name))
-        if vec:
-            vecs.append(vec)
-    if not vecs:
-        return None
-    n = len(vecs[0])
-    mean = [sum(v[i] for v in vecs) / len(vecs) for i in range(n)]
-    import math
-    norm = math.sqrt(sum(x * x for x in mean)) or 1.0
-    return [x / norm for x in mean]
-
-
-def _turn_subrange(turns: list, t0: float, t1: float, label: str
-                   ) -> tuple[float, float] | None:
-    """Самый длинный подинтервал [t0, t1], покрытый turn `label`."""
-    best: tuple[float, float] | None = None
-    for ts, te, spk in turns:
-        if spk != label:
-            continue
-        a, b = max(ts, t0), min(te, t1)
-        if b - a <= 0:
-            continue
-        if best is None or (b - a) > (best[1] - best[0]):
-            best = (a, b)
-    return best
+# Аудит 12.2026: логика переехала в core/embedding.py (core не должен
+# зависеть от worker); алиасы — для существующих вызовов в этом модуле.
+from ..core.embedding import (EMBED_MAX_SEGS, cluster_embedding as _cluster_embedding,  # noqa: E402,F401
+                              embed_min_s as _embed_min_s,  # noqa: F401
+                              turn_subrange as _turn_subrange)  # noqa: F401
 
 
 def _write_steno(job_id: int, p: dict) -> Path:
@@ -1139,9 +1068,7 @@ def _write_steno(job_id: int, p: dict) -> Path:
     return p["steno"]
 
 
-def _fmt(sec: float) -> str:
-    sec = int(sec)
-    return f"{sec // 3600:02d}:{(sec % 3600) // 60:02d}:{sec % 60:02d}"
+from ..core.fmt import fmt_ts as _fmt  # noqa: E402  (общий форматтер, core/fmt.py)
 
 
 def _archive_day(date_value: dt.datetime | None) -> str:
@@ -1336,9 +1263,5 @@ def _route_after_structure(job_id: int) -> None:
 
 
 def _transcript_lines(segs: list, turns: list | None = None) -> str:
-    from ..core.coalesce import coalesce_segments, expand_segments, speaker_display
-    out = []
-    for seg in coalesce_segments(expand_segments(list(segs), turns)):
-        mix = " [два голоса]" if getattr(seg, "two_voices", False) else ""
-        out.append(f"{_fmt(seg.t_start)} {speaker_display(seg)}{mix}: {seg.text}")
-    return "\n".join(out)
+    from ..core.coalesce import transcript_lines
+    return transcript_lines(segs, turns)

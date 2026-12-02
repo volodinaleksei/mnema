@@ -74,7 +74,8 @@ def cluster_embedding_for(job_id: int, cluster: str) -> list[float] | None:
 
     Если в job'е сохранены turns диаризации, в embedding берутся только
     чистый подинтервал кластера (без наложения чужой речи)."""
-    from ..worker.tasks import _cluster_embedding, _job_paths
+    from .embedding import cluster_embedding as _cluster_embedding
+    from .paths import job_paths as _job_paths
     wav = _job_paths(job_id)["wav"]
     if not wav.exists():
         return None
@@ -206,6 +207,8 @@ def rematch_job(job_id: int) -> None:
     """Пере-матчинг кластеров job'а по новым эмбеддингам (_run_speaker сама
     закрывает pending review при verdict=auto). Если уточнений больше нет и
     job стоял в awaiting_review — возобновляем LLM-анализ."""
+    # H-остаётся (аудит 12.2026): _run_speaker — тяжёлая оркестрация
+    # voiceprint-матчинга, живёт в worker; её вынос — отдельный ремонт.
     from ..worker.tasks import _run_speaker
     _run_speaker(job_id)
     with get_session() as s:

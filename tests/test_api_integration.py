@@ -82,6 +82,16 @@ def test_create_job_from_invite_link(client):
     assert ji["meeting_id"] == "9814832357" and ji["pwd"] == "abc"
 
 
+def test_finished_from_launching_recovers_to_processing(client):
+    """Статус recording мог не дойти: /finished обязан вытащить job из launching."""
+    jid = client.post("/api/jobs", json={"meeting_id": "9814832999"}).json()["id"]
+    assert client.post(f"/api/jobs/{jid}/status",
+                       json={"status": "launching"}).status_code == 200
+    r = client.post(f"/api/jobs/{jid}/finished", json={})
+    assert r.status_code == 200
+    assert client.get(f"/api/jobs/{jid}").json()["status"] == "processing"
+
+
 def test_create_job_from_raw_meeting_id_keeps_join_link_empty(client):
     """UI разрешает вводить номер встречи: он не должен попадать в
     join_link как есть (web-bot тогда делает page.goto('123456789'))."""

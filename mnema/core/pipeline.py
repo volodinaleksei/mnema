@@ -27,7 +27,8 @@ log = logging.getLogger("mnema.pipeline")
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     "scheduled": {"launching", "processing", "cancelled", "failed",
                   "uploading"},
-    "launching": {"recording", "failed", "scheduled", "cancelled"},
+    "launching": {"recording", "processing", "failed", "scheduled",
+                   "cancelled"},
     "recording": {"processing", "failed", "cancelled"},
     "uploading": {"processing", "failed", "cancelled"},
     "processing": {"awaiting_llm", "awaiting_review", "done", "failed",

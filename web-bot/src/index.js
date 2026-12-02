@@ -279,6 +279,11 @@ async function runTask(task, redis) {
       await releaseJobVnc(job_id);
     }
     if (run.ok) {
+      // Страховка: onEvent("joined") шлёт recording без await. Если статус
+      // не дошёл, /finished из launching раньше молча проглатывался, и
+      // watchdog через 30 мин останавливал запись. Подтверждаем статус перед
+      // финализацией (повтор идемпотентен: API ответит already).
+      await postStatus(job_id, "recording");
       await postFinished(job_id, run);
     } else if (run.fail_reason === "cancelled") {
       await postStatus(job_id, "cancelled", "manual_leave", run.error).catch(() => {});

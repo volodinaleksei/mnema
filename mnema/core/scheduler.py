@@ -291,7 +291,7 @@ def maintenance_job() -> None:
     try:
         stalled_recording_watch()
     except Exception:  # noqa: BLE001 — watchdog не должен ронить maintenance
-        pass
+        log.exception("stalled_recording_watch failed")
     try:
         stalled_processing_watch()
     except Exception:  # noqa: BLE001 — P1-1: sweeper не ронит maintenance
@@ -308,7 +308,7 @@ def maintenance_job() -> None:
     try:
         gc_stale_uploads()
     except Exception:  # noqa: BLE001 — GC не должен ронить maintenance
-        pass
+        log.exception("gc_stale_uploads failed")
     try:
         retention_purge()
     except Exception:  # noqa: BLE001 — P2-6: retention не ронит maintenance
@@ -317,7 +317,7 @@ def maintenance_job() -> None:
         from .export import retry_pending_exports
         retry_pending_exports()
     except Exception:  # noqa: BLE001 — export не должен ронить maintenance
-        pass
+        log.exception("retry_pending_exports failed")
 
 
 def import_ics(text: str) -> int:

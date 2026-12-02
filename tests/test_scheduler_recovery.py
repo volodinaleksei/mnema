@@ -305,9 +305,11 @@ def test_fresh_launching_not_failed(db, monkeypatch):
     assert pipeline.stalled_launching_watch() == 0
 
 
-def test_maintenance_tick_survives_failing_step(db, monkeypatch):
+def test_maintenance_tick_survives_failing_step(db, monkeypatch, caplog):
     """Отказ одного шага (напр. БД заблокирована) не должен пропускать
     остаток тика: drain команд, GC загрузок, retention, ретраи экспорта."""
+    import logging
+    caplog.set_level(logging.ERROR)
     import mnema.core.pipeline as pipeline
     import mnema.core.jobs_launch as jl
     calls: list[str] = []
@@ -322,3 +324,4 @@ def test_maintenance_tick_survives_failing_step(db, monkeypatch):
     from mnema.core.scheduler import maintenance_job
     maintenance_job()
     assert "drain" in calls
+    assert "review_timeout_check failed" in caplog.text

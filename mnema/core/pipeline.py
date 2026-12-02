@@ -263,7 +263,7 @@ def review_timeout_check() -> int:
             if resume_after_reviews(jid):
                 done += 1
         except Exception:  # noqa: BLE001 — не роняем maintenance
-            pass
+            log.exception("review timeout resume failed for job %s", jid)
     return done
 
 

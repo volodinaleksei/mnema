@@ -11,8 +11,9 @@ down:          ## остановить
 build:
 	docker compose build
 
-test:          ## pytest в локальном venv
+test:          ## pytest в локальном venv + node --test для web-bot
 	./venv/bin/python -m pytest
+	node --test web-bot/test/
 
 example:       ## пересобрать .env.example из реестра (FT-37)
 	./venv/bin/python -m mnema.core.registry > .env.example

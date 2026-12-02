@@ -170,8 +170,8 @@ Bootstrap-ключи и инфраструктура — в `.env` или пер
 полный самодокументированный список — `.env.example` (генерируется из реестра
 `mnema/core/registry.py`: `python -m mnema.core.registry > .env.example`,
 `make example`). Классы ключей: `[R]` required, `[D]` defaulted,
-`[C:*]` capability. CI‑тест ловит дрейф реестра и примера; на старте
-сервисов — preflight `[R]`‑ключей.
+`[C:*]` capability. Тесты ловят дрейф реестра и примера
+(`tests/test_registry.py`); на старте сервисов — preflight `[R]`‑ключей.
 
 Операторские настройки (почта, уведомления, LLM/ASR, пороги, retention,
 экспорт) можно менять в веб-интерфейсе **`/settings`** или через

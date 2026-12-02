@@ -172,6 +172,46 @@ def test_schedule_job_for_past_enqueues_immediately(db, monkeypatch):
     assert called[0][1] <= dt.datetime.now(dt.timezone.utc)
 
 
+def test_schedule_job_for_too_old_fails_without_push(db, monkeypatch):
+    from mnema.core import scheduler, jobs_launch
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+
+    called: list[tuple[int, dt.datetime]] = []
+    monkeypatch.setattr(jobs_launch, "enqueue_launch",
+                        lambda jid, run_at: called.append((jid, run_at)) or True)
+    old = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)
+    jid = _mk_job("scheduled", old)
+    scheduler.schedule_job_for(jid)
+    assert called == []
+    with get_session() as s:
+        job = s.get(Job, jid)
+        assert job.status == "failed"
+        assert job.fail_reason == "launch_missed"
+
+
+def test_scheduler_has_misfire_grace():
+    from mnema.core import scheduler
+    assert scheduler.get_scheduler()._job_defaults["misfire_grace_time"] == 3600
+
+
+def test_enqueue_launch_too_old_fails_without_push(db, monkeypatch):
+    from mnema.core import jobs_launch
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+
+    pushed: list[dict] = []
+    monkeypatch.setattr(jobs_launch, "_queue_push",
+                        lambda key, payload: pushed.append(payload) or True)
+    old = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)
+    jid = _mk_job("scheduled", old)
+    assert jobs_launch.enqueue_launch(jid, dt.datetime.now(dt.timezone.utc)) is False
+    assert pushed == []
+    with get_session() as s:
+        job = s.get(Job, jid)
+        assert job.status == "failed" and job.fail_reason == "launch_missed"
+
+
 def test_schedule_job_for_future_respects_prejoin(db, monkeypatch):
     from mnema.core import scheduler, jobs_launch
     called: list[tuple[int, dt.datetime]] = []

@@ -118,33 +118,12 @@ def parse_ics(text: str, *, require_link: bool = True,
     return events
 
 
-def schedule_job_for(job_id: int) -> None:
-    """Поставить в очередь запуска: за BOT_PREJOIN до start_at (или сразу)."""
-    from . import jobs_launch  # лок. import для избежания цикла
-    with get_session() as s:
-        job = s.get(Job, job_id)
-        start_at = job.start_at
-    prejoin = int(settings.get("BOT_PREJOIN_SECONDS", "300") or 300)
-    nowts = dt.datetime.now(dt.timezone.utc)
-    if start_at is None:
-        run_at = nowts
-    else:
-        if start_at.tzinfo is None:
-            # SQLite вернёт start_at наивным: записан он всегда aware UTC
-            # (web/API переводят локальный ввод в UTC до записи), значит
-            # наивное значение из БД — это UTC, а НЕ локальное время.
-            # Повторный local_to_utc сдвигал запуск на -3ч (встреча 56/57).
-            start_at = start_at.replace(tzinfo=dt.timezone.utc)
-        run_at = max(start_at - dt.timedelta(seconds=prejoin), nowts)
-    jobs_launch.enqueue_launch(job_id, run_at)
-
-
 def reschedule_missed_jobs() -> int:
     """Восстановление после рестарта api: in-memory APScheduler теряет
     отложенные записки launch:*, расписваем их заново для всех scheduled job.
 
-    Просроченные start_at идут сразу (schedule_job_for ограничивает
-    run_at = max(start_at - prejoin, now)): бот зайдёт в идущую встречу.
+    Просроченные в пределах LAUNCH_MAX_LATE_MIN идут сразу; более старые
+    помечаются failed(launch_missed), чтобы бот не зашёл в чужой созвон.
     """
     with get_session() as s:
         ids = [j.id for j in s.execute(
@@ -164,9 +143,66 @@ def get_scheduler() -> BackgroundScheduler:
     global _scheduler
     if _scheduler is None:
         from .tz import app_tz
-        # cron (digest 09:00, health 09:00) — по локальному поясу, не по UTC
-        _scheduler = BackgroundScheduler(timezone=app_tz())
+        # cron (digest 09:00, health 09:00) — по локальному поясу, не по UTC.
+        # misfire_grace_time=3600: дефолт APScheduler 1 с терял launch:<id>
+        # при любой задержке планировщика (GIL/SQLite/пауза контейнера).
+        _scheduler = BackgroundScheduler(
+            timezone=app_tz(),
+            job_defaults={"misfire_grace_time": 3600, "coalesce": True})
     return _scheduler
+
+
+def launch_max_late_minutes() -> float:
+    try:
+        return float(settings.get("LAUNCH_MAX_LATE_MIN", "60") or 60)
+    except ValueError:
+        return 60.0
+
+
+def start_too_late(start_at: dt.datetime | None,
+                   now: dt.datetime | None = None) -> bool:
+    """True — scheduled-встреча старше окна LAUNCH_MAX_LATE_MIN."""
+    if start_at is None:
+        return False
+    limit = launch_max_late_minutes()
+    if limit <= 0:
+        return False
+    now = now or dt.datetime.now(dt.timezone.utc)
+    if start_at.tzinfo is None:
+        start_at = start_at.replace(tzinfo=dt.timezone.utc)
+    return (now - start_at).total_seconds() > limit * 60.0
+
+
+def fail_stale_job(job_id: int, start_at: dt.datetime | None) -> None:
+    from .pipeline import transition
+    ts = start_at.isoformat() if start_at else "?"
+    transition(job_id, "failed", fail_reason="launch_missed",
+               event="launch_missed",
+               error=f"встреча просрочена: start_at {ts}, "
+                     f"порог {int(launch_max_late_minutes())} мин")
+
+
+def schedule_job_for(job_id: int) -> None:
+    """Поставить в очередь запуска: за BOT_PREJOIN до start_at (или сразу)."""
+    from . import jobs_launch  # лок. import для избежания цикла
+    with get_session() as s:
+        job = s.get(Job, job_id)
+        start_at = job.start_at
+    if start_too_late(start_at):
+        try:
+            fail_stale_job(job_id, start_at)
+        except Exception:  # noqa: BLE001 — статус мог уже смениться
+            pass
+        return
+    prejoin = int(settings.get("BOT_PREJOIN_SECONDS", "300") or 300)
+    nowts = dt.datetime.now(dt.timezone.utc)
+    if start_at is None:
+        run_at = nowts
+    else:
+        if start_at.tzinfo is None:
+            start_at = start_at.replace(tzinfo=dt.timezone.utc)
+        run_at = max(start_at - dt.timedelta(seconds=prejoin), nowts)
+    jobs_launch.enqueue_launch(job_id, run_at)
 
 
 def _cron_jobs() -> list[tuple[str, str, object, str]]:

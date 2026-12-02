@@ -143,6 +143,16 @@ def enqueue_launch(job_id: int, run_at: dt.datetime) -> bool:
     _push_launch пересоздаёт себя с retry."""
     if not _job_is_scheduled(job_id):
         return False
+    from .scheduler import start_too_late, fail_stale_job
+    with get_session() as s:
+        job = s.get(Job, job_id)
+        start_at = job.start_at if job is not None else None
+    if start_too_late(start_at):
+        try:
+            fail_stale_job(job_id, start_at)
+        except Exception:  # noqa: BLE001 — статус мог уже смениться
+            pass
+        return False
     now = dt.datetime.now(dt.timezone.utc)
     delay = (run_at - now).total_seconds()
     retries = int(settings.get("LAUNCH_PUSH_RETRIES", "30") or 30)

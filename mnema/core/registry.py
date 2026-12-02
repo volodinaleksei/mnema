@@ -202,6 +202,11 @@ REGISTRY: tuple[Block, ...] = (
             readers="api (maintenance_job)", when="watchdog launching",
             if_empty="30 min", comment="web-bot не сообщил recording — "
                     "stop + failed, чтобы job не висел активным вечно"),
+        Key("LAUNCH_MAX_LATE_MIN", DEFAULTED, "60",
+            readers="api (scheduler)", when="не запускать просроченные scheduled",
+            if_empty="60 min", comment="встреча старше этого окна не "
+                    "запускается после простоя/рестарта: бот не должен "
+                    "заходить в чужой/завершившийся созвон"),
         Key("MIN_FREE_DISK_MB", DEFAULTED, "100",
             readers="web-bot", when="disk-guard при записи чанков",
             if_empty="100 MB", comment="падение/IO ошибка -> alert + чанки"

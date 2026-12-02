@@ -66,7 +66,7 @@
     {% if job.end_at %}<tr><th>Плановое окончание (МСК)</th><td>{{ job.end_at|msk }}</td></tr>{% endif %}
     <tr><th>Запись начата (МСК)</th><td>{{ job.started_ts|msk }}</td></tr>
     <tr><th>Завершено (МСК)</th><td>{{ job.ended_ts|msk }}</td></tr>
-    {% if job.fail_reason %}<tr><th>Причина сбоя</th><td>{{ job.fail_reason }}</td></tr>{% endif %}
+    {% if job.fail_reason %}<tr><th>Причина сбоя</th><td title="{{ action_ru(job.fail_reason) }}">{{ reason_ru(job.fail_reason) }} <span class="muted">({{ job.fail_reason }})</span></td></tr>{% endif %}
     {% if job.error %}<tr><th>Ошибка</th><td>{{ job.error }}</td></tr>{% endif %}
     {% if job.note %}<tr><th>Примечание</th><td>{{ job.note }}</td></tr>{% endif %}
   </table>
@@ -281,7 +281,7 @@ function leaveMeeting(jid) {
         : 'Ошибка: web-bot недоступен (redis недоступен)';
       if (j.stop_queued) setTimeout(() => location.reload(), 8000);
     })
-    .catch((e) => { st.textContent = 'Oshibka: ' + e.message; btn.disabled = false; });
+    .catch((e) => { st.textContent = 'Ошибка: ' + e.message; btn.disabled = false; });
 }
 </script>
 {% endif %}

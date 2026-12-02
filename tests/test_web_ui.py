@@ -211,3 +211,61 @@ def test_user_hints_on_pages(web):
     assert "регистрируется в два шага" in web.get("/voices").text
     assert "Подходят видеофайлы" in web.get("/jobs/upload").text
     assert "по частям" in web.get("/jobs/upload").text
+
+
+def test_web_404_html_page(web):
+    """404 по устаревшей ссылке — страница в каркасе UI, а не голый JSON;
+    /api/* остаются машинным JSON-ответом."""
+    r = web.get("/jobs/999999")
+    assert r.status_code == 404
+    assert "Страница не найдена" in r.text
+    assert 'class="sidebar"' in r.text  # каркас с навигацией на месте
+    r_api = web.get("/api/jobs/999999")
+    assert r_api.status_code == 404
+    assert "detail" in r_api.json()
+
+
+def test_job_detail_fail_reason_human(web):
+    """Причина сбоя на карточке встречи — по-русски, код в скобках,
+    рекомендация в title."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    jid = _mk_job(status="failed", topic="Диагностика",
+                  zoom_meeting_id="438350669")
+    with get_session() as s:
+        j = s.get(Job, jid)
+        j.fail_reason = "page_crash"
+        s.commit()
+    html = web.get(f"/jobs/{jid}").text
+    assert "страница или браузер упали во время записи" in html
+    assert "(page_crash)" in html
+    assert 'title="проверьте логи контейнера web-bot"' in html
+
+
+def test_dashboard_status_counts_are_links(web):
+    """Бейджи «Задачи по статусам» — ссылки на фильтр /jobs?status=…"""
+    _mk_job(status="done")
+    _mk_job(status="failed")
+    html = web.get("/").text
+    assert 'href="/jobs?status=done"' in html
+    assert 'href="/jobs?status=failed"' in html
+    assert 'class="status-link"' in html
+
+
+def test_dashboard_live_polling_without_full_reload(web):
+    """Пока есть активные записи, панель обновляется htmx-поллингом блока
+    #dash-live, а не location.reload() (тот сбрасывал прокрутку)."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    jid = _mk_job(status="recording")
+    html = web.get("/").text
+    assert 'id="dash-live"' in html
+    assert 'hx-trigger="every 10s"' in html
+    assert "location.reload(); }, 10000" not in html
+    # когда активных записей не осталось — поллинг не рендерится вовсе
+    with get_session() as s:
+        s.get(Job, jid).status = "done"
+        s.commit()
+    idle = web.get("/").text
+    assert 'id="dash-live"' in idle
+    assert 'hx-trigger="every 10s"' not in idle

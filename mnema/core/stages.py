@@ -203,6 +203,13 @@ def build_stages(job_id: int) -> list[dict]:
     stages = []
     for key, title, desc in STAGE_DEFS:
         st = states.get(key, "pending")
+        # «Протокол готов» осмыслен только в состоянии done; в остальных
+        # стадия — финализация (иначе упавшая встреча показывала «Протокол
+        # готов» с бейджем «Ошибка»).
+        if key == "done" and st != "done":
+            title = "Финализация протокола"
+            desc = ("Финальный протокол не сформирован — встреча завершилась ошибкой"
+                    if st == "failed" else "Сборка итогового протокола")
         ts = None
         detail = None
         if st == "done":

@@ -20,6 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..core import registry, settings
 from ..core.db import Base, get_engine
@@ -115,6 +116,22 @@ app.include_router(voices.router)
 app.include_router(uploads.router)
 app.include_router(web_ui.router)
 app.add_exception_handler(PlanerError, planer.planer_error_handler)
+
+
+# --- 404 для веб-страниц: карточка в каркасе UI вместо голого JSON ----------
+# /api/* и статика остаются JSON (машинные клиенты); HTML-навигация оператора
+# по устаревшей ссылке (встреча удалена, опечатка) видит страницу с навигацией.
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_html_404(request: Request, exc: StarletteHTTPException):
+    if exc.status_code == 404 and request.method == "GET" \
+            and not request.url.path.startswith(("/api/", "/static/")):
+        return templates.TemplateResponse(request, "status_page.html", {
+            "request": request, "icon": "🔎", "tone": "warn",
+            "title": "Страница не найдена",
+            "text": "Проверьте ссылку: возможно, встреча удалена или адрес "
+                    "введён с опечаткой."}, status_code=404)
+    return JSONResponse({"detail": exc.detail}, status_code=exc.status_code,
+                        headers=getattr(exc, "headers", None))
 
 
 def _custom_openapi():

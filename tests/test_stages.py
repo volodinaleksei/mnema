@@ -233,3 +233,22 @@ def test_split_child_hides_upload_and_recording(env):
     assert st["upload"] == "skipped"
     assert st["recording"] == "skipped"
     assert st["split"] == "skipped"  # потомок сам не делится
+
+
+def test_done_stage_title_state_aware(env):
+    """«Протокол готов» — только для done; при сбое стадия финализации
+    не должна называться «готов» с бейджем «Ошибка» (UI-ремарка 12.2026)."""
+    from mnema.core.stages import build_stages
+    jid_failed = _mk_job(status="failed", source="zoom",
+                         fail_reason="stalled_processing")
+    failed = build_stages(jid_failed)[-1]
+    assert failed["state"] == "failed"
+    assert failed["title"] == "Финализация протокола"
+    jid_done = _mk_job(status="done", source="zoom")
+    done = build_stages(jid_done)[-1]
+    assert done["state"] == "done"
+    assert done["title"] == "Протокол готов"
+    jid_processing = _mk_job(status="processing", source="zoom")
+    pending = build_stages(jid_processing)[-1]
+    assert pending["state"] == "pending"
+    assert pending["title"] == "Финализация протокола"

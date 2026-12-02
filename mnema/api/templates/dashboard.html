@@ -47,6 +47,13 @@
   </table>
   </div>
 </div>
+{# Живой блок панели: пока есть активные записи, htmx раз в 10 с подтягивает
+   свежую версию этого блока (hx-select из полной страницы) — без
+   location.reload(), чтобы не сбрасывать прокрутку и не дёргать страницу.
+   Когда активных записей не остаётся, атрибуты не рендерятся и поллинг
+   останавливается сам. #}
+<div id="dash-live" {% if active %}hx-get="/" hx-select="#dash-live"
+     hx-target="#dash-live" hx-swap="outerHTML" hx-trigger="every 10s"{% endif %}>
 <div class="card">
   <h3>Активные записи{% if active|selectattr('status', 'equalto', 'recording')|list %} <span class="rec-dot" aria-hidden="true"></span>{% endif %}</h3>
   <div class="table-wrap">
@@ -89,15 +96,17 @@
 </div>
 <div class="card">
   <h3>Задачи по статусам</h3>
-  <p>{% for k,v in job_status_counts.items() %}{{ badge(k) }} <b>{{ v }}</b>&nbsp; {% else %}<span class="muted">Задач нет</span>{% endfor %}</p>
+  <p>{% for k,v in job_status_counts.items() %}
+    <a href="/jobs?status={{ k }}" class="status-link"
+       title="Показать встречи в этом статусе">{{ badge(k) }} <b>{{ v }}</b></a>&nbsp;
+    {% else %}<span class="muted">Задач нет</span>{% endfor %}</p>
+</div>
 </div>
 {% endblock %}
 {% block scripts %}
 <script>
-{% if active %}
-// Автообновление панели, пока идут активные записи
-setTimeout(function () { location.reload(); }, 10000);
-{% endif %}
+// VNC-сессии панели: живой экран открывается сразу, создание идёт через fetch.
+// Обновление таблиц активных записей — htmx-поллинг блока #dash-live (выше).
 function openVncUrl(data) {
   const st = document.getElementById('setup-vnc-status');
   if (data && data.url) {           // живая сессия — сразу открываем

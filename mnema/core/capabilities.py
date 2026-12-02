@@ -22,7 +22,7 @@ def _probe(base_url: str, api_key: str | None, probe_path: str = "/models") -> t
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
         r = httpx.get(url, headers=headers, timeout=5.0)
-        if r.status_code < 500:
+        if 200 <= r.status_code < 400:
             return True, f"HTTP {r.status_code}"
         return False, f"HTTP {r.status_code}"
     except Exception as e:  # noqa: BLE001

@@ -135,3 +135,16 @@ def test_health_full_payload_without_api_token(web, monkeypatch):
     monkeypatch.delenv("API_TOKEN", raising=False)
     r = web.get("/health")
     assert "capabilities" in r.json()
+
+
+def test_probe_auth_error_is_misconfigured(monkeypatch):
+    from mnema.core import capabilities
+
+    class Resp:
+        status_code = 401
+
+    monkeypatch.setattr(capabilities.httpx, "get",
+                        lambda *a, **kw: Resp())
+    ok, detail = capabilities._probe("http://llm.example/v1", "key")
+    assert ok is False
+    assert "401" in detail

@@ -205,10 +205,22 @@ services:
     # тег НЕ пиним на minor: переключение image (redis:7 -> redis:7.4)
     # пересоздаст контейнер и сбросит очередь launch/LLM-gate (AGENTS.md).
     image: redis:7
+    environment:
+      # Аудит 12.2026: опциональный пароль (docker/redis-entry.sh). Если
+      # задан REDIS_PASSWORD, REDIS_URL в .env должен стать
+      # redis://:<пароль>@redis:6379/0 (иначе api/worker/web-bot потеряют
+      # очередь). Пусто — без пароля, как раньше.
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
     volumes:
       - redis-data:/data
+      - ./docker/redis-entry.sh:/usr/local/bin/redis-entry.sh:ro
+      - ./docker/redis-ping.sh:/usr/local/bin/redis-ping.sh:ro
+    # CMD с файлом-скриптом (не CMD-SHELL с $-инлайном): compose НЕ
+    # разэскейпливает $$ в command, а пароль в тексте команды чужим глазам
+    # не нужен — переменная читается из окружения контейнера
+    command: ["sh", "/usr/local/bin/redis-entry.sh"]
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "sh", "/usr/local/bin/redis-ping.sh"]
       interval: 10s
       timeout: 5s
       retries: 5

@@ -242,7 +242,13 @@ def review_timeout_check() -> int:
         for j in jobs:
             deadline = j.review_deadline
             if deadline is None:
-                continue
+                # Старые/созданные в обход route job'ы не должны висеть в
+                # awaiting_review вечно: считаем дедлайн от created_ts.
+                created = j.created_ts
+                if created is not None and created.tzinfo is None:
+                    created = created.replace(tzinfo=dt.timezone.utc)
+                deadline = (created or now) + dt.timedelta(hours=hours)
+                j.review_deadline = deadline
             if deadline.tzinfo is None:
                 deadline = deadline.replace(tzinfo=dt.timezone.utc)
             if now >= deadline:

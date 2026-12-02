@@ -205,12 +205,8 @@ def externalize_vnc_url(vnc_url: str | None, base_url: str) -> str | None:
 
 
 def settings_actor(request: Request) -> str:
-    import hashlib
     host = request.client.host if request.client else "?"
-    token = os.environ.get("API_TOKEN", "").strip()
-    tag = (hashlib.sha256(token.encode()).hexdigest()[:8]
-           if token else "no-token")
-    return f"{host}/{tag}"
+    return f"{host}/operator"
 
 
 def settings_after_change(updated: list[str]) -> None:

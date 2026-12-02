@@ -5,7 +5,6 @@
 import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
 import { buildJoinUrl, apiHeaders, apiTimeoutMs, metaRetryDelayMs } from "./config.js";
 import { createLogger } from "./log.js";
 import { decideSilence, shouldAskConfirmEnd, shouldAlertSilence } from "./silence.js";
@@ -15,6 +14,7 @@ import { chunkWritePlan, shouldAbortWait, writeAllSync } from "./record_guard.js
 import { withTimeout } from "./async_guard.js";
 import { redactUrl, redactText } from "./redact.js";
 import { cooldownAllowed } from "./alert_cooldown.js";
+import { silenceWavBuffer } from "./silence_wav.js";
 import {
   END_CONTROL_SRC, LEAVE_SRCS, LEAVE_DIALOG_SRCS, EXIT_DIALOG_SRCS,
   MIC_CANDIDATE_SRC, MIC_MUTED_SRC, MIC_ACTIVE_SRC, MIC_MUTED_ICON_SRC,
@@ -35,12 +35,9 @@ const STOP_EVAL_TIMEOUT_MS = 5000;
 function ensureSilenceWav(dataDir) {
   const p = path.join(dataDir, "silence_mic.wav");
   try {
-    if (!fs.existsSync(p)) {
-      execFileSync("ffmpeg", ["-y", "-f", "lavfi", "-i",
-        "anullsrc=r=48000:cl=mono", "-t", "1", "-c:a", "pcm_s16le", p],
-        { stdio: "pipe", timeout: 60_000 });
-    }
-    return fs.statSync(p).size > 0 ? p : null;
+    if (!fs.existsSync(p) || fs.statSync(p).size <= 44)
+      fs.writeFileSync(p, silenceWavBuffer(1, 48000));
+    return fs.statSync(p).size > 44 ? p : null;
   } catch (e) {
     log.error("mic: failed to create silent wav:", e.message);
     return null;

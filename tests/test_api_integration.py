@@ -1216,18 +1216,30 @@ def _make_done_protocol(client, meeting_id):
     return jid, pid, md_path
 
 
-def test_protocol_md_download_refreshes_speaker_names(client):
+def test_protocol_md_download_serves_refreshed_file(client):
     _jid, pid, md_path = _make_done_protocol(client, "810810810")
+    from mnema.core.protocol_md import refresh_protocol
+    assert refresh_protocol(pid) is True
     r = client.get(f"/api/protocols/{pid}?format=md")
     assert r.status_code == 200
     assert "Ivanov I. I." in r.text
     assert "Голос SPEAKER_00" not in r.text
-    # файл на диске тоже перезаписан
+    # файл на диске тоже перезаписан refresh_protocol (PATCH, не GET)
     assert "Ivanov I. I." in md_path.read_text(encoding="utf-8")
+
+
+def test_protocol_get_does_not_rewrite_file(client):
+    _jid, pid, md_path = _make_done_protocol(client, "815815815")
+    before = md_path.read_text(encoding="utf-8")
+    r = client.get(f"/api/protocols/{pid}?format=md")
+    assert r.status_code == 200
+    assert md_path.read_text(encoding="utf-8") == before
 
 
 def test_protocol_md_keeps_source_ts_with_names(client):
     _jid, pid, _md = _make_done_protocol(client, "820820820")
+    from mnema.core.protocol_md import refresh_protocol
+    refresh_protocol(pid)
     text = client.get(f"/api/protocols/{pid}?format=md").text
     assert "01:02:05" in text  # Source-колонка сохранена
 
@@ -1323,6 +1335,8 @@ def _make_messy_protocol(client, meeting_id):
         md_path = Path(tempfile.mkdtemp()) / "protocol.md"
         proto.md_path = str(md_path)
         s.commit()
+    from mnema.core.protocol_md import refresh_protocol
+    refresh_protocol(pid)
     return jid, pid
 
 
@@ -1363,6 +1377,8 @@ def _make_two_voices_protocol(client, meeting_id):
         md_path = Path(tempfile.mkdtemp()) / "protocol.md"
         proto.md_path = str(md_path)
         s.commit()
+    from mnema.core.protocol_md import refresh_protocol
+    refresh_protocol(pid)
     return jid, pid
 
 

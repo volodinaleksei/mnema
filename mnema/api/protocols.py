@@ -16,11 +16,8 @@ router = APIRouter()
 
 @router.get("/api/protocols/{pid}")
 def api_protocol(pid: int, format: str = "md"):
-    from ..core.protocol_md import refresh_protocol
     if format not in ("md", "docx", "json"):
         raise HTTPException(400, "format: md|docx|json")
-    if format in ("md", "docx"):
-        refresh_protocol(pid)  # имена могут уточниться после публикации
     with get_session() as s:
         p = s.get(Protocol, pid)
         if p is None:

@@ -159,3 +159,55 @@ def test_web_job_cancel(web):
     jid = _mk_job(status="scheduled")
     assert web.post(f"/jobs/{jid}/cancel", follow_redirects=False).status_code == 200
     assert web.post("/jobs/999999/cancel").status_code == 404
+
+
+# ---- подсказки пользователю (UI-хинты, 12.2026) ----------------------------
+
+def test_status_badges_have_hint_titles(web):
+    """Бейджи статусов встреч несут всплывающее пояснение (title)."""
+    jid = _mk_job(status="recording", topic="С подсказкой")
+    html = web.get("/jobs").text
+    assert 'class="badge recording"' in html
+    assert 'title="Бот в созвоне и пишет аудио встречи"' in html
+    # нет метки для неизвестных статусов — бейдж остаётся валидным
+    assert 'class="badge recording"' not in html.replace(
+        '<span class="badge recording" title="Бот в созвоне и пишет аудио встречи">', "")
+
+
+def test_dashboard_fail_reason_human_readable(web):
+    """Причины сбоев на панели — по-русски, код — в скобках, рекомендация в title."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    jid = _mk_job(status="failed", topic="Сбойная")
+    with get_session() as s:
+        j = s.get(Job, jid)
+        j.fail_reason = "stalled_processing"
+        s.commit()
+    html = web.get("/").text
+    assert "обработка встречи зависла" in html
+    assert "(stalled_processing)" in html
+    assert 'title="повторите обработку встречи' in html
+
+
+def test_dashboard_fail_reason_unknown_code_falls_back(web):
+    """Неизвестный код показывается как есть, без дублирования в скобках."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    jid = _mk_job(status="failed", topic="Экзотика")
+    with get_session() as s:
+        j = s.get(Job, jid)
+        j.fail_reason = "weird_new_reason"
+        s.commit()
+    html = web.get("/").text
+    assert "weird_new_reason" in html
+    assert "weird_new_reason" not in html.split("weird_new_reason", 1)[1][:40]
+
+
+def test_user_hints_on_pages(web):
+    """Видимые подсказки на страницах: планирование, протоколы, голоса, загрузка."""
+    assert "Время — московское (МСК)" in web.get("/jobs").text
+    assert "Импорт встреч из файла календаря" in web.get("/jobs").text
+    assert "Протокол собирается автоматически" in web.get("/protocols").text
+    assert "регистрируется в два шага" in web.get("/voices").text
+    assert "Подходят видеофайлы" in web.get("/jobs/upload").text
+    assert "по частям" in web.get("/jobs/upload").text

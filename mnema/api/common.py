@@ -110,6 +110,10 @@ def stats_text(stats: dict | None) -> str:
 templates.env.globals["stats_text"] = stats_text
 templates.env.globals["app_tz_label"] = app_tz_label
 templates.env.globals["local_utc_offset"] = local_utc_offset
+# Человеко-читаемые причины сбоев и рекомендации (общие с письмами уведомлений).
+from ..core.email_render import action_ru, reason_ru
+templates.env.globals["reason_ru"] = reason_ru
+templates.env.globals["action_ru"] = action_ru
 
 
 # --- CSRF: защита браузерной сессии (cookie mnema_token) ---------------------

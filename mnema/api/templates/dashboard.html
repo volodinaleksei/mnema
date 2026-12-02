@@ -77,7 +77,11 @@
     <tr><th>№</th><th>Тема</th><th>Причина</th><th>Когда (МСК)</th></tr>
     {% for j in recent_failed %}<tr>
       <td><a href="/jobs/{{ j.id }}">{{ j.id }}</a></td>
-      <td>{{ j.topic }}</td><td>{{ j.fail_reason or j.error }}</td><td>{{ j.ended_ts|msk }}</td></tr>
+      <td>{{ j.topic }}</td>
+      {% set fcode = j.fail_reason or j.error or '' %}
+      <td title="{{ action_ru(fcode) }}">{{ reason_ru(fcode) }}
+        {% if fcode and fcode != reason_ru(fcode) %}<span class="muted">({{ fcode }})</span>{% endif %}</td>
+      <td>{{ j.ended_ts|msk }}</td></tr>
     {% else %}<tr><td colspan="4">{{ empty_state('Сбоев нет',
       'Последние неудачные встречи появятся здесь.', compact=True) }}</td></tr>{% endfor %}
   </table>

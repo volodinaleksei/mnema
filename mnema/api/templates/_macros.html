@@ -19,7 +19,21 @@
   'needs_review': 'Нужно уточнение',
   'two_voices': 'Два голоса в фрагменте'
 } -%}
-<span class="badge {{ status }}">{% if status == 'recording' %}<span class="rec-dot" aria-hidden="true"></span>{% endif %}{{ labels.get(status, status) }}</span>
+{%- set hints = {
+  'scheduled': 'Встреча в расписании: бот сам подключится к Zoom к моменту начала',
+  'launching': 'Бот запускает браузер и входит в созвон',
+  'recording': 'Бот в созвоне и пишет аудио встречи',
+  'processing': 'Запись расшифровывается и разбирается по голосам',
+  'awaiting_llm': 'Стенограмма готова, но ИИ-модель недоступна: протокол соберётся после её настройки',
+  'awaiting_review': 'Есть нераспознанные голоса — проверьте очередь «Уточнения»',
+  'done': 'Встреча обработана, протокол готов',
+  'failed': 'Запись или обработка не удалась — причина на странице встречи',
+  'cancelled': 'Встреча отменена вручную',
+  'uploading': 'Идёт приём архивной записи по частям',
+  'needs_review': 'Фрагмент с нераспознанным голосом — нужна проверка оператором',
+  'two_voices': 'В одной фразе слышны два голоса — уточните говорящего'
+} -%}
+<span class="badge {{ status }}"{% if hints.get(status) %} title="{{ hints[status] }}"{% endif %}>{% if status == 'recording' %}<span class="rec-dot" aria-hidden="true"></span>{% endif %}{{ labels.get(status, status) }}</span>
 {%- endmacro %}
 
 {% macro empty_state(title, hint=None, href=None, label=None, compact=False) -%}

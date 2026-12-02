@@ -2,6 +2,9 @@
 {% from "_macros.html" import empty_state %}
 {% block content %}
 <h2>Протоколы</h2>
+<p class="muted">Протокол собирается автоматически после обработки встречи.
+Номер — просмотр протокола вместе со стенограммой; файлы скачиваются
+в Markdown (текст), DOCX (Word) и JSON (для интеграций).</p>
 {% if protocols %}
 <div class="table-wrap">
 <table>

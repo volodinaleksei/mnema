@@ -16,6 +16,10 @@
     {% endif %}
     <p><label>Файл записи (видео/аудио, до нескольких ГБ)<br>
       <input id="file" type="file" accept=".mp4,.m4v,.mkv,.mov,.avi,.wmv,.webm,.flv,.ts,.mpg,.mpeg,.3gp,.wav,.mp3,.ogg,.oga,.flac,.m4a,.aac,.opus,.amr" size="70"></label></p>
+    <p class="muted">Подходят видеофайлы (mp4, mkv, mov, webm…) и аудио
+    (wav, mp3, m4a, opus…). После загрузки будет создана встреча, извлечена
+    аудиодорожка и запущен разбор: речь → голоса → протокол. Загрузка идёт
+    по частям, обрыв соединения можно продолжить с того же места.</p>
     <button id="go" type="button" class="primary">Загрузить и анализировать</button>
     <button id="cancelBtn" type="button" class="hidden">Отменить</button>
   </div>

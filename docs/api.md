@@ -41,20 +41,22 @@ REST API сервиса `api` (FastAPI). Реализация: `mnema/api/main.p
 |---|---|
 | Заголовок | `X-API-Key: <token>` |
 | Заголовок | `Authorization: Bearer <token>` |
-| Cookie | `mnema_token=<token>` (ставит `/auth/login`, 30 дней, httponly) |
+| Cookie | `mnema_token=<token>` (ставит `POST /auth/login`, 30 дней, httponly) |
 
 Без ключа:
-- `/api/*` и не-GET запросы → `401` `{"detail": "nedostupno: trebuetsya X-API-Key"}`;
+- `/api/*` и не-GET запросы → `401` `{"detail": "недоступно: требуется X-API-Key"}`;
 - GET HTML-навигация → `302` на `/auth/login`.
 
-### `GET /auth/login`
+### `GET /auth/login` и `POST /auth/login`
 
-Одностораничный вход оператора: `GET /auth/login?token=<token>` проверяет
-токен, ставит cookie `mnema_token` и редиректит на `/`. Неверный/пустой
-токен → `401` с формой ввода. При пустом `API_TOKEN` — редирект на `/` без
-действий. Защищённые эндпоинты, которые теперь требуют ключ при заданном
-`API_TOKEN`: в т.ч. `GET /api/jobs/{jid}/join-info` и `POST /api/alert`
-(web-bot и deploy guard передают `X-API-Key`).
+`GET` отдаёт форму входа (токен в query string не принимается — он попадал
+бы в access-логи/историю/Referer). `POST` с полем `token` проверяет токен,
+ставит cookie `mnema_token` и редиректит на `/`. Неверный/пустой токен →
+`401` с формой ввода. При пустом `API_TOKEN` — редирект на `/` без действий.
+Ответы входа отдаются с `Cache-Control: no-store` и
+`Referrer-Policy: no-referrer`. Защищённые эндпоинты, которые теперь требуют
+ключ при заданном `API_TOKEN`: в т.ч. `GET /api/jobs/{jid}/join-info` и
+`POST /api/alert` (web-bot и deploy guard передают `X-API-Key`).
 
 ## Статусы встречи (Job)
 

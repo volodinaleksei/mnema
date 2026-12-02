@@ -495,11 +495,21 @@ def test_auth_health_exempt(client, monkeypatch):
 
 def test_auth_login_sets_cookie(client, monkeypatch):
     monkeypatch.setenv("API_TOKEN", "sekrit")
-    r = client.get("/auth/login?token=sekrit", follow_redirects=False)
+    r = client.post("/auth/login", data={"token": "sekrit"},
+                    follow_redirects=False)
     assert r.status_code == 302
     assert "mnema_token=sekrit" in r.headers.get("set-cookie", "")
-    r2 = client.get("/auth/login?token=bad")
+    r2 = client.post("/auth/login", data={"token": "bad"})
     assert r2.status_code == 401
+
+
+def test_auth_login_ignores_token_in_query(client, monkeypatch):
+    monkeypatch.setenv("API_TOKEN", "sekrit")
+    r = client.get("/auth/login?token=sekrit", follow_redirects=False)
+    assert r.status_code == 200
+    assert "mnema_token" not in r.headers.get("set-cookie", "")
+    assert r.headers.get("cache-control") == "no-store"
+    assert r.headers.get("referrer-policy") == "no-referrer"
 
 
 def test_auth_login_cookie_secure_only_on_https(client, monkeypatch):
@@ -508,11 +518,12 @@ def test_auth_login_cookie_secure_only_on_https(client, monkeypatch):
     from fastapi.testclient import TestClient
     from mnema.api.main import app
     monkeypatch.setenv("API_TOKEN", "sekrit")
-    r_http = client.get("/auth/login?token=sekrit", follow_redirects=False)
+    r_http = client.post("/auth/login", data={"token": "sekrit"},
+                         follow_redirects=False)
     assert "secure" not in r_http.headers.get("set-cookie", "").lower()
     https_client = TestClient(app, base_url="https://testserver")
-    r_https = https_client.get("/auth/login?token=sekrit",
-                               follow_redirects=False)
+    r_https = https_client.post("/auth/login", data={"token": "sekrit"},
+                                follow_redirects=False)
     assert "secure" in r_https.headers.get("set-cookie", "").lower()
 
 

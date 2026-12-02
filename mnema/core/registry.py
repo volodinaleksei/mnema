@@ -85,8 +85,9 @@ REGISTRY: tuple[Block, ...] = (
         Key("API_TOKEN", DEFAULTED, "", secret=True,
             readers="api", when="P1-4: периметр auth для /api/* и web-UI",
             if_empty="auth выключен (доверенная сеть/reverse-proxy)",
-            comment="ключи: X-API-Key или Bearer; браузер — /auth/login?token=... "
-                    "(cookie). /health, /confirm-end/*, /static всегда открыты"),
+            comment="ключи: X-API-Key или Bearer; браузер — POST /auth/login "
+                    "с token в форме (cookie). /health, /confirm-end/*, "
+                    "/static всегда открыты"),
         Key("API_PUBLISH_BIND", DEFAULTED, "127.0.0.1:",
             readers="docker-compose", when="публикация api на хосте",
             if_empty="все интерфейсы (небезопасно: задайте API_TOKEN)",

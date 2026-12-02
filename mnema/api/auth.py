@@ -8,24 +8,42 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 router = APIRouter()
 
+_LOGIN_HTML = (
+    "<h3>Mnema: вход</h3>"
+    "<form method=post action=/auth/login>"
+    "<input name=token type=password autocomplete=off placeholder=token> "
+    "<button>Войти</button></form>"
+)
+
+
+def _no_store(resp):
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    return resp
+
+
 @router.get("/auth/login", response_class=HTMLResponse)
-def auth_login(request: Request, token: str = ""):
-    """Одностраничный вход оператора: проверяет token, ставит cookie,
-    перенаправляет на начальную. Только при включённом API_TOKEN."""
+def auth_login():
+    """Форма входа. Токен НЕ принимается в query string: он попадал бы в
+    access-логи, историю браузера и Referer. Только POST-форма."""
     if not os.environ.get("API_TOKEN", "").strip():
-        return RedirectResponse("/", status_code=302)
+        return _no_store(RedirectResponse("/", status_code=302))
+    return _no_store(HTMLResponse(_LOGIN_HTML, status_code=200))
+
+
+@router.post("/auth/login", response_class=HTMLResponse)
+async def auth_login_post(request: Request):
+    """Проверяет token из формы и ставит httponly-cookie."""
+    if not os.environ.get("API_TOKEN", "").strip():
+        return _no_store(RedirectResponse("/", status_code=302))
     import secrets
+    form = await request.form()
+    token = str(form.get("token") or "")
     expected = os.environ["API_TOKEN"].strip()
     if not (token and secrets.compare_digest(token, expected)):
-        return HTMLResponse(
-            "<h3>Mnema: вход</h3><form method=get>"
-            "<input name=token type=password placeholder=token> "
-            "<button>Войти</button></form>", status_code=401)
+        return _no_store(HTMLResponse(_LOGIN_HTML, status_code=401))
     resp = RedirectResponse("/", status_code=302)
-    # Secure при https (reverse-proxy с TLS): cookie не утечёт в plaintext;
-    # на чистом http (доверенная сеть/dev) flag губит вход — включаем
-    # только если сам вход был по TLS.
     resp.set_cookie("mnema_token", expected, httponly=True, samesite="lax",
                     secure=(request.url.scheme == "https"),
                     max_age=30 * 24 * 3600)
-    return resp
+    return _no_store(resp)

@@ -158,7 +158,7 @@ def _custom_openapi():
         },
         "CookieAuth": {
             "type": "apiKey", "in": "cookie", "name": "mnema_token",
-            "description": "Ставит GET /auth/login?token=<API_TOKEN> (30 дней).",
+            "description": "Ставит POST /auth/login с token в форме (30 дней).",
         },
     }
     schema["security"] = [{"ApiKeyAuth": []}, {"BearerAuth": []},

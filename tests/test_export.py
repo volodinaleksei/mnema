@@ -589,3 +589,24 @@ def test_atomic_copy_uses_unique_temp_names(env, monkeypatch, tmp_path):
     assert len(temp_names) == 2
     assert temp_names[0] != temp_names[1]
     assert not list(tmp_path.glob(".dst.mp3.part-*"))
+
+
+def test_retention_keeps_unexported_job(env, monkeypatch, tmp_path):
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    from mnema.core.pipeline import retention_purge
+
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
+    (tmp_path / "share").mkdir()
+    monkeypatch.setenv("RETENTION_DAYS", "1")
+    jid = _mkjob(ended_ts=DAY_UTC, status="done")
+    _mk_audio(jid)
+    old = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2)
+    with get_session() as s:
+        s.get(Job, jid).created_ts = old
+        s.commit()
+    assert retention_purge() == 0
+    with get_session() as s:
+        s.get(Job, jid).export_json = {"audio": str(tmp_path / "share" / "x.mp3")}
+        s.commit()
+    assert retention_purge() == 1

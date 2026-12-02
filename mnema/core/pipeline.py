@@ -616,6 +616,16 @@ def retention_purge() -> int:
                 Job.parent_job_id == j.id).limit(1)).first()
             if has_child is not None:
                 continue
+            # Не удаляем оригинал, пока он не выгружен в шару: иначе при
+            # включённом EXPORT_DIR и сбое CIFS данные исчезнут без копии.
+            try:
+                from .export import export_configured
+                if export_configured():
+                    ej = j.export_json or {}
+                    if not ej.get("audio"):
+                        continue
+            except Exception:  # noqa: BLE001 — проверка экспорта не должна блокировать purge
+                pass
             from .paths import data_dir
             data_dir_path = data_dir()
             for a in s.scalars(select(AudioFile).where(

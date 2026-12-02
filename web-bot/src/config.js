@@ -40,6 +40,9 @@ export function loadConfig() {
     // необязательно: ограничение публикации websockify (напр. 0.0.0.0);
     // пустой — bind на все интерфейсы (текущее поведение docker port-mapping)
     vncBindAddr: process.env.VNC_BIND_ADDR || "",
+    // публикация noVNC на хосте: только loopback — безопасный дефолт.
+    // VNC_BIND_ADDR — bind внутри контейнера, он не ограничивает host-publish.
+    vncPublishBind: process.env.VNC_PUBLISH_BIND || "",
     // disk-guard: меньше этого свободного места на томе /data -> alert, запись
     // продолжается пока может (данные важнее; чанки копятся в памяти)
     minFreeDiskBytes: int(process.env.MIN_FREE_DISK_MB, 100) * 1_000_000,
@@ -109,11 +112,14 @@ export function buildJoinUrl(cfg, meetingId, pwd) {
 // с залогиненной Zoom-сессией для любого, кто дотянется до опубликованного
 // порта. Возвращает текст warning-а для старта (setVncDeps) или null.
 export function vncExposureWarning(cfg) {
-  if (!cfg || cfg.vncPassword || cfg.vncBindAddr) return null;
-  return "noVNC is published without a password and without bind restriction " +
-    "(VNC_PASSWORD and VNC_BIND_ADDR are empty): anyone who can reach port " +
-    "8080+slot gets full control of the browser with the logged-in Zoom " +
-    "session. On untrusted networks set VNC_PASSWORD and/or " +
+  if (!cfg) return null;
+  if (cfg.vncPassword) return null;
+  const bind = String(cfg.vncPublishBind || "").trim();
+  if (bind.startsWith("127.") || bind === "localhost:"
+      || bind.startsWith("::1") || bind.startsWith("[::1]")) return null;
+  return "noVNC is published without a password: anyone who can reach " +
+    "port 8080+slot gets full control of the browser with the logged-in " +
+    "Zoom session. Set VNC_PASSWORD and/or " +
     "VNC_PUBLISH_BIND=127.0.0.1: with an SSH tunnel.";
 }
 

@@ -166,6 +166,7 @@ services:
       - VNC_SCREEN=${VNC_SCREEN:-}
       - VNC_PASSWORD=${VNC_PASSWORD:-}
       - VNC_BIND_ADDR=${VNC_BIND_ADDR:-}
+      - VNC_PUBLISH_BIND=${VNC_PUBLISH_BIND:-127.0.0.1:}
     volumes:
       - data:/data
       # web-bot (Chromium с --no-sandbox) не должен читать БД, секреты,

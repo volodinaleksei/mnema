@@ -189,7 +189,9 @@ REGISTRY: tuple[Block, ...] = (
         Key("VNC_BIND_ADDR", DEFAULTED, None,
             readers="web-bot", when="bind-адрес websockify внутри контейнера",
             if_empty="все интерфейсы (0.0.0.0)",
-            comment="смежно с VNC_PUBLISH_BIND в docker-compose (публикация на хосте)"),
+            comment="это НЕ ограничение host-publish: для доступа снаружи "
+                    "используйте VNC_PUBLISH_BIND; 127.0.0.1 здесь сделает "
+                    "опубликованный порт недоступным"),
         Key("RELOGIN_DUE_DAYS", DEFAULTED, "12",
             readers="scheduler", when="FT-24", if_empty="12"),
         Key("SESSION_HEALTHCRON", DEFAULTED, "0 9 * * *",

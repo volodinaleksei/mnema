@@ -18,5 +18,15 @@ COPY alembic.ini ./alembic.ini
 COPY alembic/ ./alembic/
 COPY config/ ./config/
 
+# Аудит 12.2026: непривилегированный пользователь. uid 10001 общий для
+# api/worker/web-bot (общий volume /data). Entrypoint разово chown'ит /data
+# и запускает процессы от mnema через gosu (детали — docker/entrypoint.sh).
+RUN groupadd -g 10001 mnema && useradd -u 10001 -g mnema -m -s /usr/sbin/nologin mnema \
+    && apt-get update && apt-get install -y --no-install-recommends gosu \
+    && rm -rf /var/lib/apt/lists/*
+COPY docker/entrypoint.sh /entrypoint.sh
+RUN chmod 755 /entrypoint.sh
+ENTRYPOINT ["/entrypoint.sh"]
+
 EXPOSE 8000
 CMD ["python", "-m", "mnema.api.main"]

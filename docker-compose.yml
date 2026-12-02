@@ -37,7 +37,14 @@ services:
       # scripts/smb-mount.sh.
       - "${EXPORT_HOST_DIR:-/dev/null-export-deactivated}:/export"
     ports:
-      - "8000:8000"
+      # Аудит 12.2026: бинд по умолчанию на всех интерфейсах (панель с
+      # рабочей станции). При недоверенной сети задайте в .env
+      # API_PUBLISH_BIND=127.0.0.1: (доступ по ssh-туннелю/reverse-proxy)
+      # и/или включите API_TOKEN. Внимание: scripts/deploy-gpu.sh проверяет
+      # GET <host>:8000/api/jobs по сети — с 127.0.0.1-биндом деплой-гард
+      # уйдёт в «неизвестное состояние» (это осознанно: деплой блокируется,
+      # снимите FORCE_DEPLOY=1 или туннель).
+      - "${API_PUBLISH_BIND:-}8000:8000"
     # P3-16: потолки ресурсов (пустое значение = без лимита). Это CAP, не
     # резервация: высокое значение безопасно на маленькой машине.
     mem_limit: ${API_MEM_LIMIT:-4g}
@@ -93,7 +100,9 @@ services:
       - LLM_MAX_TOKENS=${LLM_MAX_TOKENS:-16000}
     volumes:
       - data:/data
-      - hf-cache:/root/.cache/huggingface
+      # Аудит 12.2026: контейнер работает от mnema (uid 10001), кэш HF — в
+      # его HOME, а не в /root
+      - hf-cache:/home/mnema/.cache/huggingface
       - "${EXPORT_HOST_DIR:-/dev/null-export-deactivated}:/export"
     # P3-16: worker (torch/whisper/diar) — самый жёсткий по RAM. Лимит
     # во всех случаях должен быть >= размера загружаемых моделей + audio;
@@ -120,12 +129,44 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.webbot
-    env_file: .env
+    # Аудит 12.2026: вместо env_file: .env (давшего web-bot SMTP/IMAP/HF/LLM
+    # секреты) — явный pass-through только того, что web-bot читает
+    # (web-bot/src/config.js, index.js, vnc_manager.js). Значения берутся из
+    # .env (compose-интерполяция) или дефолты как в config.js.
     environment:
+      - API_TOKEN=${API_TOKEN:-}
+      - API_URL=${API_URL:-http://api:8000}
+      - API_TIMEOUT_MS=${API_TIMEOUT_MS:-}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
       - ZOOM_PROFILE_DIR=/data/zoom-profile
       - DATA_DIR=/data
       - HEADFUL=1   # Chromium под Xvfb, noVNC для ручного прохода reCAPTCHA (§12)
       - TZ=Europe/Moscow
+      - BOT_NAME=${BOT_NAME:-Mnema}
+      - BOT_MAX_CONCURRENT=${BOT_MAX_CONCURRENT:-}
+      - BOT_MAX_DURATION_MIN=${BOT_MAX_DURATION_MIN:-}
+      - BOT_PREJOIN_SECONDS=${BOT_PREJOIN_SECONDS:-}
+      - JOIN_DEADLINE_MIN=${JOIN_DEADLINE_MIN:-}
+      - RECORDER_URL_TEMPLATE=${RECORDER_URL_TEMPLATE:-}
+      - PAGE_RELOAD_RETRIES=${PAGE_RELOAD_RETRIES:-}
+      - CHUNK_FLUSH_MS=${CHUNK_FLUSH_MS:-}
+      - MIN_FREE_DISK_MB=${MIN_FREE_DISK_MB:-}
+      - SILENCE_END_TIMEOUT_MIN=${SILENCE_END_TIMEOUT_MIN:-}
+      - SILENCE_ALERT_MIN=${SILENCE_ALERT_MIN:-}
+      - SILENCE_GRACE_MIN=${SILENCE_GRACE_MIN:-}
+      - SILENCE_LEVEL_DB=${SILENCE_LEVEL_DB:-}
+      - CAPTCHA_WAIT_MIN=${CAPTCHA_WAIT_MIN:-}
+      - CAPTCHA_ALERT_COOLDOWN_MIN=${CAPTCHA_ALERT_COOLDOWN_MIN:-}
+      - ANNOUNCE_ENABLED=${ANNOUNCE_ENABLED:-}
+      - ANNOUNCE_WAV=${ANNOUNCE_WAV:-}
+      - WEBBOT_HEARTBEAT_FILE=${WEBBOT_HEARTBEAT_FILE:-}
+      - NOVNC_DIR=${NOVNC_DIR:-}
+      - VNC_MAX_SLOTS=${VNC_MAX_SLOTS:-}
+      - VNC_PUBLIC_PORT_BASE=${VNC_PUBLIC_PORT_BASE:-}
+      - VNC_SCREEN=${VNC_SCREEN:-}
+      - VNC_PASSWORD=${VNC_PASSWORD:-}
+      - VNC_BIND_ADDR=${VNC_BIND_ADDR:-}
     volumes:
       - data:/data
       - ./templates:/app/templates:ro

@@ -36,6 +36,15 @@ COPY alembic.ini ./alembic.ini
 COPY alembic/ ./alembic/
 COPY config/ ./config/
 
+# Аудит 12.2026: тот же непривилегированный пользователь, что в
+# Dockerfile.python (uid 10001, общий volume /data) и тот же entrypoint.
+RUN groupadd -g 10001 mnema && useradd -u 10001 -g mnema -m -s /usr/sbin/nologin mnema \
+    && apt-get update && apt-get install -y --no-install-recommends gosu \
+    && rm -rf /var/lib/apt/lists/*
+COPY docker/entrypoint.sh /entrypoint.sh
+RUN chmod 755 /entrypoint.sh
+ENTRYPOINT ["/entrypoint.sh"]
+
 # Доступность CUDA проверяется в runtime (worker log: torch.cuda.is_available()).
 
 EXPOSE 8000

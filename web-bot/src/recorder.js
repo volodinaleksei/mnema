@@ -51,7 +51,8 @@ export async function healthCheckSession(cfg) {
   try {
     freshProfileCopy(cfg.zoomProfileDir, tmpDir);
     ctx = await chromium.launchPersistentContext(tmpDir, {
-      headless: true, args: ["--use-fake-device-for-media-stream"],
+      headless: true,
+      args: ["--use-fake-device-for-media-stream", "--no-sandbox"],
     });
     const page = await ctx.newPage();
     await page.goto("https://app.zoom.us/wc/home", {
@@ -141,6 +142,9 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
       ...fakeArgs,
       "--use-fake-ui-for-media-stream",
       "--autoplay-policy=no-user-gesture-required",
+      // контейнер работает от непривилегированного mnema (аудит 12.2026):
+      // без setuid-sandbox chromium в docker требует --no-sandbox
+      "--no-sandbox",
     ],
     permissions: ["microphone"],
     viewport: { width: 1280, height: 800 },

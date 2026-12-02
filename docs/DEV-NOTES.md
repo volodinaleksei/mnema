@@ -14,7 +14,9 @@
   `docs/DEV-NOTES.md` (канонические заметки агента), `docs/api.md` (REST).
 - Компоненты (`docker-compose.yml`):
   - `api` — FastAPI + Jinja2/htmx + APScheduler (расписание, maintenance), `:8000`;
-    почти все роуты в одном `mnema/api/main.py` (~2000 строк), документация
+    роутеры разнесены по доменам (`mnema/api/{jobs,web_ui,voices,reviews,settings_api,
+    uploads,confirm_end,vnc,protocols,planer,mail,health,auth}.py`, общие хелперы —
+    `common.py`/`media.py`; `main.py` — сборка app/middlewares), документация
     `/docs`, `/redoc`.
   - `worker` — RQ-очереди `prep,asr,speaker,structure` (вход
     `mnema/worker/main.py`, задачи — `mnema/worker/tasks.py`); GPU-образ и
@@ -172,9 +174,12 @@
 - Ключевые env worker'а (GPU): `ASR_DEVICE=cuda:0`, `WHISPER_COMPUTE_TYPE=float16`,
   `DIAR_FP16=0` (в fp16 pyannote склеивает разных говорящих в один кластер —
   качество диаризации важнее скорости; локально на CPU переменная не нужна).
-- Веса pyannote: кэш HF — volume `mnema_hf-cache`; кэш `/root/.cache/torch/pyannote`
-  ephemeral. Признак устаревших весов в логах: `Model was trained with
-  pyannote.audio 0.0.1, yours is 3.4.0` — лечение: `rm -rf /root/.cache/torch/pyannote`
+- Веса pyannote: кэш HF — volume `mnema_hf-cache` (смонтирован в
+  `/home/mnema/.cache/huggingface`, контейнер с 12.2026 работает от
+  пользователя mnema); кэш `/home/mnema/.cache/torch/pyannote` ephemeral.
+  Признак устаревших весов в логах: `Model was trained with
+  pyannote.audio 0.0.1, yours is 3.4.0` — лечение:
+  `docker exec -u root mnema-worker-1 rm -rf /home/mnema/.cache/torch/pyannote`
   в контейнере + `docker restart mnema-worker-1` (HF_TOKEN в контейнере есть,
   скачается заново).
 - Проверка после деплоя: `docker compose ps`, `curl -s localhost:8000/health`,

@@ -140,8 +140,10 @@ def _fail(job_id: int, exc: Exception) -> None:
             s.add(SessionEvent(job_id=job_id, event="export_error",
                                detail=str(exc)[:500]))
             s.commit()
-    except Exception:  # noqa: BLE001 — ошибка выгрузки не должна ломать maintenance
-        pass
+    except Exception as e:
+        # noqa: BLE001 — ошибка выгрузки не должна ломать maintenance, но
+        # тихо глотать её тоже нельзя: экспорт молча перестанет обновляться
+        log.warning("export marker write failed (job %s): %s", job_id, e)
 
 
 def _event(job_id: int, event: str, detail: str) -> None:

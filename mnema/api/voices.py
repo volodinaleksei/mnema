@@ -15,6 +15,9 @@ from ..core.models import AudioFile, Job, Protocol, ReviewRequest, Segment, Voic
 from ..core import uploads as uploads_svc  # noqa: F401
 from .common import log
 from .media import SAMPLE_MIME, serve_path as _serve_path
+from ..core.log_setup import setup_logging
+
+log = setup_logging("api")
 
 router = APIRouter()
 
@@ -184,7 +187,7 @@ def api_profile_samples(vid: int):
 
 
 @router.get("/api/voice-profiles/{vid}/samples/{idx}")
-def api_profile_sample_file(vid: int, idx: int, request: Request = None):
+def api_profile_sample_file(request: Request, vid: int, idx: int):
     """Прослушивать / скачивать один эталон (Range поддерживается)."""
     paths = _profile_sample_paths(vid)
     if idx < 0 or idx >= len(paths) or not Path(paths[idx]).is_file():
@@ -215,8 +218,8 @@ def api_delete_profile_sample(vid: int, idx: int):
     try:
         from ..core.queue import enqueue_job
         enqueue_job("speaker", "mnema.worker.tasks.run_profile_reembed", vid)
-    except Exception:  # noqa: BLE001 — удаление не роняется очередью
-        pass
+    except Exception as e:  # noqa: BLE001 — удаление не роняется очередью
+        log.warning("profile reembed enqueue failed (vid %s): %s", vid, e)
     return {"ok": True, "samples": len(paths)}
 
 
@@ -266,8 +269,9 @@ def api_patch_profile(vid: int, body: ProfilePatch):
             from ..core.protocol_md import refresh_protocol
             for pid in touched_protocol_ids:
                 refresh_protocol(pid)
-        except Exception:  # noqa: BLE001 — выгрузки не критичны для правки
-            pass
+        except Exception as e:  # noqa: BLE001 — выгрузки не критичны для правки
+            log.warning("protocol refresh after rename failed (vid %s): %s",
+                        vid, e)
     return {"ok": True, "employee_name": name}
 
 

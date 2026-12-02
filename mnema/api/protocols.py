@@ -36,7 +36,7 @@ def api_protocol(pid: int, format: str = "md"):
 
 
 @router.get("/api/protocols/{pid}/audio")
-def api_protocol_audio(pid: int, format: str = "mp3", request: Request = None):
+def api_protocol_audio(request: Request, pid: int, format: str = "mp3"):
     """FT-41: mp3|wav|webm с поддержкой Range."""
     with get_session() as s:
         p = s.get(Protocol, pid)
@@ -47,7 +47,7 @@ def api_protocol_audio(pid: int, format: str = "mp3", request: Request = None):
 
 
 @router.get("/api/jobs/{jid}/audio")
-def api_job_audio(jid: int, format: str = "webm", request: Request = None):
+def api_job_audio(request: Request, jid: int, format: str = "webm"):
     """Аудио для Job (mp3 доступен сразу после окончания записи — FT-41v)."""
     return _serve_audio(jid, format, request)
 

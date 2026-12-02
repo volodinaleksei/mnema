@@ -390,8 +390,8 @@ def _job_task_running(r, job_id: int) -> bool:
         try:
             reg = StartedJobRegistry(name, connection=r)
             ids += list(reg.get_job_ids())
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            log.warning("started-registry scan failed (%s): %s", name, e)
         for jid in ids:
             try:
                 j = Job.fetch(jid, connection=r)

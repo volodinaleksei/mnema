@@ -185,10 +185,6 @@ VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mkv", ".mov", ".avi", ".wmv", ".webm", ".f
 MEDIA_EXTENSIONS = AUDIO_EXTENSIONS | VIDEO_EXTENSIONS
 
 
-def media_ext_ok(filename: str) -> bool:
-    return Path(filename).suffix.lower() in MEDIA_EXTENSIONS
-
-
 def probe_media(path: Path) -> dict:
     """ffprobe: длительность и наличие аудиодорожки в любом контейнере.
 
@@ -363,24 +359,6 @@ def ffprobe_duration(path: Path) -> float:
         return float(json.loads(r.stdout)["format"]["duration"])
     except (KeyError, ValueError):
         return 0.0
-
-
-def rms_at(wav: Path, t: float, dur: float = 1.0) -> float:
-    """RMS сигнала в окне для проверки тишины (FT-4)."""
-    try:
-        with wave.open(str(wav), "rb") as w:
-            fr = w.getframerate()
-            w.setpos(int(max(0, t) * fr))
-            frames = w.readframes(int(dur * fr))
-    except Exception:  # noqa: BLE001
-        return 0.0
-    if not frames:
-        return 0.0
-    n = len(frames) // 2
-    samples = struct.unpack(f"<{n}h", frames[: 2 * n])
-    if not samples:
-        return 0.0
-    return (sum(s * s for s in samples) / n) ** 0.5
 
 
 def decode_pcm16_16k(path: Path, max_s: float | None = None) -> bytes | None:

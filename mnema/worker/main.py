@@ -23,13 +23,6 @@ from . import tasks
 log = setup_logging("worker")
 
 
-QUEUES = {
-    "asr": tasks.run_asr_text,
-    "speaker": tasks.run_speaker_id,
-    "structure": tasks.run_join,
-}
-
-
 def _start_heartbeat() -> None:
     """Молоток живости worker на общем /data для docker-healthcheck:
     main-процесс (а не horse) трогает файл каждые 30 s. Если контейнер

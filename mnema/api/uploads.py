@@ -122,7 +122,7 @@ def api_upload_active(jid: int):
 
 
 @router.get("/api/jobs/{jid}/source")
-def api_job_source(jid: int, request: Request = None):
+def api_job_source(request: Request, jid: int):
     """Раздача исходного архивного видео/audio (Range) для объектов source=upload."""
     with get_session() as s:
         if s.get(Job, jid) is None:

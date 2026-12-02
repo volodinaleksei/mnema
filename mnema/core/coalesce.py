@@ -160,17 +160,6 @@ def min_part_coverage() -> float:
         return DEFAULT_MIN_PART_COVERAGE
 
 
-def _part_label(turns: list, s: float, e: float, fallback: str | None,
-                min_cov: float) -> str | None:
-    """Голос ASR-части: доминантный, если он покрывает часть не хуже min_cov;
-    иначе — метка строки (мелкое наложение чужого turn-а не режем)."""
-    from .diarize import _dominant_label
-    label, ratio = _dominant_label(turns, s, e)
-    if label and ratio >= min_cov:
-        return label
-    return fallback
-
-
 def _two_voices(seg) -> bool:
     """Фрагмент с наложением двух голосов (multi_voice / operator-marked voice_mix)
     либо часть такой VAD-строки."""

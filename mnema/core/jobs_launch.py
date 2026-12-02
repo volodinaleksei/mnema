@@ -278,11 +278,6 @@ def drain_pending_commands(limit: int = 20) -> int:
     return sent
 
 
-def mark_launching(job_id: int) -> None:
-    from .pipeline import transition
-    transition(job_id, "launching", event="launch_enqueued")
-
-
 def get_launch_payloads(limit: int = 10, pop: bool = True) -> list[dict]:
     """Для тестов и dev: пять из очереди прямо."""
     try:

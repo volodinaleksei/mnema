@@ -716,11 +716,6 @@ def _run_structure(job_id: int) -> None:
         transition(job_id, "awaiting_llm")
 
 
-def _get_job(job_id: int) -> Job:
-    with get_session() as s:
-        return s.get(Job, job_id)
-
-
 def _llm_roster(s, segs: list) -> str:
     """Справка 'ФИО — должность' по участникам встречи (для LLM-контекста).
 

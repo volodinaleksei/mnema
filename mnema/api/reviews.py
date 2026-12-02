@@ -9,6 +9,9 @@ from sqlalchemy import select
 
 from ..core.db import get_session
 from ..core.models import ReviewRequest, Segment, SessionEvent, VoiceProfile
+from ..core.log_setup import setup_logging
+
+log = setup_logging("api")
 
 router = APIRouter()
 
@@ -60,8 +63,9 @@ def _enqueue_voice_enroll(job_id: int, cluster_label: str) -> None:
     try:
         enqueue_job("speaker", "mnema.worker.tasks.run_voice_enroll",
                     job_id, cluster_label)
-    except Exception:  # noqa: BLE001 — enroll не ронит ответ оператора
-        pass
+    except Exception as e:  # noqa: BLE001 — enroll не ронит ответ оператора
+        log.warning("voice enroll enqueue failed (job %s, %s): %s",
+                    job_id, cluster_label, e)
 
 @router.delete("/api/reviews/{rid}/segments/{seg_id}")
 def api_exclude_review_segment(rid: int, seg_id: int):

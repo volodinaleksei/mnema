@@ -65,10 +65,6 @@ def get_secret(name: str) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def has_secret(name: str) -> bool:
-    return bool(get_secret(name))
-
-
 def set_secret(name: str, value: str) -> None:
     """Пустое значение = удалить секрет (как «очистить» в UI)."""
     path = _store_path()

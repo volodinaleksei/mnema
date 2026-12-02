@@ -53,6 +53,16 @@ def test_health_shape(client, monkeypatch):
     assert "zoom_session" in j and "queue" in j
 
 
+def test_security_headers_on_pages_and_health(client):
+    r = client.get("/")
+    assert r.status_code == 200
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["x-frame-options"] == "DENY"
+    assert r.headers["referrer-policy"] == "no-referrer"
+    h = client.get("/health")
+    assert h.headers["x-content-type-options"] == "nosniff"
+
+
 def test_health_degraded_when_queue_down(client, monkeypatch):
     # P2-5: дефект (redis лежит) должен быть видим мониторингу: 503/degraded
     import redis as _redis

@@ -249,6 +249,16 @@ async def csrf_middleware(request: Request, call_next):
     return resp
 
 
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """Базовые security-заголовки (CSP не ставим: в UI много inline-JS)."""
+    resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    return resp
+
+
 # --- статика -----------------------------------------------------------------
 STATIC_DIR = Path(__file__).parent / "static"
 STATIC_DIR.mkdir(exist_ok=True)

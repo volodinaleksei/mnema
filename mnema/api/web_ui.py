@@ -177,7 +177,8 @@ async def web_job_create(request: Request):
 
 @router.post("/jobs/{jid}/cancel")
 async def web_job_cancel(jid: int, request: Request):
-    cancel_job(jid)
+    if cancel_job(jid) is None:
+        raise HTTPException(404)
     return HTMLResponse("ok")
 
 

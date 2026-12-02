@@ -123,3 +123,39 @@ def test_empty_states_on_lists(web):
     assert "Уточнений нет" in web.get("/reviews").text
     assert "Профилей пока нет" in web.get("/voices").text
     assert "Активных записей нет" in web.get("/").text
+
+
+# ---- smoke: ранее непокрытые web-роуты (аудит 12.2026) --------------------
+
+def test_job_log_page_smoke(web):
+    """Аудит 12.2026: /jobs/{jid}/log не вызывался ни одним тестом."""
+    jid = _mk_job(status="processing")
+    r = web.get(f"/jobs/{jid}/log")
+    assert r.status_code == 200
+    assert "Планёрка" in r.text or "T" in r.text
+    assert web.get("/jobs/999999/log").status_code == 404
+
+
+def test_job_stages_page_smoke(web):
+    """Аудит 12.2026: /jobs/{jid}/stages не вызывался ни одним тестом."""
+    jid = _mk_job(status="processing")
+    r = web.get(f"/jobs/{jid}/stages")
+    assert r.status_code == 200
+    assert web.get("/jobs/999999/stages").status_code == 404
+
+
+def test_upload_page_smoke(web):
+    """Аудит 12.2026: /jobs/upload не вызывался ни одним тестом."""
+    r = web.get("/jobs/upload")
+    assert r.status_code == 200
+    # с привязкой к существующей встрече — тоже 200
+    jid = _mk_job()
+    assert web.get(f"/jobs/upload?job_id={jid}").status_code == 200
+
+
+def test_web_job_cancel(web):
+    """Аудит 12.2026: отмена несуществующей встречи — 404, а не 200 'ok'
+    (REST-аналог DELETE /api/jobs/{jid} и так отдавал 404)."""
+    jid = _mk_job(status="scheduled")
+    assert web.post(f"/jobs/{jid}/cancel", follow_redirects=False).status_code == 200
+    assert web.post("/jobs/999999/cancel").status_code == 404

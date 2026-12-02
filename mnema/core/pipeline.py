@@ -601,77 +601,94 @@ def stalled_processing_watch() -> dict:
     return out
 
 
+TERMINAL_JOB_STATUSES = ("done", "failed", "cancelled")
+
+
+def _delete_terminal_job(job_id: int, cutoff: dt.datetime) -> bool:
+    """Атомарно удалить терминальный job и его зависимые строки.
+
+    Условный DELETE ... WHERE status IN (...) AND created_ts < cutoff закрывает
+    гонку с реанимацией (done→processing): если job успели вернуть в работу,
+    rowcount=0, транзакция откатывается и файлы не трогаются.
+    """
+    from sqlalchemy import delete
+    from .models import (AudioFile, ConfirmEndRequest, PendingCommand,
+                         Protocol, ReviewRequest, Segment, Upload)
+    tables = (AudioFile, Protocol, Upload, Segment, SessionEvent,
+              ReviewRequest, ConfirmEndRequest, PendingCommand)
+    with get_session() as s:
+        for coll in tables:
+            s.execute(delete(coll).where(coll.job_id == job_id))
+        res = s.execute(delete(Job).where(
+            Job.id == job_id, Job.status.in_(TERMINAL_JOB_STATUSES),
+            Job.created_ts < cutoff))
+        if res.rowcount == 0:
+            s.rollback()
+            return False
+        s.commit()
+    return True
+
+
 def retention_purge() -> int:
-    """P2-6: RETENTION_DAYS — чистка терминальных job'ов старше N дней
-    (done/failed/cancelled) БД + файлы /data/jobs/<id>. 0 = выключено.
-    Пак 50 за tick, чтобы не блокировать maintenance долгой транзакцией.
-    Родители с сохранёнными детьми-split пропускаются (FK whole)."""
-    import os
+    """P2-6: RETENTION_DAYS — чистка терминальных job'ов старше N дней.
+    0 = выключено. Пак 50 за tick. Родители split пропускаются (FK whole).
+
+    Файлы удаляются только после успешного атомарного DELETE; job,
+    реанимированный между выборкой и удалением, остаётся целым."""
     import shutil
     from pathlib import Path
+    from .models import (AudioFile, ConfirmEndRequest, Notification,
+                         PendingCommand, Protocol, ReviewRequest, Segment,
+                         SessionHealth, Upload)
     days = int(settings.get("RETENTION_DAYS", "180") or 0)
     if days <= 0:
         return 0
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
-    from .models import (AudioFile, ConfirmEndRequest, PendingCommand,
-                         Notification, Protocol, ReviewRequest, Segment,
-                         SessionHealth, Upload)
     purged = 0
     with get_session() as s:
-        jobs = s.scalars(select(Job).where(
-            Job.status.in_(("done", "failed", "cancelled")),
-            Job.created_ts < cutoff).limit(50)).all()
-        for j in jobs:
+        ids = list(s.scalars(select(Job.id).where(
+            Job.status.in_(TERMINAL_JOB_STATUSES),
+            Job.created_ts < cutoff).limit(50)))
+    for jid in ids:
+        with get_session() as s:
+            j = s.get(Job, jid)
+            if j is None or j.status not in TERMINAL_JOB_STATUSES:
+                continue
             has_child = s.scalars(select(Job).where(
-                Job.parent_job_id == j.id).limit(1)).first()
+                Job.parent_job_id == jid).limit(1)).first()
             if has_child is not None:
                 continue
-            # Не удаляем оригинал, пока он не выгружен в шару: иначе при
-            # включённом EXPORT_DIR и сбое CIFS данные исчезнут без копии.
             try:
                 from .export import export_configured
-                if export_configured():
-                    ej = j.export_json or {}
-                    if not ej.get("audio"):
-                        continue
+                if export_configured() and not (j.export_json or {}).get("audio"):
+                    continue
             except Exception:  # noqa: BLE001 — проверка экспорта не должна блокировать purge
                 pass
+            paths: list[str] = []
+            for a in s.scalars(select(AudioFile).where(AudioFile.job_id == jid)):
+                if a.path:
+                    paths.append(a.path)
+            for p in s.scalars(select(Protocol).where(Protocol.job_id == jid)):
+                paths.extend(x for x in (p.md_path, p.docx_path,
+                                          p.steno_md_path) if x)
+            for up in s.scalars(select(Upload).where(Upload.job_id == jid)):
+                if up.path:
+                    paths.append(up.path)
             from .paths import data_dir
-            data_dir_path = data_dir()
-            for a in s.scalars(select(AudioFile).where(
-                    AudioFile.job_id == j.id)):
-                try:
-                    Path(a.path).unlink(missing_ok=True)
-                except OSError:
-                    pass
-                s.delete(a)
-            for p in s.scalars(select(Protocol).where(
-                    Protocol.job_id == j.id)):
-                for path in (p.md_path, p.docx_path, p.steno_md_path):
-                    if path:
-                        try:
-                            Path(path).unlink(missing_ok=True)
-                        except OSError:
-                            pass
-                s.delete(p)
-            for up in s.scalars(select(Upload).where(Upload.job_id == j.id)):
-                try:
-                    Path(up.path).unlink(missing_ok=True)
-                except OSError:
-                    pass
-                s.delete(up)
-            for coll in (Segment, SessionEvent, ReviewRequest,
-                         ConfirmEndRequest, PendingCommand):
-                for row in s.scalars(select(coll).where(
-                        coll.job_id == j.id)):
-                    s.delete(row)
-            job_dir_path = data_dir_path / "jobs" / str(j.id)
+            job_dir_path = data_dir() / "jobs" / str(jid)
+        if not _delete_terminal_job(jid, cutoff):
+            continue
+        for path in paths:
             try:
-                shutil.rmtree(job_dir_path, ignore_errors=True)
+                Path(path).unlink(missing_ok=True)
             except OSError:
                 pass
-            s.delete(j)
-            purged += 1
+        try:
+            shutil.rmtree(job_dir_path, ignore_errors=True)
+        except OSError:
+            pass
+        purged += 1
+    with get_session() as s:
         # Не только job'ы: журнал писем, health-cron и fallback-команды
         # живут в отдельных таблицах и раньше росли вечно.
         for n in s.scalars(select(Notification).where(

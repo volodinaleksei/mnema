@@ -669,3 +669,33 @@ def test_sweeper_counts_requeues_only_after_last_processing_entry(db, monkeypatc
     out = stalled_processing_watch()
     assert out["requeued_full"] == 1
     assert out["failed"] == 0
+
+
+def test_retention_delete_is_atomic_against_revived_job(db):
+    import datetime as _dt
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, SessionEvent
+    from mnema.core.pipeline import _delete_terminal_job
+
+    old = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=400)
+    cutoff = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=180)
+    with get_session() as s:
+        j = Job(topic="revived", status="done", created_ts=old)
+        s.add(j)
+        s.flush()
+        s.add(SessionEvent(job_id=j.id, event="done_evt", detail="x"))
+        jid = j.id
+        s.commit()
+    with get_session() as s:
+        s.get(Job, jid).status = "processing"
+        s.commit()
+    assert _delete_terminal_job(jid, cutoff) is False
+    with get_session() as s:
+        assert s.get(Job, jid) is not None
+        assert s.query(SessionEvent).filter_by(job_id=jid).count() == 1
+    with get_session() as s:
+        s.get(Job, jid).status = "done"
+        s.commit()
+    assert _delete_terminal_job(jid, cutoff) is True
+    with get_session() as s:
+        assert s.get(Job, jid) is None

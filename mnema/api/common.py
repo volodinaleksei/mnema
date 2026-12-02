@@ -146,16 +146,32 @@ def csrf_ok(request: Request, form) -> bool:
 
 
 def same_origin(request: Request) -> bool:
-    """Origin/Referer, если присутствуют, указывают на этот же host."""
+    """Origin/Referer, если присутствуют, указывают на этот же origin.
+
+    Сравниваем scheme+host+port, а не только hostname: cookie не привязаны к
+    порту, поэтому страница на том же хосте с другим портом иначе проходила
+    бы проверку (аудит 12.2026). X-Forwarded-Proto учитывается для TLS-proxy.
+    """
     from urllib.parse import urlparse
-    req_host = (request.url.hostname or "").lower()
+    req = request.url
+    req_host = (req.hostname or "").lower()
+    req_scheme = (request.headers.get("x-forwarded-proto") or req.scheme)
+    req_scheme = req_scheme.split(",")[0].strip().lower()
+    req_port = req.port or (443 if req_scheme == "https" else 80)
     for h in ("origin", "referer"):
         v = request.headers.get(h)
-        if v:
-            try:
-                return (urlparse(v).hostname or "").lower() == req_host
-            except ValueError:
-                return False
+        if not v:
+            continue
+        try:
+            u = urlparse(v)
+        except ValueError:
+            return False
+        if not u.scheme or not u.hostname:
+            return False
+        port = u.port or (443 if u.scheme.lower() == "https" else 80)
+        return (u.scheme.lower() == req_scheme
+                and (u.hostname or "").lower() == req_host
+                and port == req_port)
     return False
 
 

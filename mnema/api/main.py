@@ -212,6 +212,26 @@ async def api_token_middleware(request: Request, call_next):
 async def csrf_middleware(request: Request, call_next):
     method = request.method.upper()
     path = request.url.path
+    # ВАЖНО: проверка должна быть ДО call_next. Иначе роутер успевает
+    # создать/удалить встречу, остановить запись или изменить настройки,
+    # а 403 только маскирует уже выполненное действие.
+    auth_header = request.headers.get("authorization", "")
+    if (method not in ("GET", "HEAD", "OPTIONS")
+            and not path.startswith(("/health", "/static/", "/auth/",
+                                     "/confirm-end/"))
+            and not request.headers.get("x-api-key")
+            and not auth_header.lower().startswith("bearer ")
+            and request.cookies.get("mnema_token")
+            and not same_origin(request)
+            and not csrf_match(request,
+                               request.headers.get("x-csrf-token", ""))):
+        # не same-origin: допускаем double-submit по заголовку X-CSRF-Token
+        # (JS в base.html добавляет его к fetch/htmx). Hidden-поле csrf
+        # проверяют сами form-роуты (common.csrf_ok): чтение form() здесь
+        # съело бы поток тела.
+        return JSONResponse(
+            {"detail": "CSRF: чужой origin; обновите страницу и повторите"},
+            status_code=403)
     resp = await call_next(request)
     # cookie нужен UI-JS (voices/reviews/upload шлют X-CSRF-Token из cookie);
     # раздаём на GET/HEAD, если ещё нет — но не переопределяем cookie, которую
@@ -224,27 +244,7 @@ async def csrf_middleware(request: Request, call_next):
         import secrets
         resp.set_cookie(CSRF_COOKIE, secrets.token_urlsafe(32), httponly=False,
                         samesite="lax", secure=(request.url.scheme == "https"))
-        return resp
-    if method in ("GET", "HEAD", "OPTIONS"):
-        return resp
-    if path.startswith(("/health", "/static/", "/auth/", "/confirm-end/")):
-        return resp
-    auth_header = request.headers.get("authorization", "")
-    if request.headers.get("x-api-key") or auth_header.lower().startswith("bearer "):
-        return resp
-    if not request.cookies.get("mnema_token"):
-        return resp
-    if same_origin(request):
-        return resp
-    # не same-origin: допускаем double-submit по заголовку X-CSRF-Token
-    # (JS в base.html добавляет его к fetch/htmx). Hidden-поле csrf не читаем
-    # здесь: form() в middleware съедает поток тела; серверно-рендеренные
-    # формы проверяются в самих роутах (common.csrf_ok).
-    if csrf_match(request, request.headers.get("x-csrf-token", "")):
-        return resp
-    return JSONResponse(
-        {"detail": "CSRF: чужой origin; обновите страницу и повторите"},
-        status_code=403)
+    return resp
 
 
 # --- статика -----------------------------------------------------------------

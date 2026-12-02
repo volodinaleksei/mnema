@@ -65,6 +65,26 @@ def test_cross_origin_form_post_rejected(web):
     session(web)
     r = _add(web, headers={"Origin": "http://evil.example"})
     assert r.status_code == 403
+    from mnema.core.presets_api import list_presets
+    assert list_presets() == []
+
+
+def test_same_host_other_port_rejected(web):
+    # cookie не привязаны к порту: same-host другой порт — это другой origin
+    session(web)
+    r = _add(web, headers={"Origin": "http://testserver:9999"})
+    assert r.status_code == 403
+    from mnema.core.presets_api import list_presets
+    assert list_presets() == []
+
+
+def test_cross_origin_api_post_does_not_change_settings(web):
+    session(web)
+    r = web.patch("/api/settings", json={"values": {"LLM_MODEL": "evil-model"}},
+                  headers={"Origin": "http://evil.example"})
+    assert r.status_code == 403
+    from mnema.core import settings
+    assert settings.effective("LLM_MODEL")[0] != "evil-model"
 
 
 def test_same_origin_form_post_allowed(web):
@@ -83,11 +103,22 @@ def test_cross_site_referer_rejected(web):
     session(web)
     r = _add(web, headers={"Referer": "http://evil.example/form"})
     assert r.status_code == 403
+    from mnema.core.presets_api import list_presets
+    assert list_presets() == []
 
 
 def test_no_origin_no_token_rejected(web):
     session(web)
     assert _add(web).status_code == 403
+    from mnema.core.presets_api import list_presets
+    assert list_presets() == []
+
+
+def test_double_submit_header_allowed_cross_origin(web):
+    session(web, csrf="abc123")
+    r = _add(web, headers={"Origin": "http://evil.example",
+                           "X-CSRF-Token": "abc123"})
+    assert r.status_code == 303
 
 
 def test_double_submit_header_allowed(web):

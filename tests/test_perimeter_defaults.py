@@ -35,3 +35,9 @@ def test_build_context_excludes_local_secrets_and_backups():
     assert "scripts/deploy-gpu.local.env" in dockerignore
     assert "*.tar.gz" in dockerignore
     assert "*.sqlite" in gitignore
+
+
+def test_worker_healthcheck_pings_redis():
+    compose = (Path(__file__).resolve().parent.parent
+               / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "r.ping()" in compose

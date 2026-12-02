@@ -265,9 +265,14 @@ def _failed_stage(fail_reason: str | None, ev: dict) -> str | None:
         return None
     direct = {"asr_error": "asr", "llm_invalid_json": "llm",
               "llm_unavailable": "llm", "llm_error": "llm",
-              "speaker_error": "voiceprint", "vad_error": "prep",
-              "audio_error": "prep", "upload_failed": "upload",
+              "speaker_error": "speaker", "voiceprint_error": "voiceprint",
+              "vad_error": "prep", "audio_error": "prep",
+              "upload_failed": "upload",
               "launch_failed": "recording", "join_failed": "recording",
+              "room_busy": "recording", "launch_timeout": "recording",
+              "launch_missed": "recording", "recording_lost": "recording",
+              "stalled_recording": "recording", "salvage_error": "recording",
+              "no_output": "recording", "stalled_processing": "asr",
               "split_error": "split"}
     if fail_reason in direct:
         return direct[fail_reason]

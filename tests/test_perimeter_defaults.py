@@ -26,3 +26,12 @@ def test_web_bot_cannot_read_database_or_secrets():
         "./config/web-bot-empty/db.sqlite:/data/db.sqlite:ro",
     ):
         assert mount in compose
+
+
+def test_build_context_excludes_local_secrets_and_backups():
+    root = Path(__file__).resolve().parent.parent
+    dockerignore = (root / ".dockerignore").read_text(encoding="utf-8")
+    gitignore = (root / ".gitignore").read_text(encoding="utf-8")
+    assert "scripts/deploy-gpu.local.env" in dockerignore
+    assert "*.tar.gz" in dockerignore
+    assert "*.sqlite" in gitignore

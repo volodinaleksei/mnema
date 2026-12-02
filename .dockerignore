@@ -11,6 +11,10 @@ node_modules/
 tests/
 fixtures/
 *.wav
+*.tar.gz
+*.bundle
+AGENTS.md
+scripts/deploy-gpu.local.env
 !templates/announce.wav
 RESEARCH.md
 .kilo/

@@ -90,7 +90,8 @@ def test_fail_branch_transitions_to_failed():
 
 def test_fail_branch_noop_on_terminal_statuses():
     from mnema.worker.tasks import _fail_branch
-    for status in ("failed", "done", "cancelled"):
+    for status in ("failed", "done", "cancelled", "awaiting_llm",
+                   "awaiting_review"):
         jid = _mk_job(status)
         _fail_branch(jid, Exception("late error"), "asr_error")
         with get_session() as s:

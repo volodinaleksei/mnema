@@ -58,9 +58,12 @@ def run_orchestrate(job_id: int) -> None:
             run_speaker_id(job_id)
             run_join(job_id)
     except Exception as e:  # noqa: BLE001
-        from ..core.pipeline import transition
-        transition(job_id, "failed", fail_reason=_classify(e),
-                   error=str(e)[:1000], event="asr_error")
+        from ..core.pipeline import TransitionRace, transition
+        try:
+            transition(job_id, "failed", fail_reason=_classify(e),
+                       error=str(e)[:1000], event="asr_error")
+        except (TransitionRace, ValueError):
+            pass  # ветка уже упала/статус сменился — сохраняем исходную ошибку
         raise
 
 
@@ -106,15 +109,22 @@ def _job_segments(job_id: int) -> list:
 
 
 def _fail_branch(job_id: int, e: Exception, event: str) -> None:
-    from ..core.pipeline import ALLOWED_TRANSITIONS, transition
+    from ..core.pipeline import ALLOWED_TRANSITIONS, TransitionRace, transition
     from ..core.db import get_session as _gs
     with _gs() as s:
         job = s.get(Job, job_id)
-        if job is None or job.status in ("failed", "done", "cancelled") \
+        # Ветки конвейера работают только в processing. Устаревшая ветка не
+        # должна ронять job, у которого стенограмма/протокол уже готовы
+        # (awaiting_llm/awaiting_review/done).
+        if job is None or job.status != "processing" \
                 or "failed" not in ALLOWED_TRANSITIONS.get(job.status, set()):
-            return  # уже захваченной другой веткой — не превращать в failed->failed
-    transition(job_id, "failed", fail_reason=_classify(e),
-               error=str(e)[:1000], event=event)
+            return
+    try:
+        transition(job_id, "failed", fail_reason=_classify(e),
+                   error=str(e)[:1000], event=event)
+    except (TransitionRace, ValueError):
+        # параллельный writer уже сменил статус — не маскируем исходную ошибку
+        pass
 
 
 def _ensure_asr_text(results: list[dict]) -> None:

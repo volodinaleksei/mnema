@@ -786,6 +786,19 @@ def _real_duration(segs: list) -> float:
     return round(max(float(getattr(s, "t_end", 0) or 0) for s in segs))
 
 
+def _protocol_out_dir(job) -> Path:
+    """Каталог протокола: ARCHIVE_DIR/<день>/<slug>-job<id>.
+
+    job_id обязателен: две встречи с одинаковой темой в один день иначе
+    писали бы protocol.md/docx в один файл и затирали друг друга.
+    """
+    archive_dir = Path(os.environ.get("ARCHIVE_DIR", "/data/archive"))
+    day = _archive_day(job.ended_ts or job.start_at)
+    slug = "".join(c if c.isalnum() else "-" for c in (job.topic or ""))[:40]
+    slug = slug or "meeting"
+    return archive_dir / day / f"{slug}-job{job.id}"
+
+
 def _build_protocol(job_id: int) -> None:
     from ..core.llm_client import structure_transcript, llm_model
     from ..core.protocol_md import assemble_protocol
@@ -820,10 +833,7 @@ def _build_protocol(job_id: int) -> None:
     real_dur = _real_duration(list(segs))
     if real_dur:
         data["duration"] = real_dur
-    archive_dir = Path(os.environ.get("ARCHIVE_DIR", "/data/archive"))
-    day = _archive_day(job.ended_ts or job.start_at)
-    slug = "".join(c if c.isalnum() else "-" for c in (job.topic or f"job{job_id}"))[:40] or f"job{job_id}"
-    out = archive_dir / day / slug
+    out = _protocol_out_dir(job)
     md, docx = assemble_protocol(job, data, segs, out)
     with get_session() as s:
         proto = s.scalars(select(Protocol).where(Protocol.job_id == job_id)).first()

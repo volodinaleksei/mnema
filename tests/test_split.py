@@ -895,3 +895,16 @@ def test_ensure_full_copy_keeps_complete_copy(tmp_path):
                        "full_wav": full_wav,
                        "full_mp3": tmp_path / "meeting-full.mp3"})
     assert full_wav.read_bytes() == b"F" * 1000
+
+
+def test_detect_with_budget_sets_deadline(monkeypatch):
+    from mnema.core import llm_client, split as sp
+    seen = {}
+
+    def fake(transcript, topic="", duration_s=0.0):
+        seen["deadline"] = llm_client._deadline.get()
+        return []
+
+    monkeypatch.setattr(llm_client, "detect_meeting_boundaries", fake)
+    assert sp._detect_with_budget("text", "topic", 1.0) == []
+    assert seen["deadline"] is not None

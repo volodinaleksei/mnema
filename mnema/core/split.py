@@ -370,13 +370,26 @@ def _trim_straddlers(s, job_id: int, b: float) -> None:
             seg.text = " ".join(texts)
 
 
+def _detect_with_budget(transcript: str, topic: str,
+                        duration_s: float) -> list[dict]:
+    """Детекция границ под общим LLM-бюджетом (иначе каждое окно живёт
+    отдельно и суммарно выходит за RQ-таймаут)."""
+    from .llm_client import detect_meeting_boundaries, llm_budget
+    try:
+        seconds = float(settings.get("LLM_JOB_BUDGET_S", "10800") or 10800)
+    except ValueError:
+        seconds = 10800.0
+    with llm_budget(seconds):
+        return detect_meeting_boundaries(transcript, topic=topic,
+                                        duration_s=duration_s)
+
+
 def split_job(job_id: int) -> list[int]:
     """Главная функция этапа: детекция границ + разделение.
 
     Возвращает id созданных потомков (пусто — разделения нет/пропуск).
     LLMError из детекции — наружу (caller пишет split_skipped и не роняет
     job); всё после «граница принята» не откатывается."""
-    from .llm_client import detect_meeting_boundaries
     from .paths import job_paths as _job_paths
     with get_session() as s:
         job = s.get(Job, job_id)
@@ -397,8 +410,7 @@ def split_job(job_id: int) -> list[int]:
 
     _event(job_id, "split_start", f"длительность: {duration_s:.0f} с")
     transcript = _transcript_for_split(job_id)
-    found = detect_meeting_boundaries(transcript, topic=job_topic,
-                                      duration_s=duration_s)
+    found = _detect_with_budget(transcript, job_topic, duration_s)
     cutoff = min_confidence()
     accepted = [b for b in found
                 if b["confidence"] >= cutoff and b["t"] > 0

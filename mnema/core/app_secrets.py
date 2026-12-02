@@ -37,6 +37,11 @@ def _locked(path: Path):
 def _read(path: Path, strict: bool = False) -> dict:
     if not path.exists():
         return {}
+    if not path.is_symlink():
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
     try:
         data = json.loads(path.read_text())
         return data if isinstance(data, dict) else {}
@@ -50,6 +55,10 @@ def _read(path: Path, strict: bool = False) -> dict:
 
 def _write_locked(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
     tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}.{secrets.token_hex(4)}")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:

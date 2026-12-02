@@ -20,6 +20,10 @@ def _store_path() -> Path:
     base = os.environ.get("DATA_DIR", "/data")
     p = Path(base) / "secrets"
     p.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(p, 0o700)
+    except OSError:
+        pass
     return p / "meeting_pwd.json"
 
 
@@ -40,6 +44,11 @@ def _locked(path: Path):
 def _read(path: Path, strict: bool = False) -> dict:
     if not path.exists():
         return {}
+    if not path.is_symlink():
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
     try:
         data = json.loads(path.read_text())
         if not isinstance(data, dict):

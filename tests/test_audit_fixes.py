@@ -643,3 +643,29 @@ def test_retention_purges_auxiliary_tables(db, monkeypatch):
         assert s.query(SessionHealth).count() == 0
         assert s.query(PendingCommand).count() == 0
         assert s.query(ConfirmEndRequest).count() == 0
+
+
+def test_sweeper_counts_requeues_only_after_last_processing_entry(db, monkeypatch):
+    monkeypatch.setenv("PROCESSING_STALL_MIN", "0")
+    monkeypatch.setenv("PROCESSING_MAX_REQUEUES", "2")
+    from mnema.core import queue as q
+    monkeypatch.setattr("mnema.core.pipeline._rq_connection", lambda: object())
+    monkeypatch.setattr("mnema.core.pipeline._job_task_running",
+                        lambda r, jid: False)
+    monkeypatch.setattr("mnema.core.pipeline._requeue_failed", lambda r, jid: 0)
+    monkeypatch.setattr(q, "get_queue", lambda name: (None, "rq"))
+    monkeypatch.setattr(q, "enqueue_job", lambda *a, **k: None)
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+    jid = _mkjob("processing")
+    with get_session() as s:
+        for i in range(2):
+            s.add(SessionEvent(job_id=jid, event="processing_requeued_full",
+                               detail="old", ts=dt.datetime.now(dt.timezone.utc)))
+        s.add(SessionEvent(job_id=jid, event="llm_rerun", detail="new cycle",
+                           ts=dt.datetime.now(dt.timezone.utc)))
+        s.commit()
+    from mnema.core.pipeline import stalled_processing_watch
+    out = stalled_processing_watch()
+    assert out["requeued_full"] == 1
+    assert out["failed"] == 0

@@ -375,6 +375,8 @@ CONVEYOR_QUEUES = ("prep", "asr", "speaker", "structure")
 # func, которые держат job в конвейере (args[0] == job_id)
 CONVEYOR_FUNCS = ("run_orchestrate", "run_asr_text", "run_speaker_id",
                   "run_join", "run_structure", "run_asr_pipeline")
+PROCESSING_ENTRY_EVENTS = ("recording_finished", "upload_finished",
+                           "reviews_done", "llm_rerun", "status:processing")
 
 
 def _rq_connection():
@@ -553,10 +555,15 @@ def stalled_processing_watch() -> dict:
             quiet_min = (now - lt).total_seconds() / 60.0 if lt else None
             if quiet_min is not None and quiet_min < minutes:
                 continue
-            n_sweeps = len(s.scalars(select(SessionEvent).where(
+            entry_id = s.scalars(select(SessionEvent.id).where(
+                SessionEvent.job_id == jid,
+                SessionEvent.event.in_(PROCESSING_ENTRY_EVENTS)).order_by(
+                SessionEvent.id.desc()).limit(1)).first()
+            n_sweeps = len(s.scalars(select(SessionEvent.id).where(
                 SessionEvent.job_id == jid,
                 SessionEvent.event.in_(("processing_requeued_failed",
-                                        "processing_requeued_full")))).all())
+                                        "processing_requeued_full")),
+                SessionEvent.id > (entry_id or 0))).all())
         if _job_task_running(r, jid):
             continue  # конвейер жив (долгий ASR/LLM) — не вмешиваемся
         if n_sweeps >= max_requeues:

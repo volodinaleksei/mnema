@@ -55,6 +55,10 @@ export function needsRevive({ armed, win, recording, ctxState }) {
 }
 
 // Разобрать имя сырого сегмента: raw.<n>_w<W>.webm -> {n, w} | null.
+export function shouldAbortWait(stopRequested, nowMs, deadlineMs) {
+  return stopRequested === true || nowMs >= deadlineMs;
+}
+
 export function parseRawSegName(name) {
   const m = /^raw\.(\d+)_w(\d+)\.webm$/.exec(name);
   if (!m) return null;

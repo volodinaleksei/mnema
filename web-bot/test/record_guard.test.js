@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { chunkWritePlan, needsRevive, parseRawSegName, writeAllSync } from "../src/record_guard.js";
+import { chunkWritePlan, needsRevive, parseRawSegName, shouldAbortWait, writeAllSync } from "../src/record_guard.js";
 
 test("первый chunk в пустой файл: пишем с начала без нулей", () => {
   assert.deepEqual(chunkWritePlan(0, 0, 10), { zeros: 0, sliceFrom: 0 });
@@ -112,4 +112,14 @@ test("writeAllSync: ENOSPC после части — исключение нар
   };
   assert.throws(() => writeAllSync(7, Buffer.alloc(10), 0, stub), /ENOSPC/);
   assert.equal(written, 5); // повторный drain допишет хвост с этой же позиции
+});
+
+test("shouldAbortWait: ручной stop обрывает ожидание сразу", () => {
+  assert.equal(shouldAbortWait(true, 1, 10_000), true);
+  assert.equal(shouldAbortWait(false, 1, 10_000), false);
+});
+
+test("shouldAbortWait: дедлайн обрывает ожидание", () => {
+  assert.equal(shouldAbortWait(false, 10_000, 10_000), true);
+  assert.equal(shouldAbortWait(false, 9_999, 10_000), false);
 });

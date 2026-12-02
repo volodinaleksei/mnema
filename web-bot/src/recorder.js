@@ -11,7 +11,7 @@ import { createLogger } from "./log.js";
 import { decideSilence, shouldAskConfirmEnd, shouldAlertSilence } from "./silence.js";
 import { segKey, MIN_SEGMENT_BYTES } from "./seg_key.js";
 import { finalize } from "./salvage.js";
-import { chunkWritePlan, writeAllSync } from "./record_guard.js";
+import { chunkWritePlan, shouldAbortWait, writeAllSync } from "./record_guard.js";
 import { withTimeout } from "./async_guard.js";
 import { redactUrl, redactText } from "./redact.js";
 import { cooldownAllowed } from "./alert_cooldown.js";
@@ -545,10 +545,12 @@ async function joinMeeting(page, cfg, state, onEvent, jobId) {
     if (verdict === "waiting_room") {
       onEvent(EVENT.WAITING_ROOM, "ожидание ведущего");
       // host выпускает Mnema вручную; ждём до deadline
-      if (await waitForLeaveButton(page, deadlineMs, onEvent)) {
+      if (await waitForLeaveButton(page, deadlineMs, onEvent, state)) {
         onEvent(EVENT.JOINED, "из комнаты ожидания");
         return { ok: true };
       }
+      if (state.stopRequested)
+        return { ok: false, reason: "cancelled", error: "остановлено вручную" };
       return { ok: false, reason: "waiting_room_stuck",
                error: "ведущий не выпустил из комнаты ожидания" };
     }
@@ -560,7 +562,7 @@ async function joinMeeting(page, cfg, state, onEvent, jobId) {
       await fillNameAndJoin(page, cfg, onEvent, state);
       // reCAPTCHA: решает только человек (§12). Ждём ручной проход
       // через noVNC (MAX CAPTCHA_WAIT_MIN), без автоматики.
-      if (await waitForLeaveOrCaptcha(page, deadlineMs, cfg, onEvent, state.vnc, jobId)) {
+      if (await waitForLeaveOrCaptcha(page, deadlineMs, cfg, onEvent, state.vnc, jobId, state)) {
         onEvent(EVENT.JOINED, "с пред-join экрана");
         return { ok: true };
       }
@@ -928,8 +930,8 @@ async function clickJoinButton(page) {
   return false;
 }
 
-async function waitForLeaveButton(page, deadlineMs, onEvent = () => {}) {
-  while (Date.now() < deadlineMs) {
+async function waitForLeaveButton(page, deadlineMs, onEvent = () => {}, state = null) {
+  while (!shouldAbortWait(state?.stopRequested, Date.now(), deadlineMs)) {
     if (await classifyJoined(page, onEvent)) return true;
     const v = await classifyPage(page);
     if (v === "bot_wall" || v === "login_required" || v === "meeting_ended") return false;
@@ -952,12 +954,12 @@ function captchaAlertAllowed(jobId = null) {
   return cooldownAllowed(captchaAlertTs, jobId == null ? "global" : String(jobId),
                          cd * 60000);
 }
-async function waitForLeaveOrCaptcha(page, deadlineMs, cfg, onEvent, vnc = null, jobId = null) {
+async function waitForLeaveOrCaptcha(page, deadlineMs, cfg, onEvent, vnc = null, jobId = null, state = null) {
   const waitMs = (cfg.captchaWaitMin || 15) * 60 * 1000;
   const capUntil = Math.min(deadlineMs, Date.now() + waitMs);
   let sawCaptcha = false;
   let waitingSignaled = false;
-  while (Date.now() < capUntil) {
+  while (!shouldAbortWait(state?.stopRequested, Date.now(), capUntil)) {
     const v = await classifyPage(page);
     if (v === "joined") return true;
     if (v === "pending" || v === "prejoin") {

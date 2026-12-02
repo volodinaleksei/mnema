@@ -75,7 +75,9 @@
   и `mnema/core/app_secrets.py` (UI-секреты, `DATA_DIR/secrets/app_secrets.json`);
   `.env` не коммитить. Панель и noVNC по умолчанию слушают только
   `127.0.0.1` (`API_PUBLISH_BIND`/`VNC_PUBLISH_BIND`); для внешнего доступа —
-  reverse-proxy/ssh-туннель, `API_TOKEN` и/или `VNC_PASSWORD`.
+  reverse-proxy/ssh-туннель, `API_TOKEN` и/или `VNC_PASSWORD`. В web-bot
+  смонтированы только `jobs/`, профили Zoom и скриншоты: БД, `secrets/`,
+  биометрия и архив перекрыты пустыми read-only путями (`config/web-bot-empty`).
 - Линтеров в проекте нет (нет ruff/flake8/pyproject): критерий качества — pytest,
   `node --test` и стиль окружающего кода.
 

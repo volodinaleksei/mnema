@@ -168,6 +168,18 @@ services:
       - VNC_BIND_ADDR=${VNC_BIND_ADDR:-}
     volumes:
       - data:/data
+      # web-bot (Chromium с --no-sandbox) не должен читать БД, секреты,
+      # биометрию и архив: эти пути перекрываются пустыми read-only
+      # файлами/каталогами. Ему нужны только jobs/, zoom-profile/,
+      # zoom-profiles/, failure_screenshots/ и heartbeat.
+      - ./config/web-bot-empty:/data/secrets:ro
+      - ./config/web-bot-empty:/data/voice_samples:ro
+      - ./config/web-bot-empty:/data/archive:ro
+      - ./config/web-bot-empty:/data/uploads:ro
+      - ./config/web-bot-empty/db.sqlite:/data/db.sqlite:ro
+      - ./config/web-bot-empty/db.sqlite-wal:/data/db.sqlite-wal:ro
+      - ./config/web-bot-empty/db.sqlite-shm:/data/db.sqlite-shm:ro
+      - ./config/web-bot-empty/db.sqlite-journal:/data/db.sqlite-journal:ro
       - ./templates:/app/templates:ro
     # P3-16: N параллельных Chromium (BOT_MAX_CONCURRENT, по умолч. 4).
     # P1-4: экраны noVNC без встроенной auth. По умолчанию публикуются

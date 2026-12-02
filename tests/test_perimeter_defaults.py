@@ -13,3 +13,16 @@ def test_registry_defaults_are_loopback():
     from mnema.core.registry import KEY_INDEX
     assert KEY_INDEX["API_PUBLISH_BIND"].default == "127.0.0.1:"
     assert KEY_INDEX["VNC_PUBLISH_BIND"].default == "127.0.0.1:"
+
+
+def test_web_bot_cannot_read_database_or_secrets():
+    compose = (Path(__file__).resolve().parent.parent
+               / "docker-compose.yml").read_text(encoding="utf-8")
+    for mount in (
+        "./config/web-bot-empty:/data/secrets:ro",
+        "./config/web-bot-empty:/data/voice_samples:ro",
+        "./config/web-bot-empty:/data/archive:ro",
+        "./config/web-bot-empty:/data/uploads:ro",
+        "./config/web-bot-empty/db.sqlite:/data/db.sqlite:ro",
+    ):
+        assert mount in compose

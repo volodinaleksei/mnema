@@ -16,7 +16,7 @@ services:
       # только из deploy-heredoc; прямой `up` на сервере оставлял "no such column")
       - ALEMBIC_UPGRADE_ON_START=${ALEMBIC_UPGRADE_ON_START:-1}
       # сопоставление комнат портала планёрок -> preset (JSON {"Room Gold": "Gold"}).
-      # Пусто -> встроенный default /app/config/planer_rooms.json (из гита).
+      # Пусто -> встроенный default /app/config/planer_rooms.json (в git — пример).
       # На сервере можно переопределить на постоянный untracked-файл, напр.
       # PLANER_ROOMS_FILE=/data/config/planer_rooms.json (создать внутри контейнера,
       # правка подхватывается без рестарта; `git reset --hard` при деплое не заденет).

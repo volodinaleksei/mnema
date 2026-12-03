@@ -34,6 +34,7 @@ def env(tmp_path, monkeypatch):
     Base.metadata.create_all(engine)
     set_engine_for_test(engine)
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("ARCHIVE_DIR", str(tmp_path / "archive"))
     monkeypatch.delenv("EXPORT_DIR", raising=False)
     monkeypatch.setenv("APP_TZ", "Europe/Moscow")
     return tmp_path

@@ -1,8 +1,6 @@
 """Протоколы: выдача файлов, аудио с Range, правка имён сегментов."""
 from __future__ import annotations
 
-from pathlib import Path
-
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -10,6 +8,7 @@ from sqlalchemy import select
 
 from ..core.db import get_session
 from ..core.models import Protocol, Segment
+from ..core.protocol_md import safe_protocol_path
 from .media import serve_audio as _serve_audio
 
 router = APIRouter()
@@ -25,11 +24,13 @@ def api_protocol(pid: int, format: str = "md"):
         if format == "json":
             return p.json_data or {}
         path = p.md_path if format == "md" else p.docx_path
-        if not path or not Path(path).exists():
+        safe = safe_protocol_path(path)
+        # запрещённый путь отвечаем как отсутствующий: не раскрываем факт запрета
+        if safe is None or not safe.exists():
             raise HTTPException(404, "Файл протокола отсутствует")
         media = ("text/markdown" if format == "md" else
                  "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-        return FileResponse(path, media_type=media, filename=Path(path).name)
+        return FileResponse(safe, media_type=media, filename=safe.name)
 
 
 @router.get("/api/protocols/{pid}/audio")

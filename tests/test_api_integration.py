@@ -7,7 +7,6 @@ import datetime as dt
 import os
 import wave
 import struct
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -1243,9 +1242,9 @@ def _make_done_protocol(client, meeting_id):
         s.add(proto)
         s.flush()
         pid = proto.id
-        md_path = Path(tempfile.mkdtemp()) / "protocol.md"
-        job_dir = str(md_path)
-        proto.md_path = job_dir
+        md_path = Path(os.environ["DATA_DIR"]) / "protocols" / str(jid) / "protocol.md"
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        proto.md_path = str(md_path)
         s.commit()
     md_path.write_text("# Протокол: Soveshchanie\n\n## Стенограмма\n\n"
                        "`00:02:05` **Голос SPEAKER_00**: pervaya replika\n",
@@ -1369,7 +1368,8 @@ def _make_messy_protocol(client, meeting_id):
         s.add(proto)
         s.flush()
         pid = proto.id
-        md_path = Path(tempfile.mkdtemp()) / "protocol.md"
+        md_path = Path(os.environ["DATA_DIR"]) / "protocols" / str(jid) / "protocol.md"
+        md_path.parent.mkdir(parents=True, exist_ok=True)
         proto.md_path = str(md_path)
         s.commit()
     from mnema.core.protocol_md import refresh_protocol
@@ -1411,7 +1411,8 @@ def _make_two_voices_protocol(client, meeting_id):
         s.add(proto)
         s.flush()
         pid = proto.id
-        md_path = Path(tempfile.mkdtemp()) / "protocol.md"
+        md_path = Path(os.environ["DATA_DIR"]) / "protocols" / str(jid) / "protocol.md"
+        md_path.parent.mkdir(parents=True, exist_ok=True)
         proto.md_path = str(md_path)
         s.commit()
     from mnema.core.protocol_md import refresh_protocol

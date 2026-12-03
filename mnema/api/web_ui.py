@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import datetime as dt
-from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -368,10 +367,12 @@ def web_protocol(request: Request, pid: int):
         ).order_by(Segment.t_start)).all()
         turns = job.diar_turns if job is not None else None
     from ..core.coalesce import coalesce_segments, expand_segments
+    from ..core.protocol_md import safe_protocol_path
     segs = coalesce_segments(expand_segments(list(segs), turns))
     md = ""
-    if p.md_path and Path(p.md_path).exists():
-        md = Path(p.md_path).read_text(encoding="utf-8")
+    safe_md = safe_protocol_path(p.md_path)
+    if safe_md is not None and safe_md.exists():
+        md = safe_md.read_text(encoding="utf-8")
     return templates.TemplateResponse(request, "protocol_detail.html", {
         "request": request, "protocol": p, "job": job, "segments": segs, "md": md})
 

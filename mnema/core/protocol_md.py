@@ -4,10 +4,41 @@ DOCX по шаблону templates/protocol.docx если есть; иначе �
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from .coalesce import coalesce_segments, expand_segments, speaker_display
 from .fmt import fmt_ts as _fmt
+
+
+def _protocol_roots() -> list[Path]:
+    """Разрешённые корни для файлов протокола: ARCHIVE_DIR и DATA_DIR."""
+    roots: list[Path] = []
+    for name, default in (("ARCHIVE_DIR", "/data/archive"), ("DATA_DIR", "/data")):
+        raw = os.environ.get(name) or default
+        try:
+            roots.append(Path(raw).resolve())
+        except (OSError, RuntimeError):  # битый путь/симлинк-петля — корень пропускаем
+            continue
+    return roots
+
+
+def safe_protocol_path(value: str | Path | None) -> Path | None:
+    """Принимаем только путь внутри ARCHIVE_DIR или DATA_DIR (защита от чтения
+    и записи произвольных файлов через API/БД). Иначе None.
+
+    resolve() снимает `..` и симлинки; петля симлинков не роняет вызов.
+    """
+    if not value:
+        return None
+    try:
+        p = Path(value).resolve()
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return None
+    for root in _protocol_roots():
+        if p.is_relative_to(root):
+            return p
+    return None
 
 
 def _write_text_atomic(path: Path, text: str) -> None:
@@ -214,6 +245,10 @@ def write_docx(job, data: dict, segments: list, path: Path,
 
 def assemble_protocol(job, data: dict, segments: list, out_dir: Path) -> tuple[str, str]:
     """Пиши md и docx в архив; возвращает пути."""
+    safe_dir = safe_protocol_path(out_dir)
+    if safe_dir is None:
+        raise ValueError("protocol output dir outside ARCHIVE_DIR/DATA_DIR")
+    out_dir = safe_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     md = out_dir / "protocol.md"
     _write_text_atomic(md, render_markdown(job, data, segments))
@@ -243,9 +278,11 @@ def refresh_protocol(pid: int) -> bool:
             Segment.job_id == p.job_id, Segment.excluded.is_(False)
         ).order_by(Segment.t_start)).all())
         data = dict(p.json_data or {})
-        md_path = Path(p.md_path)
-        docx_path_str = p.docx_path
-    if job is None:
+        md_path = safe_protocol_path(p.md_path)
+        docx_path = safe_protocol_path(p.docx_path)
+        docx_path_str = str(docx_path) if docx_path is not None else None
+        job_id = p.job_id
+    if job is None or md_path is None:
         return False
     md_path.parent.mkdir(parents=True, exist_ok=True)
     _write_text_atomic(md_path, render_markdown(job, data, segs))
@@ -255,5 +292,5 @@ def refresh_protocol(pid: int) -> bool:
         except Exception:  # noqa: BLE001 — docx не критичен (md главный)
             pass
     from . import export
-    export.export_protocol_files(p.job_id)  # зеркало: внутри try/except
+    export.export_protocol_files(job_id)  # зеркало: внутри try/except
     return True

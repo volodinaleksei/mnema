@@ -421,6 +421,11 @@ REGISTRY: tuple[Block, ...] = (
             if_empty="600 s",
             comment="раньше отказ загрузки кешировался навсегда и все следующие "
                     "job тратили качественный VAD без лога"),
+        Key("VAD_CHUNK_S", DEFAULTED, "600",
+            readers="worker:asr", when="нарезка WAV для Silero VAD",
+            if_empty="600 s (минимум 30)",
+            comment="read_audio всей встречи декодировал её в RAM (OOM); кусок "
+                    "держит память O(chunk), таймстемпы сдвигаются на offset"),
         Key("WHISPER_FALLBACK_MODEL", DEFAULTED, "large-v3",
             readers="worker:asr", when="модель faster-whisper при gigastt-fallback",
             if_empty="large-v3"),
@@ -429,6 +434,12 @@ REGISTRY: tuple[Block, ...] = (
             if_empty="3 s backoff",
             comment="раньше исключение на чанке 9/10 запускало полный "
                     "faster-whisper-прогон всей встречи в том же job"),
+        Key("ASR_LOCAL_CHUNK_S", DEFAULTED, "600",
+            readers="worker:asr", when="нарезка WAV для локального faster-whisper",
+            if_empty="600 s (минимум 30)",
+            comment="model.transcribe(str(wav)) декодировал всю встречу в RAM "
+                    "(OOM); кусок держит память O(chunk), сегменты сдвигаются "
+                    "на absolute offset, успешные куски сохраняются при сбое"),
         Key("ASR_TOTAL_BUDGET_S", DEFAULTED, "10800",
             readers="worker:asr", when="общий дедлайн транскрипции",
             if_empty="10800 s (3 ч)", comment="ниже RQ default_timeout 4 ч"),

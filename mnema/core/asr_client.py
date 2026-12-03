@@ -14,12 +14,27 @@ from pathlib import Path
 
 from . import settings
 from .capabilities import capability_status
+from .vad import _chunk_ranges
 
 log = logging.getLogger("mnema.asr")
+
+ASR_LOCAL_CHUNK_DEFAULT_S = 600.0
+ASR_LOCAL_CHUNK_MIN_S = 30.0
 
 
 def _chunk_retries() -> int:
     return max(1, settings.get_int("ASR_CHUNK_RETRIES", 3))
+
+
+def _local_chunk_s() -> float:
+    """Длина куска локального faster-whisper: ASR_LOCAL_CHUNK_S (default 600 s,
+    минимум 30 s). Полный transcribe(str(wav)) декодирует всю встречу в память;
+    кусок держит пик O(chunk)."""
+    try:
+        return max(ASR_LOCAL_CHUNK_MIN_S,
+                   float(settings.get("ASR_LOCAL_CHUNK_S", "600")))
+    except (TypeError, ValueError):
+        return ASR_LOCAL_CHUNK_DEFAULT_S
 
 
 def engine_name() -> str:
@@ -538,17 +553,61 @@ def _whisper_compute_type(device: str) -> str:
     return "float16" if device.startswith("cuda") else "int8"
 
 
+def _local_chunk_retry(body: bytes, offset: float, rate: int) -> list[dict] | None:
+    """Локальный chunk с повторами; None — кусок не расшифрован."""
+    n = _chunk_retries()
+    for attempt in range(n):
+        segs = _local_chunk_fallback(body, offset, rate)
+        if segs is not None:
+            return segs
+        if attempt < n - 1:
+            time.sleep(min(2 ** attempt, 5))
+    return None
+
+
 def _faster_whisper_transcribe(wav: Path, vad_segments: list[dict]) -> list[dict]:
+    """Локальный fallback по кускам: не декодирует всю встречу в память.
+
+    Раньше model.transcribe(str(wav)) читал весь WAV, и длинная запись
+    (3 ч ≈ 690 MB float32 + копии) роняла worker по OOM. Теперь файл режется
+    по ASR_LOCAL_CHUNK_S, каждый кусок идёт через `_local_chunk_fallback`
+    (absolute offset), а при сбое куска уже расшифрованные куски сохраняются.
+    Не-WAV/нечитаемый контейнер — старый путь целиком (файл не PCM)."""
     model = _whisper_model()
     if model is None:
         # Пустой список текстов раньше выглядел как успешный ASR и job
         # доходил до done с пустым протоколом. Это сбой, а не «речи нет».
         raise RuntimeError(
             "faster-whisper unavailable: модель не загрузилась")
+    raw: list[dict] = []
     try:
-        seg_iter, _info = model.transcribe(str(wav), vad_filter=False,
-                                           word_timestamps=True)
-        raw = [_whisper_seg_dict(s) for s in seg_iter]
-    except Exception as e:  # noqa: BLE001
-        raise RuntimeError(f"faster-whisper transcription failed: {e}") from e
-    return _map_verbose_to_segments({"segments": raw, "language": "ru"}, vad_segments)
+        with wave.open(str(wav), "rb") as w:
+            nch, sw, rate = w.getnchannels(), w.getsampwidth(), w.getframerate()
+            nframes = w.getnframes()
+            if nframes <= 0:
+                raise RuntimeError("faster-whisper: пустой WAV")
+            for offset, take in _chunk_ranges(nframes, rate, _local_chunk_s()):
+                w.setpos(round(offset * rate))
+                body = _wav_bytes(w.readframes(take), nch, sw, rate)
+                segs = _local_chunk_retry(body, offset, rate)
+                if segs is None:
+                    log.error("faster-whisper: кусок на %.0fs не расшифрован "
+                              "после %d попыток; сохраняю %d сегментов "
+                              "предыдущих кусков", offset, _chunk_retries(),
+                              len(raw))
+                    break
+                raw.extend(segs)
+    except RuntimeError:
+        raise
+    except Exception as e:  # noqa: BLE001 — не WAV: старый путь целиком
+        log.warning("faster-whisper: нарезка WAV недоступна (%s); "
+                    "транскрибирую файл целиком", e)
+        try:
+            seg_iter, _info = model.transcribe(str(wav), vad_filter=False,
+                                               word_timestamps=True)
+            raw = [_whisper_seg_dict(s) for s in seg_iter]
+        except Exception as e2:  # noqa: BLE001
+            raise RuntimeError(
+                f"faster-whisper transcription failed: {e2}") from e2
+    return _map_verbose_to_segments({"segments": raw, "language": "ru"},
+                                    vad_segments)

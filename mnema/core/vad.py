@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import os
+import tempfile
 import time
 import wave
 from pathlib import Path
@@ -18,12 +19,40 @@ log = logging.getLogger("mnema.vad")
 TARGET_MAX_S = 15.0
 MIN_SPEECH_S = 0.5
 
+VAD_CHUNK_DEFAULT_S = 600.0
+VAD_CHUNK_MIN_S = 30.0
+
 
 def _retry_sec() -> float:
     try:
         return max(0.0, float(settings.get("VAD_RETRY_SEC", "600")))
     except ValueError:
         return 600.0
+
+
+def _vad_chunk_s() -> float:
+    """Длина куска Silero VAD: VAD_CHUNK_S (default 600 s, минимум 30 s).
+
+    Полный read_audio длинной встречи — десятки GB PCM в RAM (OOM). Кусок
+    ограничивает пик памяти размером chunk, а не всей записи."""
+    try:
+        return max(VAD_CHUNK_MIN_S,
+                   float(settings.get("VAD_CHUNK_S", "600")))
+    except (TypeError, ValueError):
+        return VAD_CHUNK_DEFAULT_S
+
+
+def _chunk_ranges(nframes: int, sr: int, chunk_s: float) -> list[tuple[float, int]]:
+    """Разбиение WAV на куски без перекрытия: [(offset_s, n_frames)].
+
+    Чистая функция (без I/O) — общая для Silero VAD и локального
+    faster-whisper. Смещения абсолютные, в секундах, чтобы сегменты куска
+    можно было сдвинуть на время встречи."""
+    if nframes <= 0 or sr <= 0:
+        return []
+    per = max(1, int(max(0.0, chunk_s) * sr))
+    return [(pos / sr, min(per, nframes - pos))
+            for pos in range(0, nframes, per)]
 
 
 def segment_speech(wav: Path) -> list[dict]:
@@ -66,12 +95,37 @@ def _get_silero():
 
 
 def _silero_segments(model, wav: Path) -> list[dict]:
+    """Silero по кускам через временные WAV: память O(VAD_CHUNK_S), не O(встреча).
+
+    read_audio на всей встрече держал PCM в RAM (3 ч ≈ 690 MB float32 и больше
+    при копиях). Каждый кусок режется `_wav_slice_inproc` (PCM16 mono 16k),
+    таймстемпы сдвигаются на offset и склеиваются; не-PCM → исключение, и
+    `segment_speech` делает безопасный energy-fallback."""
     from silero_vad import get_speech_timestamps, read_audio
-    w, sr = read_audio(str(wav)), 16000
-    ts = get_speech_timestamps(w, model, sampling_rate=sr)
-    return _merge_and_split(
-        _postprocess([{"t_start": t["start"] / sr, "t_end": t["end"] / sr}
-                      for t in ts]), sr)
+    sr = 16000
+    try:
+        with wave.open(str(wav), "rb") as w:
+            rate = w.getframerate()
+            nframes = w.getnframes()
+            pcm_ok = (w.getnchannels() == 1 and w.getsampwidth() == 2
+                      and rate == sr)
+    except Exception as e:  # noqa: BLE001 — не WAV/битый файл → energy
+        raise RuntimeError(f"Silero VAD: WAV не читается ({e})") from e
+    if not pcm_ok:
+        raise RuntimeError("Silero VAD: нужен PCM16 mono 16 kHz")
+    if nframes <= 0:
+        return []
+    raw: list[dict] = []
+    with tempfile.TemporaryDirectory(prefix="mnema-vad-") as td:
+        for offset, take in _chunk_ranges(nframes, rate, _vad_chunk_s()):
+            dst = Path(td) / f"chunk_{int(round(offset * rate))}.wav"
+            if not _wav_slice_inproc(wav, offset, take / rate, dst):
+                raise RuntimeError("Silero VAD: не удалось нарезать WAV")
+            chunk = read_audio(str(dst))
+            for t in get_speech_timestamps(chunk, model, sampling_rate=sr):
+                raw.append({"t_start": offset + t["start"] / sr,
+                            "t_end": offset + t["end"] / sr})
+    return _merge_and_split(_postprocess(raw), sr)
 
 
 def _energy_segments(wav: Path) -> list[dict]:
@@ -191,8 +245,8 @@ def _wav_slice_inproc(src: Path, t0: float, dur: float, dst: Path) -> bool:
             if (w.getnchannels() != 1 or w.getsampwidth() != 2
                     or w.getframerate() != 16000):
                 return False
-            i0 = max(0, min(int(t0 * 16000), w.getnframes()))
-            n = max(1, min(int(dur * 16000), w.getnframes() - i0))
+            i0 = max(0, min(int(round(t0 * 16000)), w.getnframes()))
+            n = max(1, min(int(round(dur * 16000)), w.getnframes() - i0))
             if n < 1:
                 return False
             w.setpos(i0)

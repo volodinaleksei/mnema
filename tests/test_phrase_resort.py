@@ -509,6 +509,45 @@ def test_wav_slice_falls_back_for_foreign_format(tmp_path):
                              tmp_path / "b.wav") is False
 
 
+# ---- центроиды из эмбеддингов разной размерности -----------------------------
+
+def test_centroid_from_embeddings_uses_modal_dimension():
+    """Смешанные размерности: берём самую частую, чужие отбрасываем."""
+    from mnema.core.speaker_match import centroid_from_embeddings
+    assert centroid_from_embeddings([[1.0, 2.0], [3.0, 4.0, 5.0],
+                                     [5.0, 6.0]]) == [3.0, 4.0]
+
+
+def test_centroid_from_embeddings_tie_keeps_first_dimension():
+    from mnema.core.speaker_match import centroid_from_embeddings
+    assert centroid_from_embeddings([[1.0, 2.0], [3.0, 4.0, 5.0]]) == [1.0, 2.0]
+
+
+def test_centroid_from_embeddings_empty_and_none():
+    from mnema.core.speaker_match import centroid_from_embeddings
+    assert centroid_from_embeddings([]) is None
+    assert centroid_from_embeddings([[], []]) is None
+
+
+def test_mixed_dimension_phrase_vectors_do_not_break_resort(db, monkeypatch):
+    """Разные размерности эмбеддингов в одном новом кластере не дают
+    IndexError: центроид считается по модальной размерности."""
+    _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
+                                     (4.0, 6.0): [0.0, 1.0, 0.0],
+                                     (7.0, 9.0): [0.0, 1.0]})
+    _mk_job(150, [(0.0, 9.0, [{"s": 1.0, "e": 3.0, "t": "a"},
+                              {"s": 4.0, "e": 6.0, "t": "b"},
+                              {"s": 7.0, "e": 9.0, "t": "c"}],
+                  "SPEAKER_00")])
+    n = _resort(150, {"SPEAKER_00": [1.0, 0.0]})
+    assert n == 1
+    segs = _all_segs(150)
+    assert len(segs) == 2
+    assert segs[0].text == "a"
+    assert segs[1].speaker_id.startswith("SPEAKER_00-p")
+    assert segs[1].text == "b c"
+
+
 # ---- вызовы `_phrase_resort` из внутри `_run_speaker` -----------------------
 
 def test_run_speaker_invokes_resort(db, monkeypatch):

@@ -237,6 +237,42 @@ def apply_turn_edits(turns: list, edits: list[tuple[float, float, str, str]]) ->
     return out
 
 
+def _modal_dimension(vecs: list[list[float]]) -> int:
+    """Самая частая размерность векторов; при равенстве — первая встреченная."""
+    counts: dict[int, int] = {}
+    order: list[int] = []
+    for v in vecs:
+        if not v:
+            continue
+        d = len(v)
+        if d not in counts:
+            order.append(d)
+        counts[d] = counts.get(d, 0) + 1
+    if not counts:
+        return 0
+    best = max(counts.values())
+    for d in order:
+        if counts[d] == best:
+            return d
+    return 0
+
+
+def centroid_from_embeddings(vecs: list[list[float]]) -> list[float] | None:
+    """Средний вектор эмбеддингов одной (модальной) размерности.
+
+    В phrase_resort центроид нового кластера собирается из эмбеддингов фраз;
+    после смены модели/легаси-векторов размерности могут не совпадать, и
+    наивная арифметика `range(len(vecs[0]))` падала IndexError на коротком
+    векторе. Берём самую частую размерность (при равенстве — первую), чужие
+    размерности отбрасываем. None — валидных векторов нет."""
+    dim = _modal_dimension(vecs)
+    chosen = [v for v in vecs if v and len(v) == dim]
+    if not chosen:
+        return None
+    n = len(chosen)
+    return [sum(v[k] for v in chosen) / n for k in range(dim)]
+
+
 def phrase_resort(s, job_id: int, wav: Path, segs: list,
                    centroids: dict, locked: set[str]) -> int:
     """A: фразы (части asr_json), звучащие не как говорящий кластера,
@@ -410,9 +446,9 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
         for lbl, grp in grouped:
             if lbl not in centroids:
                 vecs = [emb_cache[i] for i, _p in grp if emb_cache.get(i)]
-                if vecs:
-                    centroids[lbl] = [sum(v[k] for v in vecs) / len(vecs)
-                                      for k in range(len(vecs[0]))]
+                cen = centroid_from_embeddings(vecs)
+                if cen:
+                    centroids[lbl] = cen
         # сегмент сохраняет первую группировку (начало строки), остальные
         # идут новыми сегментами; при смене голоса в начале и сегмент меняет
         # кластер на первой группы

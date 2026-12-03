@@ -273,7 +273,10 @@ def export_recording(job_id: int) -> bool:
             done_size = -1
         if (old and Path(old).is_file() and done_size == src_size
                 and str(ej.get("trim_key") or "") == trim):
-            return True  # уже выгружено, идемпотентно (источник/trim не менялись)
+            # уже выгружено, идемпотентно (источник/trim не менялись); заодно
+            # чистим маркеры, если протоколы тоже уже на шаре
+            _clear_attempts_if_complete(job_id)
+            return True
         day_dir = export_day_dir(_day_dt(job))
         stem = _ensure_day_and_stem(job, day_dir)
         dst = day_dir / f"{stem}{src.suffix.lower()}"
@@ -295,6 +298,7 @@ def export_recording(job_id: int) -> bool:
                             trim_key=trim)
         _event(job_id, "audio_exported",
                f"{dst} (тишина по краям обрезана)" if payload else str(dst))
+        _clear_attempts_if_complete(job_id)
         return True
     except Exception as e:  # noqa: BLE001 — зеркало не должно ронять конвейер
         _fail(job_id, e)
@@ -341,6 +345,7 @@ def export_protocol_files(job_id: int) -> bool:
             exported.append(str(dst))
         if exported:
             _event(job_id, "export_ok", ", ".join(exported))
+        _clear_attempts_if_complete(job_id)
         return True
     except Exception as e:  # noqa: BLE001
         _fail(job_id, e)
@@ -369,29 +374,113 @@ def _needs_protocols(job: Job, proto: Protocol | None) -> bool:
     return False
 
 
+def _export_incomplete(job: Job, proto: Protocol | None) -> bool:
+    """Есть ли что выгружать (аудио или протоколы) для этого job'а."""
+    return _needs_audio(job) or _needs_protocols(job, proto)
+
+
+def _clear_attempts_if_complete(job_id: int) -> bool:
+    """Сбросить attempts/forgotten, только если выгружать больше нечего.
+
+    Частичный успех (аудио уже на шаре, протокол ещё не готов) НЕ обнуляет
+    счётчик: иначе MAX_ATTEMPTS не наступит и maintenance будет вечно долбить
+    шару. Возврат True — маркеры сброшены (job полностью выгружен)."""
+    try:
+        with get_session() as s:
+            job = s.get(Job, job_id)
+            if job is None:
+                return False
+            proto = s.scalars(select(Protocol).where(
+                Protocol.job_id == job_id)).first()
+            if _export_incomplete(job, proto):
+                return False
+            ej = dict(job.export_json or {})
+            changed = False
+            if int(ej.get("attempts") or 0) != 0:
+                ej["attempts"] = 0
+                changed = True
+            if ej.pop("forgotten", None) is not None:
+                changed = True
+            if changed:
+                job.export_json = ej
+                s.commit()
+            return True
+    except Exception as e:  # noqa: BLE001 — сброс маркера не должен ронять выгрузку
+        log.warning("export marker reset failed (job %s): %s", job_id, e)
+        return False
+
+
+def _retry_window_days() -> float:
+    try:
+        return float(settings.get("EXPORT_RETRY_DAYS", "60") or 60)
+    except ValueError:
+        return 60.0
+
+
 def _retry_window_cutoff() -> dt.datetime:
     """Окно ретраев по created_ts: не смешивать тысячи архивных `done` job
     каждые 5 минут (DB-scan + CIFS stat в каждом `_needs_audio`). Задачники
     со сбоем SMB вышибают MAX_ATTEMPTS быстро; старше окна считаем
     заброшенными (повернуть выгрузку можно ручным export). OVERRIDE:
     EXPORT_RETRY_DAYS (0 = без окна)."""
-    try:
-        days = float(settings.get("EXPORT_RETRY_DAYS", "60") or 60)
-    except ValueError:
-        days = 60.0
+    days = _retry_window_days()
     if days <= 0:
         return dt.datetime.min.replace(tzinfo=dt.timezone.utc)
     return dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
+
+
+def _mark_newly_forgotten(cutoff: dt.datetime, limit: int) -> int:
+    """Пометить job'ы, только что вышедшие за окно ретраев.
+
+    Выборка ограничена limit и идёт по id desc (PK-индекс, без сортировки
+    архива): id монотонен по created_ts, поэтому под cutoff это самые свежие
+    job'ы — именно они только что пересекли границу. Уже помеченные не трогаем
+    повторно. Метка + SessionEvent export_forgotten; ручная успешная выгрузка
+    снимает метку."""
+    if cutoff == dt.datetime.min.replace(tzinfo=dt.timezone.utc):
+        return 0  # окно выключено (EXPORT_RETRY_DAYS=0) — забытых нет
+    if limit <= 0:
+        return 0
+    marked = 0
+    try:
+        with get_session() as s:
+            rows = s.scalars(select(Job).where(
+                Job.status.in_(EXPORT_RETRY_STATUSES),
+                Job.created_ts < cutoff,
+            ).order_by(Job.id.desc()).limit(limit)).all()
+            for job in rows:
+                ej = dict(job.export_json or {})
+                if ej.get("forgotten"):
+                    continue
+                if not _export_incomplete(job, job.protocol):
+                    continue
+                ej["forgotten"] = True
+                job.export_json = ej
+                s.add(SessionEvent(
+                    job_id=job.id, event="export_forgotten",
+                    detail=(f"created_ts вне окна ретраев "
+                            f"({_retry_window_days():g} дн.) — выгрузка "
+                            "больше не повторяется автоматически")))
+                marked += 1
+            if marked:
+                s.commit()
+    except Exception as e:  # noqa: BLE001 — маркировка не должна ронять maintenance
+        log.warning("export forgotten marking failed: %s", e)
+        return 0
+    return marked
 
 
 def retry_pending_exports(limit: int = RETRY_BATCH) -> int:
     """Maintenance-ретраи: недовыгруженные job (attempts < MAX_ATTEMPTS).
 
     При достижении лимита попыток — уведомление job_export_failed (один раз,
-    по dedup_key). Возвращает число успешных выгрузок за проход."""
+    по dedup_key). Job'ы, только что вышедшие за окно EXPORT_RETRY_DAYS,
+    помечаются forgotten (событие export_forgotten). Возвращает число
+    успешных выгрузок за проход."""
     if not export_configured():
         return 0
     cutoff = _retry_window_cutoff()
+    _mark_newly_forgotten(cutoff, limit)
     candidates: list[tuple[int, bool, bool]] = []
     exhausted: list[Job] = []
     with get_session() as s:

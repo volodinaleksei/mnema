@@ -170,6 +170,12 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     state.stopReason = holder.pendingStop;
   }
 
+  // Если безмолвный WAV создать не удалось, fake-микрофон Chrome бипает —
+  // такую дорожку нельзя подмешивать к каналу участников (иначе слышны
+  // щелчки). Флаг читает in-page пайплайн при getUserMedia.
+  await page.addInitScript((micAudible) => {
+    window.__mnemaMicAudible = micAudible;
+  }, !!silenceWav);
   await page.addInitScript(INIT_SCRIPT);
 
   // --- выкачивание чанков каждые N с (FT-1). Оконный протокол:
@@ -1399,12 +1405,13 @@ async function playAnnouncement(page, cfg, onEvent) {
     return;
   }
   const b64 = fs.readFileSync(wavPath).toString("base64");
-  // Объявление должно сыграть РОВНО ОДИН РАЗ. Фрейм с virtual-микшером
-  // (micMixer) появляется тогда, когда Zoom вызвал getUserMedia — ждём его,
-  // чтобы фраза ушла в конференцию; повторные встревания других фреймов
-  // поглощаются флагом __mnemaAnnPlayed на стороне страницы.
+  // Объявление должно сыграть РОВНО ОДИН РАЗ и только в канал к участникам
+  // (micMixer -> Zoom). Фрейм с микшером появляется, когда Zoom вызвал
+  // getUserMedia — ждём его до минуты; играть «в запись» нельзя: запись
+  // отрезана до конца приветствия, и такой анонс никто не услышит.
+  // Повторные встревания других фреймов поглощаются флагом __mnemaAnnPlayed.
   const until = Date.now() + 60000;
-  let fired = false, fallbackUsed = false;
+  let fired = false;
   while (Date.now() < until && !fired) {
     for (const fr of page.frames()) {
       let res = null;
@@ -1417,34 +1424,22 @@ async function playAnnouncement(page, cfg, onEvent) {
         }, [b64]).catch(() => null);
       } catch { continue; }
       if (!res) continue;
+      if (res.noMixer) continue; // гонка: микшер пропал между status и игрой — ждём дальше
       fired = true;
       if (res.played) {
         onEvent("announce", res.viaMic
           ? "объявление сыграно через виртуальный микрофон"
-          : "объявление сыграно, но микрофон не найден — слышно только в записи");
+          : "анонс НЕ сыгран: нет канала к участникам");
       } else if (res.already) {
         onEvent("announce", "объявление уже было сыграно ранее");
       }
       break;
     }
     if (fired) break;
-    // 40 s без микшера: Zoom не использует нашу gUM-дорожку — сыграем хотя бы в запись
-    if (!fallbackUsed && Date.now() > until - 20000) {
-      fallbackUsed = true;
-      for (const fr of page.frames()) {
-        const res = await fr.evaluate(async ([data]) =>
-          (window.__mnemaPlayAnnouncement && !window.__mnemaAnnPlayed
-            ? window.__mnemaPlayAnnouncement(data) : null), [b64]).catch(() => null);
-        if (res) {
-          fired = true;
-          onEvent("announce", "виртуальный микрофон не найден — объявление только в записи");
-          break;
-        }
-      }
-    }
     await page.waitForTimeout(2000);
   }
-  if (!fired) onEvent(EVENT.ERROR, "announce: ни в одном фрейме не сыграно");
+  if (!fired)
+    onEvent("announce", "анонс НЕ сыгран: нет канала к участникам (виртуальный микрофон не подключён)");
 }
 
 // ============================================================ INIT SCRIPT
@@ -1665,7 +1660,11 @@ const INIT_SCRIPT = `
             ensurePipeline();
             if (ctx.state === 'suspended') ctx.resume().catch(() => {});
             const mix = ctx.createMediaStreamDestination();
-            ctx.createMediaStreamSource(new MediaStream(inAudio)).connect(mix);
+            // Без безмолвного WAV fake-микрофон бипает: в микс участников
+            // его не подключаем (иначе щелчки слышны в конференции).
+            // Объявление всё равно уходит через micMixerDest.
+            if (window.__mnemaMicAudible !== false)
+              ctx.createMediaStreamSource(new MediaStream(inAudio)).connect(mix);
             for (const t of mix.stream.getAudioTracks()) t._mnemaLocal = true;
             for (const t of s.getVideoTracks()) t._mnemaLocal = true;
             micMixerDest = mix;
@@ -1835,6 +1834,11 @@ const INIT_SCRIPT = `
   window.__mnemaPlayAnnouncement = async function (b64) {
     if (window.__mnemaAnnPlayed || annPlaying)
       return { played: false, already: window.__mnemaAnnPlayed, mixer: !!micMixerDest };
+    // Без микшера анонс физически некуда играть (участники его не услышат):
+    // не открываем пайплайн и НЕ ставим __mnemaAnnPlayed — когда канал
+    // появится, анонс ещё можно будет сыграть.
+    if (!micMixerDest)
+      return { played: false, noMixer: true, already: false };
     ensurePipeline();
     if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (e) { /* */ } }
     const bin = atob(b64);
@@ -1846,7 +1850,7 @@ const INIT_SCRIPT = `
     window.__mnemaAnnPlayed = true;
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0, ctx.currentTime);
-    if (micMixerDest) gain.connect(micMixerDest); // в конференцию как 'микрофон'
+    gain.connect(micMixerDest); // в конференцию как 'микрофон'
 
     const srcNode = ctx.createBufferSource();
     srcNode.buffer = audioBuf;

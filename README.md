@@ -119,6 +119,10 @@ make gpu-down
 -> разделение встреч (LLM-детекция границ) -> LLM-протокол
 ```
 
+Длинные записи VAD и локальный faster-whisper обрабатывают кусками
+(`VAD_CHUNK_S`/`ASR_LOCAL_CHUNK_S`, по умолчанию 600 с), поэтому память
+worker'а ограничена размером куска, а не длительностью встречи.
+
 Атрибуция говорящих уточняется пофразово и пословно: ASR‑фразы режутся по
 границам diar turns (при частых перебиваниях — по словам, `DIAR_WORD_SPLIT`),
 чужие фразы переносятся в свой кластер по voiceprint‑проверке (`_phrase_resort`).
@@ -131,8 +135,10 @@ make gpu-down
 Состояния Job: `scheduled → launching → recording → processing →
 [awaiting_review?] → [awaiting_llm?] → done | failed`. Для архивных загрузок:
 `scheduled → uploading → processing → …`. Из `failed` возможен возврат в
-`processing` (перезапуск) и `uploading` (salvage‑досыл аудио). Перезапуск LLM
-из `done`/`awaiting_llm` — кнопка в UI и `POST /jobs/{id}/rerun-llm`.
+`processing` (перезапуск) и `uploading` (salvage‑досыл аудио); `launching →
+processing` разрешён как fallback для `/finished`, если статус `recording` не
+дошёл. Перезапуск LLM из `done`/`awaiting_llm` — кнопка в UI и
+`POST /jobs/{id}/rerun-llm`.
 
 ### Надёжность записи
 
@@ -184,10 +190,14 @@ Bootstrap-ключи и инфраструктура — в `.env` или пер
 Операторские настройки (почта, уведомления, LLM/ASR, пороги, retention,
 экспорт) можно менять в веб-интерфейсе **`/settings`** или через
 `/api/settings`. Приоритет: значение из UI → `.env` → дефолт реестра.
-Секреты хранятся отдельно в `DATA_DIR/secrets/app_secrets.json` (`0600`) и
-никогда не отдаются в UI/API в открытом виде. Ключи моделей/устройства ASR
+Секреты хранятся отдельно в `DATA_DIR/secrets/app_secrets.json` (каталог
+`0700`, файл `0600`) и никогда не отдаются в UI/API в открытом виде. Смена
+хоста LLM/ASR/IMAP/SMTP требует нового секрета в том же запросе — иначе
+сохранённый ключ мог бы уйти на подменённый хост. Ключи моделей/устройства ASR
 применяются после рестарта worker; остальные — без рестарта (см.
-`docs/api.md`, раздел «Настройки»).
+`docs/api.md`, раздел «Настройки»). Лимиты: `MAX_REQUEST_MB` (80) для обычных
+тел, `UPLOAD_MAX_CONCURRENT` (4) для архивных загрузок; длинные аудио
+обрабатываются кусками `VAD_CHUNK_S`/`ASR_LOCAL_CHUNK_S`.
 
 Capabilities (деградация без внешних сервисов):
 
@@ -205,7 +215,8 @@ Capabilities (деградация без внешних сервисов):
 На вкладке «Встречи» — загрузка видео/аудиофайла прошедшей встречи
 (mp4/mkv/mov/avi/webm/m4a/mp3/wav/…): чанки с возобновлением
 (`POST /api/uploads*`), затем полный цикл анализа как у живых записей.
-Лимиты: `UPLOAD_MAX_GB` (8), `UPLOAD_CHUNK_MB` (16).
+Лимиты: `UPLOAD_MAX_GB` (8), `UPLOAD_CHUNK_MB` (16), `UPLOAD_MAX_CONCURRENT`
+(4 одновременные загрузки); обычные запросы ограничены `MAX_REQUEST_MB` (80).
 
 ## Выгрузка в SMB-шару (опционально)
 
@@ -219,8 +230,8 @@ CIFS‑маунт (`scripts/smb-mount.sh`, обязателен `iocharset=utf8`
 
 ```bash
 python -m venv venv && ./venv/bin/pip install -r requirements.txt && ./venv/bin/pip install pytest
-./venv/bin/python -m pytest    # unit + api-integration + offline pipeline smoke (без сети/Zoom/GPU, ~3 мин)
-node --test web-bot/test/      # модули web-bot: ack-drain, record guard, salvage, склейка webm, детектор тишины
+./venv/bin/python -m pytest    # 1184 теста (7 skip), unit + api-integration + offline pipeline smoke (без сети/Zoom/GPU, ~3 мин)
+node --test web-bot/test/      # 216 тестов web-bot: ack-drain, record guard, salvage, склейка webm, детектор тишины
 ```
 
 ## Deploy на прод-сервер
@@ -239,7 +250,10 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml \
 `scripts/deploy-gpu.sh` — эталонный деплой‑скрипт (git-bundle на сервер +
 compose с тремя `-f`: base + gpu + override). Реальные адрес сервера и каталог
 задаются в untracked `scripts/deploy-gpu.local.env` (`DEST_SSH`, `DEST_DIR`)
-или через переменные окружения. Подробности эксплуатации — `docs/DEV-NOTES.md`.
+или через переменные окружения. Миграции выполняются после финального
+deploy-guard, непосредственно перед `--force-recreate`; если `/health` после
+запуска не поднялся, скрипт завершается с ошибкой. Подробности эксплуатации —
+`docs/DEV-NOTES.md`.
 
 Персистентное (не в git): `db.sqlite`, `/data/archive`, `/data/zoom-profile`.
 Регламент перелогина Zoom‑сессии — `RELOGIN_DUE_DAYS` (напоминание +
@@ -259,6 +273,9 @@ compose с тремя `-f`: base + gpu + override). Реальные адрес 
   api/worker, web-bot'у передан явный список рантайм-переменных в compose).
   В web-bot смонтированы только `jobs/`, профили Zoom и скриншоты; БД,
   секреты, биометрия и архив перекрыты пустыми read-only путями.
+- `INTERNAL_API_TOKEN` (опционально) отделяет внутренние ручки web-bot
+  (`join-info/events/status/finished/confirm-end`, `/api/alert`) от
+  операторского `API_TOKEN`.
 
 ## Документация
 

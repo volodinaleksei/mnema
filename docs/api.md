@@ -19,6 +19,8 @@ REST API сервиса `api` (FastAPI). Реализация: `mnema/api/main.p
   игнорируется — файл отдаётся целиком (`200`).
 - Ошибки: `404` — объект не найден, `409` — недопустимое состояние/переход,
   `400`/`422` — некорректные данные, `413` — превышен лимит размера.
+- Обычные `POST/PUT/PATCH` ограничены `MAX_REQUEST_MB` (80 МБ по умолчанию)
+  по `Content-Length`; чанки архива `/api/uploads/*` имеют собственный лимит.
 - CSRF (12.2026): значим только для запросов с cookie-сессией `mnema_token`
   (браузер UI) — требуется same-origin (`Origin`/`Referer`) или заголовок
   `X-CSRF-Token` против cookie `mnema_csrf` (double-submit). Проверка идёт
@@ -70,7 +72,7 @@ web-bot (`/api/jobs/{id}/join-info|events|status|finished|confirm-end`,
 | Текущий статус | Допустимые следующие |
 |---|---|
 | `scheduled` | `launching`, `processing` (salvage `/finished`), `uploading`, `cancelled`, `failed` |
-| `launching` | `recording`, `scheduled`, `cancelled`, `failed` |
+| `launching` | `recording`, `processing` (fallback `/finished`), `scheduled`, `cancelled`, `failed` |
 | `recording` | `processing`, `cancelled`, `failed` |
 | `uploading` | `processing`, `cancelled`, `failed` |
 | `processing` | `awaiting_llm`, `awaiting_review`, `done`, `failed`, `cancelled` |
@@ -221,7 +223,10 @@ salvage ubitogo web-bot) не даёт 409 — файлы перезаписыв
 Параллельная смена статуса другим писателем (cancel/retry) тоже не даёт 500 —
 `transition` бросает `TransitionRace` и ответ тот же `already: true`.
 Из статуса `failed` (salvage упавшей задачи — данные на диске) возвращает
-задачу в `processing` с событием `recording_recovered`.
+задачу в `processing` с событием `recording_recovered`; из `launching`
+переход в `processing` разрешён как fallback, если web-bot не успел
+подтвердить `recording`. Для `done`/`cancelled`/`awaiting_*` повторный
+`finished` — no-op без записи `audio_files`.
 Ответ: `{"ok": true}`
 
 ### `POST /api/jobs/{jid}/leave`
@@ -454,8 +459,13 @@ HTML-страница оператора: текущие параметры по
 `REDIS_URL`, `API_TOKEN`, пути, лимиты/порты compose, `DATA_DIR`,
 `ARCHIVE_DIR`) в UI не входят: их меняют только через `.env`/compose.
 Секреты (SMTP/IMAP/LLM/ASR/HF) в БД не попадают — они лежат в
-`DATA_DIR/secrets/app_secrets.json` (права `0600`, atomic replace, `flock`)
-и отдаются только в маскированном виде (`value: null`, `has_value`).
+`DATA_DIR/secrets/app_secrets.json` (каталог `0700`, файл `0600`, atomic
+replace, `flock`) и отдаются только в маскированном виде (`value: null`,
+`has_value`). Смена хоста сервиса (`LLM_BASE_URL`, `ASR_BASE_URL`,
+`MAIL_IMAP_HOST`, `SMTP_HOST`) требует нового непустого секрета в том же
+запросе: иначе сохранённый ключ мог бы уйти на подменённый хост. Секрет,
+заданный в `.env`, нельзя «очистить» из UI — меняйте хост и секрет вместе
+в `.env`.
 
 UI показывает источник (`ui` | `env` | `default`) и момент применения:
 `hot` — на следующей границе запроса/задачи, `next_job` — со следующего
@@ -504,7 +514,7 @@ UI показывает источник (`ui` | `env` | `default`) и моме�
 ### `GET /api/settings/audit?limit=50`
 
 История изменений: `key`, `old_value`, `new_value`, `actor`, `ts`. Значения
-секретов всегда `***`; actor — IP + отпечаток `API_TOKEN` (не сам токен).
+секретов всегда `***`; actor — IP оператора (без хеша/фрагмента `API_TOKEN`).
 
 ### `GET/POST /settings`, `POST /settings/reset`
 
@@ -557,8 +567,10 @@ HTML-форма по группам. POST защищён double-submit CSRF-cook
 | | `docx` | Word-документ |
 | | `json` | структурированные данные протокола |
 
-При `md`/`docx` перед отдачей имена говорящих освежаются (`refresh_protocol`).
-Отсутствующий файл → `404`.
+При `md`/`docx` GET только читает готовый файл; имена говорящих освежаются
+при `PATCH /api/protocols/{pid}/segments` (и воркером при публикации),
+а не на каждый скачивающий запрос. Отсутствующий файл или путь вне
+`ARCHIVE_DIR`/`DATA_DIR` → `404`.
 
 ### `GET /api/protocols/{pid}/audio`
 
@@ -760,7 +772,8 @@ maintenance по истечении `REVIEW_TIMEOUT_HOURS`; `mixed` — все �
 ```
 
 Ответ: `{"job_id", "upload_id", "offset", "chunk_mb"}`
-Ошибки: `413` — слишком большой файл, `404` — нет `job_id`, `400` — невалидные данные.
+Ошибки: `413` — слишком большой файл, `404` — нет `job_id`, `400` — невалидные
+данные или превышен `UPLOAD_MAX_CONCURRENT` (одновременные архивные загрузки).
 
 ### `GET /api/uploads/{uid}/offset`
 
@@ -834,7 +847,9 @@ maintenance по истечении `REVIEW_TIMEOUT_HOURS`; `mixed` — все �
 
 Проверяет: доступные возможности (LLM/ASR; почта — `configured`/`not_configured`
 без сетевого probe), состояние Zoom-сессии
-(последняя `SessionHealth`), доступность очереди (Redis ping).
+(последняя `SessionHealth`), доступность очереди (Redis ping). DB/Redis-пробы
+кэшируются на 5 секунд, чтобы частый мониторинг не создавал лишнюю нагрузку;
+деградация Redis видна на следующем тике compose-healthcheck.
 
 Capabilities отдаются БЕЗ синхронных сетевых probe (12.2026: probe 2×5 с на
 каждый healthcheck-интервал 30 с — api уходил в unhealthy при живой БД и

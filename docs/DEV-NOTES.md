@@ -116,8 +116,8 @@
 ## Особенности тестов (pytest)
 
 - Python: использовать venv проекта: `./venv/bin/python -m pytest` (см. правило python_venv.md).
-- **Полный прогон `tests/` — ~3 минуты (число тестов меняется; актуальный итог
-  — `make test`, он же гоняет `node --test web-bot/test/` для web-bot).**
+- **Полный прогон `tests/` — ~3 минуты (1184 теста, 7 skipped; ~1177 passed).**
+  Актуальный итог — `make test`, он же гоняет `node --test web-bot/test/`.
   По умолчанию Bash-команды ограничены 120 с, поэтому pytest без явного `timeout`
   будет убит посреди прогона. Всегда передавайте большой `timeout`
   (≥300000 мс) или ограничивайтесь конкретными файлами тестов.
@@ -139,7 +139,7 @@
   `POST /api/jobs/{id}/status` (см. `ALLOWED_TRANSITIONS` в `mnema/core/pipeline.py`);
   недопустимый переход → 409, это проверяемое поведение.
 - web-bot (Node.js, `web-bot/`) — тесты на встроенном раннере: `node --test web-bot/test/`
-  (186 тестов, ~18 с, без npm-зависимостей).
+  (216 тестов, ~22 с, без npm-зависимостей).
   Минимальная синтаксическая проверка изменённого файла — `node --check src/<file>.js`.
 
 ## Деплой на GPU-сервер (удалённый ИИ-сервер)
@@ -151,9 +151,12 @@
   ветки, копируется по scp на сервер, там `git fetch <bundle> + git reset --hard FETCH_HEAD`
   (push в origin не используется, untracked-файлы сервера не затрагиваются), затем
   `docker compose -f docker-compose.yml -f docker-compose.gpu.yml -f docker-compose.override.yml build` +
-  `run --rm --no-deps api python -m alembic upgrade head` (миграции перед up) +
+  повторная проверка активных записей на сервере +
+  `run --rm --no-deps api python -m alembic upgrade head` (миграции после
+  финального guard, непосредственно перед up) +
   `up -d --force-recreate --no-deps api worker web-bot` (`--no-deps` обязательно —
   иначе up пересоздаст изменённые зависимости, напр. redis, и сбросит очередь).
+  После up скрипт проверяет `/health`; если он не поднялся — выход с ошибкой.
   Требует чистое дерево (иначе выходит с ошибкой); коммитить нужно до деплоя.
   Перед деплоем проверяет активные записи через `GET :8000/api/jobs`
   (`scripts/check-active-jobs.sh`: launching/recording/uploading/processing →
@@ -226,6 +229,38 @@
   `PHRASE_VERIFY`, `OVERLAP_MIN_COVERAGE`.
 - Тесты: `tests/test_word_split.py` (индекс, резка, рендер, сбор слов ASR, resort,
   multi_voice, rebase при разделении встреч).
+
+## Длинные аудио и память (`vad.py`, `asr_client.py`)
+
+- Silero VAD и локальный faster-whisper обрабатывают WAV кусками
+  (`VAD_CHUNK_S`/`ASR_LOCAL_CHUNK_S`, default 600 с, минимум 30): `read_audio`
+  и `model.transcribe` больше не декодируют всю встречу в RAM. Таймстемпы
+  кусков сдвигаются на absolute offset; при сбое куска whisper сохраняет уже
+  расшифрованные куски (ошибка в логе).
+- Для не-PCM контейнера остаётся старый полный путь; штатный `meeting.wav` —
+  PCM16 mono 16 kHz, поэтому конвейер идёт через чанки.
+- Тесты: `tests/test_memory_bounds.py`.
+
+## Хранение, retention и выгрузка
+
+- `retention_purge` удаляет job'ы атомарно: зависимые строки + условный
+  `DELETE ... WHERE status IN (done,failed,cancelled) AND created_ts < cutoff`;
+  реанимированный `done→processing` job не теряет файлы. Невыгруженный в SMB
+  job (если `EXPORT_DIR` задан) не удаляется.
+- `EXPORT_TRIM_*` входит в ключ идемпотентности; успешная полная выгрузка
+  сбрасывает `attempts`, job'ы вне `EXPORT_RETRY_DAYS` получают
+  `export_json.forgotten` и событие `export_forgotten`.
+- Пути протоколов (`md/docx/steno`) проверяются containment'ом:
+  только внутри `ARCHIVE_DIR`/`DATA_DIR`; GET протокола не перезаписывает файл.
+- `/health` кэширует DB+Redis-пробы на 5 с; `/api/jobs/active` отдаёт
+  активные job'ы без лимита 200.
+- `MAX_REQUEST_MB` (80) ограничивает обычные тела, `UPLOAD_MAX_CONCURRENT`
+  (4) — число одновременных архивных загрузок; превышение → `413`/`400`.
+- `LAUNCH_MAX_LATE_MIN` (60): просроченные `scheduled` после простоя не
+  запускаются, а переводятся в `failed(launch_missed)`.
+- Базовые образы `python:3.12-slim` и `node:20-bookworm-slim` закреплены по
+  digest; redis-тег оставлен плавающим осознанно, чтобы `up` не пересоздавал
+  очередь.
 
 ## Выгрузка в самба-шару (SMB-зеркало, `mnema/core/export.py`)
 

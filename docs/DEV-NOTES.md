@@ -147,9 +147,13 @@
 - Сервер: задать в `scripts/deploy-gpu.local.env` (untracked; `DEST_SSH=user@host`,
   `DEST_DIR=...`) или через переменные окружения; в git — только плейсхолдер
   `user@mnema-gpu.internal`. Каталог на сервере: `/srv/mnema`.
-- Деплой из репо: `./scripts/deploy-gpu.sh` — локально создаётся git-bundle текущей
-  ветки, копируется по scp на сервер, там `git fetch <bundle> + git reset --hard FETCH_HEAD`
-  (push в origin не используется, untracked-файлы сервера не затрагиваются), затем
+- Деплой из репо: `./scripts/deploy-gpu.sh` — сервер сам забирает текущую ветку
+  из публичного GitHub по HTTPS (`git fetch <origin-url> refs/heads/<branch>`),
+  сверяет `FETCH_HEAD` с локальным HEAD и только затем делает `git reset --hard`
+  (untracked-файлы сервера не затрагиваются). Поэтому ветка должна быть
+  запушена, а у сервера — исходящий доступ к `github.com`; иначе деплой
+  останавливается, не выкатывая старый код. URL переопределяется
+  `DEPLOY_GIT_URL` (форк/зеркало). Далее —
   `docker compose -f docker-compose.yml -f docker-compose.gpu.yml -f docker-compose.override.yml build` +
   повторная проверка активных записей на сервере +
   `run --rm --no-deps api python -m alembic upgrade head` (миграции после
@@ -157,7 +161,7 @@
   `up -d --force-recreate --no-deps api worker web-bot` (`--no-deps` обязательно —
   иначе up пересоздаст изменённые зависимости, напр. redis, и сбросит очередь).
   После up скрипт проверяет `/health`; если он не поднялся — выход с ошибкой.
-  Требует чистое дерево (иначе выходит с ошибкой); коммитить нужно до деплоя.
+  Требует чистое дерево (иначе выходит с ошибкой); коммит и push — до деплоя.
   Перед деплоем проверяет активные записи через `GET :8000/api/jobs`
   (`scripts/check-active-jobs.sh`: launching/recording/uploading/processing →
   выход с ошибкой, чтобы `--force-recreate web-bot` не убил живой браузер,
@@ -170,8 +174,10 @@
   требуют заголовок `X-API-Key` (или Bearer/cookie); `curl` /api на сервере без
   токена вернёт 401 = «неизвестное состояние», деплой заблокируется. Деплой-гард
   берёт токен из `deploy-gpu.local.env` (локально) и из серверного `.env`
-  (на сервере); web-bot получает его же явным pass-through в compose и шлёт `X-API-Key`
-  в каждом запросе. `/health`, `/static/`, `/auth/`, `/confirm-end/` — без токена.
+  (на сервере); передаёт его через окружение `MNEMA_API_TOKEN`, а не аргументом
+  командной строки (argv виден соседям по хосту через `ps`). web-bot получает
+  его же явным pass-through в compose и шлёт `X-API-Key` в каждом запросе.
+  `/health`, `/static/`, `/auth/`, `/confirm-end/` — без токена.
   Миграции БД api поднимает сам при старте (`ALEMBIC_UPGRADE_ON_START=1` в
   compose; в шапке deploy-скрипта `alembic upgrade head` остался как страховка).
 - **ВАЖНО: все команды compose на сервере — только с тремя `-f`.** Без

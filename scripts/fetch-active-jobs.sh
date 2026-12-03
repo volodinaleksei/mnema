@@ -6,15 +6,32 @@
 # не блокировался самим фактом обновления. Пустой вывод = состояние
 # неизвестно (guard заблокирует deploy).
 #
-# Использование: fetch-active-jobs.sh BASE_URL [API_TOKEN]
+# Использование: MNEMA_API_TOKEN=... fetch-active-jobs.sh BASE_URL
+#
+# Токен читается из окружения, а не из argv: аргументы процесса видны всем
+# пользователям хоста через `ps`, окружение — только тому же uid/root.
+# Второй позиционный аргумент поддержан для совместимости со старыми
+# вызовами, но deploy-gpu.sh передаёт токен только через окружение.
+# Для curl токен тоже не попадает в argv: заголовок кладётся во временный
+# файл 0600 и передаётся как `-H @file`.
 set -euo pipefail
 
 BASE="${1:?укажите базовый URL api, напр. http://localhost:8000}"
-TOKEN="${2:-}"
-AUTH=()
-if [ -n "$TOKEN" ]; then AUTH=(-H "X-API-Key: $TOKEN"); fi
+TOKEN="${MNEMA_API_TOKEN:-${2:-}}"
 TMP="$(mktemp)"
-trap 'rm -f "$TMP"' EXIT
+HDR=""
+cleanup() {
+    rm -f "$TMP"
+    if [ -n "$HDR" ]; then rm -f "$HDR"; fi
+}
+trap cleanup EXIT
+
+AUTH=()
+if [ -n "$TOKEN" ]; then
+    HDR="$(mktemp)"
+    printf 'X-API-Key: %s\n' "$TOKEN" > "$HDR"
+    AUTH=(-H "@$HDR")
+fi
 
 CODE="$(curl -s -o "$TMP" -w '%{http_code}' --max-time 10 \
     ${AUTH[@]+"${AUTH[@]}"} "$BASE/api/jobs/active" || true)"

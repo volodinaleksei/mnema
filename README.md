@@ -237,7 +237,7 @@ node --test web-bot/test/      # 216 тестов web-bot: ack-drain, record gua
 ## Deploy на прод-сервер
 
 ```bash
-./scripts/deploy-gpu.sh    # эталонно: git-bundle из локального репо, push в origin не нужен
+./scripts/deploy-gpu.sh    # сервер сам забирает запушенный origin/main по HTTPS; push обязателен
 
 # вручную на сервере — только с тремя -f (base + gpu + локальный override):
 docker compose -f docker-compose.yml -f docker-compose.gpu.yml \
@@ -247,13 +247,15 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml \
   -f docker-compose.override.yml run --rm --no-deps api python -m alembic upgrade head
 ```
 
-`scripts/deploy-gpu.sh` — эталонный деплой‑скрипт (git-bundle на сервер +
-compose с тремя `-f`: base + gpu + override). Реальные адрес сервера и каталог
-задаются в untracked `scripts/deploy-gpu.local.env` (`DEST_SSH`, `DEST_DIR`)
-или через переменные окружения. Миграции выполняются после финального
-deploy-guard, непосредственно перед `--force-recreate`; если `/health` после
-запуска не поднялся, скрипт завершается с ошибкой. Подробности эксплуатации —
-`docs/DEV-NOTES.md`.
+`scripts/deploy-gpu.sh` — эталонный деплой‑скрипт: сервер сам делает `git fetch`
+из публичного GitHub-репозитория по HTTPS, сверяет приехавший коммит с локальным
+HEAD и только потом выполняет `reset --hard`; compose запускается с тремя `-f`
+(base + gpu + override). Реальные адрес сервера и каталог задаются в untracked
+`scripts/deploy-gpu.local.env` (`DEST_SSH`, `DEST_DIR`), URL можно переопределить
+через `DEPLOY_GIT_URL`. Незапушенный HEAD останавливает деплой, а не выкатывает
+старый код. Миграции выполняются после финального deploy-guard, непосредственно
+перед `--force-recreate`; если `/health` после запуска не поднялся, скрипт
+завершается с ошибкой. Подробности эксплуатации — `docs/DEV-NOTES.md`.
 
 Персистентное (не в git): `db.sqlite`, `/data/archive`, `/data/zoom-profile`.
 Регламент перелогина Zoom‑сессии — `RELOGIN_DUE_DAYS` (напоминание +

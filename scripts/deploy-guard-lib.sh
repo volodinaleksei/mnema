@@ -20,7 +20,7 @@ guard_should_stop() {
 # guard_valid_target <value>
 #   Строгая валидация значений, которые deploy-gpu.sh подставляет ЛОКАЛЬНО
 #   в текст heredoc, исполняемого по `ssh bash -s` (DEST_DIR, BRANCH,
-#   FORCE_DEPLOY, имя bundle). git check-ref-format пропускает имена веток
+#   FORCE_DEPLOY). git check-ref-format пропускает имена веток
 #   вида `$(id)` — без этой проверки конструкция выполнится на сервере.
 #   Разрешены только [A-Za-z0-9._/-]; всё остальное (в т.ч. пустое) — нет.
 #   Возврат: 0 — допустимо, 1 — нет.
@@ -28,5 +28,33 @@ guard_valid_target() {
     case "$1" in
         ''|*[!A-Za-z0-9._/-]*) return 1 ;;
         *) return 0 ;;
+    esac
+}
+
+# guard_valid_sha <sha>
+#   40-символьный hex, который git rev-parse HEAD подставляет в heredoc.
+#   Возврат: 0 — допустимо, 1 — нет.
+guard_valid_sha() {
+    [[ "${1:-}" =~ ^[0-9a-f]{40}$ ]]
+}
+
+# guard_valid_git_url <url>
+#   URL, который сервер получает в heredoc и передаёт в `git fetch`.
+#   Публичный origin забирается по HTTPS; http, ssh и file отклоняем, как и
+#   любые символы, позволяющие выйти из кавычек/подставить команду.
+#   Возврат: 0 — допустимо, 1 — нет.
+guard_valid_git_url() {
+    [[ "${1:-}" =~ ^https://[A-Za-z0-9._~:/%+-]+$ ]]
+}
+
+# guard_git_url_from_origin <origin-url>
+#   Приводит GitHub-remote к HTTPS, чтобы серверу не нужны были SSH-ключи
+#   для публичного репозитория. Не-GitHub URL возвращается как есть, после
+#   чего его проверит guard_valid_git_url.
+guard_git_url_from_origin() {
+    case "${1:-}" in
+        git@github.com:*) printf 'https://github.com/%s\n' "${1#git@github.com:}" ;;
+        ssh://git@github.com/*) printf 'https://github.com/%s\n' "${1#ssh://git@github.com/}" ;;
+        *) printf '%s\n' "${1:-}" ;;
     esac
 }

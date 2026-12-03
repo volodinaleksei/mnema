@@ -88,9 +88,11 @@ def test_non_dict_items_are_ignored():
 FETCH_SH = Path(__file__).resolve().parent.parent / "scripts" / "fetch-active-jobs.sh"
 
 
-def _serve(paths: dict[str, tuple[int, str]]):
+def _serve(paths: dict[str, tuple[int, str]], seen: list | None = None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            if seen is not None:
+                seen.append(self.headers.get("X-API-Key"))
             code, body = paths.get(self.path, (404, "{}"))
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
@@ -138,6 +140,71 @@ def test_fetch_active_jobs_falls_back_for_old_api():
         srv.shutdown()
     assert res.returncode == 0
     assert '"processing"' in res.stdout
+
+
+def test_fetch_active_jobs_reads_token_from_environment():
+    # Токен в argv виден соседям по хосту через ps — передаём его окружением,
+    # а curl — заголовком из временного файла (`-H @file`).
+    if shutil.which("curl") is None:
+        return
+    seen: list = []
+    srv = _serve({"/api/jobs/active": (200, "[]")}, seen)
+    try:
+        env = dict(os.environ, MNEMA_API_TOKEN="s3cret-token")
+        res = subprocess.run(
+            ["bash", str(FETCH_SH), f"http://127.0.0.1:{srv.server_port}"],
+            capture_output=True, text=True, env=env,
+        )
+    finally:
+        srv.shutdown()
+    assert res.returncode == 0
+    assert res.stdout.strip() == "[]"
+    assert seen == ["s3cret-token"]
+
+
+def test_fetch_active_jobs_keeps_token_out_of_curl_argv(tmp_path):
+    # Подменяем curl: он падает, если токен попал в его argv, и проверяет,
+    # что заголовок пришёл через файл `-H @file`.
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_curl = fake_bin / "curl"
+    fake_curl.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "want=\"$FAKE_WANT\"\n"
+        "out=\"\"; prev=\"\"\n"
+        "for a in \"$@\"; do\n"
+        "  if [[ \"$a\" == *\"$want\"* ]]; then\n"
+        "    echo token-in-argv > \"$FAKE_REPORT\"; exit 9\n"
+        "  fi\n"
+        "  if [[ \"$prev\" == \"-o\" ]]; then out=\"$a\"; fi\n"
+        "  if [[ \"$a\" == @* ]]; then\n"
+        "    if ! grep -q \"X-API-Key: $want\" \"${a#@}\"; then\n"
+        "      echo token-not-in-header-file > \"$FAKE_REPORT\"; exit 8\n"
+        "    fi\n"
+        "    echo header-file-ok > \"$FAKE_REPORT\"\n"
+        "  fi\n"
+        "  prev=\"$a\"\n"
+        "done\n"
+        "if [[ -n \"$out\" ]]; then printf '[]' > \"$out\"; fi\n"
+        "printf '200'\n",
+        encoding="utf-8",
+    )
+    fake_curl.chmod(0o755)
+    report = tmp_path / "report"
+    env = dict(
+        os.environ,
+        PATH=f"{fake_bin}:{os.environ.get('PATH', '')}",
+        MNEMA_API_TOKEN="s3cret-token",
+        FAKE_WANT="s3cret-token",
+        FAKE_REPORT=str(report),
+    )
+    res = subprocess.run(
+        ["bash", str(FETCH_SH), "http://127.0.0.1:1"],
+        capture_output=True, text=True, env=env,
+    )
+    assert res.returncode == 0, res.stderr
+    assert report.read_text(encoding="utf-8").strip() == "header-file-ok"
 
 
 # --- политика блокировки deploy-guard-lib.sh -------------------------------
@@ -192,7 +259,7 @@ def valid_target(value: str) -> bool:
 
 
 def test_guard_valid_target_accepts_safe_values():
-    for v in ("/srv/mnema", "main", "feat/x", "mnema-deploy-20261202-120000.bundle",
+    for v in ("/srv/mnema", "main", "feat/x",
               "0", "1", "v1.2-beta_3"):
         assert valid_target(v) is True, v
 
@@ -203,14 +270,111 @@ def test_guard_valid_target_rejects_injection_vectors():
         assert valid_target(v) is False, v
 
 
+def valid_sha(value: str) -> bool:
+    res = subprocess.run(
+        ["bash", "-c",
+         '. "%s"; guard_valid_sha "$1"' % GUARD_LIB, "--", value],
+        capture_output=True, text=True,
+    )
+    assert res.returncode in (0, 1), res.stderr
+    return res.returncode == 0
+
+
+def test_guard_valid_sha_accepts_full_hex():
+    assert valid_sha("0" * 40) is True
+    assert valid_sha("a1b2c3d4e5" * 4) is True
+
+
+def test_guard_valid_sha_rejects_short_and_non_hex():
+    for v in ("", "abc1234", "A" * 40, "g" * 40, "a" * 39, "a" * 41,
+              "a" * 40 + " $(id)"):
+        assert valid_sha(v) is False, v
+
+
+def valid_git_url(value: str) -> bool:
+    res = subprocess.run(
+        ["bash", "-c",
+         '. "%s"; guard_valid_git_url "$1"' % GUARD_LIB, "--", value],
+        capture_output=True, text=True,
+    )
+    assert res.returncode in (0, 1), res.stderr
+    return res.returncode == 0
+
+
+def test_guard_valid_git_url_accepts_public_https():
+    for v in ("https://github.com/volodinaleksei/mnema.git",
+              "https://github.com/volodinaleksei/mnema",
+              "https://git.example/mirror/mnema.git"):
+        assert valid_git_url(v) is True, v
+
+
+def test_guard_valid_git_url_rejects_ssh_credentials_and_injection():
+    for v in ("", "http://github.com/x/y.git", "git@github.com:x/y.git",
+              "ssh://git@github.com/x/y.git", "file:///tmp/repo",
+              "https://user:pass@github.com/x/y.git", "https://github.com/x/y $(id)",
+              "https://github.com/x/y'; id; '", "https://github.com/x/y\nrm -rf /"):
+        assert valid_git_url(v) is False, v
+
+
+def git_url_from_origin(value: str) -> str:
+    res = subprocess.run(
+        ["bash", "-c",
+         '. "%s"; guard_git_url_from_origin "$1"' % GUARD_LIB, "--", value],
+        capture_output=True, text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    return res.stdout.strip()
+
+
+def test_guard_git_url_from_origin_converts_github_ssh():
+    assert git_url_from_origin(
+        "git@github.com:volodinaleksei/mnema.git") == \
+        "https://github.com/volodinaleksei/mnema.git"
+    assert git_url_from_origin(
+        "ssh://git@github.com/volodinaleksei/mnema.git") == \
+        "https://github.com/volodinaleksei/mnema.git"
+
+
+def test_guard_git_url_from_origin_keeps_https():
+    assert git_url_from_origin(
+        "https://github.com/volodinaleksei/mnema.git") == \
+        "https://github.com/volodinaleksei/mnema.git"
+
+
+def test_guard_git_url_from_origin_leaves_other_remotes_unchanged():
+    assert git_url_from_origin("/srv/git/mnema.git") == "/srv/git/mnema.git"
+
+
 def test_deploy_gpu_script_validates_heredoc_values():
-    # все значения, подставляемые локально в удалённый heredoc, проходят guard_valid_target
+    # все значения, подставляемые локально в удалённый heredoc, проходят guard'ы
     root = Path(__file__).resolve().parent.parent
     script = root / "scripts" / "deploy-gpu.sh"
     text = script.read_text(encoding="utf-8")
     assert "guard_valid_target" in text
-    for var in ("$DEST_DIR", "$BRANCH", "${FORCE_DEPLOY:-0}", "$BUNDLE_NAME"):
+    for var in ("$DEST_DIR", "$BRANCH", "${FORCE_DEPLOY:-0}"):
         assert var in text.split("guard_valid_target", 1)[1], var
+    # URL и SHA тоже уходят в heredoc — у них отдельные строгие проверки
+    assert 'guard_valid_git_url "$REMOTE_URL"' in text
+    assert 'guard_valid_sha "$LOCAL_SHA"' in text
+
+
+def test_deploy_gpu_aborts_when_remote_tip_differs_from_head():
+    # Сервер не должен молча выкатить старый origin, если локальный HEAD
+    # ещё не запушен: fetch сверяется с EXPECTED_SHA до reset --hard.
+    text = (Path(__file__).resolve().parent.parent
+            / "scripts" / "deploy-gpu.sh").read_text(encoding="utf-8")
+    assert '"\\$FETCHED_SHA" != "\\$EXPECTED_SHA"' in text
+    assert "Запушьте ветку" in text
+    reset = 'git reset --hard --quiet "\\$EXPECTED_SHA"'
+    assert text.index("git rev-parse FETCH_HEAD") < text.index(reset)
+
+
+def test_deploy_gpu_passes_api_token_via_environment():
+    # Токен не должен попадать в argv процессов (виден через ps).
+    text = (Path(__file__).resolve().parent.parent
+            / "scripts" / "deploy-gpu.sh").read_text(encoding="utf-8")
+    assert 'MNEMA_API_TOKEN="${API_TOKEN:-}"' in text
+    assert 'MNEMA_API_TOKEN="\\$SRV_TOKEN" bash' in text
 
 
 def test_deploy_scripts_are_valid_bash():

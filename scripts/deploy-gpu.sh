@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
-# Deploy Mnema на GPU-сервер (user@mnema-gpu.internal) из локального HEAD через git-bundle.
+# Deploy Mnema на GPU-сервер (user@mnema-gpu.internal) из публичного GitHub.
 #
-# Способ: git-bundle (а не push в GitHub и не rsync дерева) —
-#   - на этом хосте делается bundle текущей ветки,
-#   - на сервере `git fetch <bundle>` + `git reset --hard FETCH_HEAD`,
+# Схема: сервер сам забирает ветку из публичного origin по HTTPS —
+#   - bundle/scp не используются; деплоится только запушенный HEAD,
+#   - на сервере `git fetch <origin-url> refs/heads/<branch>`, проверка, что
+#     приехал ровно локальный HEAD, и `git reset --hard`,
 #   - untracked-файлы сервера (.env, docker-compose.override.yml) не теряются,
 #   - затем `docker compose build` + `up -d --force-recreate api worker web-bot`
 #     с тремя -f (base + gpu + override).
+# Требования: у сервера есть исходящий HTTPS-доступ к github.com, а ветка
+# запушена. Незапушенный HEAD останавливает деплой — сервер не выкатит старый
+# код молча.
 #
 # Использование:  ./scripts/deploy-gpu.sh
 # Переменные:     DEST_SSH=user@mnema-gpu.internal  DEST_DIR=/srv/mnema
+#                 DEPLOY_GIT_URL  — переопределить URL (по умолчанию HTTPS из origin)
 #                 FORCE_DEPLOY=1  — пропустить блокировку по активным записям
 #                 API_CHECK_URL   — URL API для проверки (по умолч.: http://HOST:8000)
 #
@@ -47,9 +52,10 @@ fi
 . "$REPO_DIR/scripts/deploy-guard-lib.sh"
 # P1-4: если на сервере включён API_TOKEN, без заголовка /api/ возвращает 401
 # (неизвестное состояние). Передаём token, если он известен локально
-# (API_TOKEN в окружении / deploy-gpu.local.env).
-JOBS_JSON="$(bash "$REPO_DIR/scripts/fetch-active-jobs.sh" "$API_CHECK_URL" \
-    "${API_TOKEN:-}" || true)"
+# (API_TOKEN в окружении / deploy-gpu.local.env). Токен идёт через окружение,
+# а не аргументом: argv процесса виден соседям по хосту через `ps`.
+JOBS_JSON="$(MNEMA_API_TOKEN="${API_TOKEN:-}" \
+    bash "$REPO_DIR/scripts/fetch-active-jobs.sh" "$API_CHECK_URL" || true)"
 CHECK_SH="$REPO_DIR/scripts/check-active-jobs.sh"
 ACTIVE_LIST=""
 CHECK_RC=3
@@ -96,15 +102,11 @@ fi
 
 echo "==> Deploy: ветка $BRANCH @ $COMMIT на $DEST_SSH:$DEST_DIR"
 
-BUNDLE_NAME="mnema-deploy-$(date +%Y%m%d-%H%M%S).bundle"
-LOCAL_BUNDLE="/tmp/$BUNDLE_NAME"
-trap 'rm -f "$LOCAL_BUNDLE"' EXIT
-
-# Аудит 12.2026: DEST_DIR, BRANCH, FORCE_DEPLOY и имя bundle ниже подставляются
+# Аудит 12.2026: DEST_DIR, BRANCH и FORCE_DEPLOY ниже подставляются
 # ЛОКАЛЬНО в текст heredoc (`ssh bash -s`), т.е. выполняются на сервере.
 # git check-ref-format пропускает имена вида `$(id)`; проверяем строгий набор
-# символов у всех четырёх значений до любых действий.
-for _v in "$DEST_DIR" "$BRANCH" "${FORCE_DEPLOY:-0}" "$BUNDLE_NAME"; do
+# символов у всех значений до любых действий.
+for _v in "$DEST_DIR" "$BRANCH" "${FORCE_DEPLOY:-0}"; do
     if ! guard_valid_target "$_v"; then
         echo "ERROR: недопустимое значение '$_v' — разрешены только" \
              "символы [A-Za-z0-9._/-] (защита от инъекции в удалённый heredoc)." >&2
@@ -113,13 +115,24 @@ for _v in "$DEST_DIR" "$BRANCH" "${FORCE_DEPLOY:-0}" "$BUNDLE_NAME"; do
 done
 unset _v
 
-echo "==> Bundle ветки $BRANCH @ $COMMIT..."
-git -C "$REPO_DIR" bundle create "$LOCAL_BUNDLE" "$BRANCH"
+# Публичный origin сервер забирает сам по HTTPS. GitHub SSH-remote приводим
+# к HTTPS: серверу не нужны ключи, а в URL нет секретов. DEPLOY_GIT_URL
+# позволяет явно указать форк/зеркало.
+ORIGIN_URL="$(git -C "$REPO_DIR" remote get-url origin 2>/dev/null || true)"
+REMOTE_URL="${DEPLOY_GIT_URL:-$(guard_git_url_from_origin "$ORIGIN_URL")}"
+LOCAL_SHA="$(git -C "$REPO_DIR" rev-parse HEAD)"
 
-echo "==> Копируем bundle на сервер..."
-scp -q "$LOCAL_BUNDLE" "$DEST_SSH:/tmp/$BUNDLE_NAME"
+if ! guard_valid_git_url "$REMOTE_URL"; then
+    echo "ERROR: не удалось определить HTTPS-URL публичного репозитория" \
+         "(origin='$ORIGIN_URL'). Задайте DEPLOY_GIT_URL=https://github.com/.../mnema.git." >&2
+    exit 1
+fi
+if ! guard_valid_sha "$LOCAL_SHA"; then
+    echo "ERROR: git rev-parse HEAD вернул неожиданное значение '$LOCAL_SHA'." >&2
+    exit 1
+fi
 
-echo "==> На сервере: fetch bundle + reset --hard + compose up -d --build..."
+echo "==> На сервере: git fetch $REMOTE_URL ($BRANCH) + reset --hard + compose up -d --build..."
 ssh "$DEST_SSH" bash -s <<EOF
 set -euo pipefail
 cd "$DEST_DIR"
@@ -128,13 +141,25 @@ cd "$DEST_DIR"
 # ПРИ ВЫПОЛНЕНИИ на сервере — без этой привязки там включён set -u и
 # 'unbound variable' ловит SRV_RC, а guard блокирует deploy по ложной тревоге.
 DEST_DIR="$DEST_DIR"
-# Убирать bundle с сервера при ЛЮБОМ исходе, а не только при успехе: раньше
-# `rm -f` стоял в конце и при падении build/alembic/guard-отказе
-# /tmp/mnema-deploy-*.bundle накапливались на сервере (на диск 6 GB/5000 встреч).
-trap 'rm -f "/tmp/$BUNDLE_NAME"' EXIT
+REMOTE_URL="$REMOTE_URL"
+EXPECTED_SHA="$LOCAL_SHA"
 
-git fetch --quiet "/tmp/$BUNDLE_NAME" "refs/heads/$BRANCH"
-git reset --hard --quiet FETCH_HEAD
+if ! git rev-parse --git-dir >/dev/null 2>&1; then
+    echo "ERROR: \$DEST_DIR — не git-репозиторий; склонируйте публичный репозиторий." >&2
+    exit 1
+fi
+
+if ! git fetch --quiet "\$REMOTE_URL" "refs/heads/$BRANCH"; then
+    echo "ERROR: не удалось получить $BRANCH из \$REMOTE_URL (нет сети/доступа к GitHub?)." >&2
+    exit 1
+fi
+FETCHED_SHA="\$(git rev-parse FETCH_HEAD)"
+if [ "\$FETCHED_SHA" != "\$EXPECTED_SHA" ]; then
+    echo "ERROR: локальный HEAD \$EXPECTED_SHA не совпадает с origin/$BRANCH (\$FETCHED_SHA)." >&2
+    echo "Запушьте ветку (git push origin $BRANCH) или подтяните изменения и повторите deploy." >&2
+    exit 1
+fi
+git reset --hard --quiet "\$EXPECTED_SHA"
 echo "    коммит на сервере: \$(git log -1 --oneline)"
 
 COMPOSE="docker compose -f docker-compose.yml -f docker-compose.gpu.yml -f docker-compose.override.yml"
@@ -146,20 +171,20 @@ fi
 # если изменены requirements/docker — соберёт заново; иначе кэш и nothing to do
 \$COMPOSE build
 
-# --force-recreate: без него `up -d` может оставить сервисы на СТАРОМ образе,
+# --force-recreate: без него \`up -d\` может оставить сервисы на СТАРОМ образе,
 # когда изменены только код/слои, а конфигурация compose не менялась
 # (проверялось на сервере: образы пересобраны, а контейнеры — 2-недельной давности).
 # redis не пересоздаём — он триггер, не SSOT; пересоздание сбросит очередь.
 
 # ПОВТОРНАЯ блокировка: между локальной проверкой и этой точкой лежат
-# bundle/scp/build/alembic (минуты) — scheduler за это время мог поднять
+# git fetch/build/alembic (минуты) — scheduler за это время мог поднять
 # встречу (prejoin 2 мин). Спрашиваем API снова, уже на сервере; скрипты
-# берём из working tree после `reset --hard`. Политика та же: активные или
+# берём из working tree после \`reset --hard\`. Политика та же: активные или
 # неизвестное — stop; FORCE_DEPLOY раскрыт здесь локально в текст heredoc.
 . "$DEST_DIR/scripts/deploy-guard-lib.sh"
 # P1-4: token берём из серверного .env (untracked), если он там задан
 SRV_TOKEN="\$(grep -E '^API_TOKEN=' .env 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r' || true)"
-SRV_JSON="\$(bash "\$DEST_DIR/scripts/fetch-active-jobs.sh" "http://localhost:8000" "\$SRV_TOKEN" || true)"
+SRV_JSON="\$(MNEMA_API_TOKEN="\$SRV_TOKEN" bash "\$DEST_DIR/scripts/fetch-active-jobs.sh" "http://localhost:8000" || true)"
 SRV_LIST=""
 SRV_RC=3
 if [ -n "\$SRV_JSON" ]; then
@@ -189,7 +214,7 @@ echo "    alembic upgrade head..."
 \$COMPOSE run --rm --no-deps api python -m alembic upgrade head </dev/null
 
 \$COMPOSE up -d --force-recreate --no-deps api worker web-bot
-# ^ --no-deps обязательно: без него `up` пересоздаёт ИЗМЕНЁННЫЕ зависимости
+# ^ --no-deps обязательно: без него \`up\` пересоздаёт ИЗМЕНЁННЫЕ зависимости
 # (напр. добавление healthcheck'а к redis пересоздало бы redis и сбросило
 # очередь), когда мы просим обновить только api/worker/web-bot.
 
@@ -201,7 +226,6 @@ if ! HEALTH="\$(curl -fsS --max-time 10 localhost:8000/health)"; then
     exit 1
 fi
 echo "    health: \$HEALTH"
-rm -f "/tmp/$BUNDLE_NAME"
 EOF
 
 echo "==> Готово."

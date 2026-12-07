@@ -606,6 +606,11 @@ REGISTRY: tuple[Block, ...] = (
             readers="worker/api (export)", when="минимальная оставляемая часть "
             "(резка не короче)",
             if_empty="0.5 s"),
+        Key("EXPORT_SPLIT_AUDIO", DEFAULTED, "1",
+            readers="worker/api (export)", when="выгрузка звука частями "
+            "разделённой встречи",
+            if_empty="включена (0 = один аудиофайл исходной записи, без аудио "
+                     "дочерних встреч)"),
         Key("SAMPLE_MAX_MB", DEFAULTED, "64",
             readers="api", when="потолок размера голосового образца (POST /sample)",
             if_empty="64 MB"),

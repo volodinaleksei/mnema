@@ -45,6 +45,13 @@ def trim_silence_enabled() -> bool:
     return settings.get("EXPORT_TRIM_SILENCE", "1").strip() != "0"
 
 
+def split_audio_enabled() -> bool:
+    """kill-switch EXPORT_SPLIT_AUDIO (по умолчанию включён): выгружать звук
+    каждой части разделённой встречи отдельным файлом. Выключено — в шару
+    попадает один файл исходной записи, аудио дочерних встреч не выгружается."""
+    return settings.get("EXPORT_SPLIT_AUDIO", "1").strip() != "0"
+
+
 def _env_float(name: str, default: float) -> float:
     try:
         return float(settings.get(name, "") or default)
@@ -204,13 +211,44 @@ def _atomic_copy(src: Path, dst: Path, job_id: int) -> None:
             pass
 
 
-def _find_source_audio(job_id: int) -> Path | None:
+def _is_split_parent(job: Job) -> bool:
+    """Исходная запись уже разделена: её meeting.* намеренно усечён."""
+    return bool(job.parent_job_id is None
+                and isinstance(job.split_json, dict)
+                and job.split_json.get("boundaries"))
+
+
+def _audio_mode(job: Job) -> str:
+    """Что выгружать для этого job'а.
+
+    default — обычная встреча;
+    split   — часть разделённой встречи (отдельный файл);
+    full    — родитель при EXPORT_SPLIT_AUDIO=0: один файл исходной записи;
+    none    — дочерняя встреча при EXPORT_SPLIT_AUDIO=0 (аудио не выгружаем).
+    """
+    if _is_split_parent(job):
+        return "split" if split_audio_enabled() else "full"
+    if job.parent_job_id is not None:
+        return "split" if split_audio_enabled() else "none"
+    return "default"
+
+
+def _find_source_audio(job_id: int, mode: str = "default") -> Path | None:
+    """Источник для выгрузки: у split-родителя при выключенной выгрузке
+    частей — полная копия meeting-full.*, иначе обычный meeting.mp3/wav."""
     from .paths import job_paths
     p = job_paths(job_id)
-    for key in ("mp3", "wav"):
+    keys = ("full_mp3", "full_wav") if mode == "full" else ("mp3", "wav")
+    for key in keys:
         path = p[key]
         if path.exists() and path.stat().st_size > 0:
             return path
+    if mode == "full":
+        # Старый split без полной копии: лучше усечённый файл, чем ничего.
+        for key in ("mp3", "wav"):
+            path = p[key]
+            if path.exists() and path.stat().st_size > 0:
+                return path
     return None
 
 
@@ -260,7 +298,10 @@ def export_recording(job_id: int) -> bool:
             job = s.get(Job, job_id)
         if job is None:
             return False
-        src = _find_source_audio(job_id)
+        mode = _audio_mode(job)
+        if mode == "none":
+            return False
+        src = _find_source_audio(job_id, mode)
         if src is None:
             return False
         ej = job.export_json or {}
@@ -271,8 +312,12 @@ def export_recording(job_id: int) -> bool:
             done_size = int(ej.get("src_size") or 0)
         except (TypeError, ValueError):
             done_size = -1
+        # audio_mode пуст у старых выгрузок — считаем совместимым с любым
+        # режимом: размер источника и trim_key уже сверены.
+        done_mode = str(ej.get("audio_mode") or "")
         if (old and Path(old).is_file() and done_size == src_size
-                and str(ej.get("trim_key") or "") == trim):
+                and str(ej.get("trim_key") or "") == trim
+                and (not done_mode or done_mode == mode)):
             # уже выгружено, идемпотентно (источник/trim не менялись); заодно
             # чистим маркеры, если протоколы тоже уже на шаре
             _clear_attempts_if_complete(job_id)
@@ -295,7 +340,7 @@ def export_recording(job_id: int) -> bool:
                 except OSError:
                     pass
         _update_export_json(job_id, audio=str(dst), src_size=str(src_size),
-                            trim_key=trim)
+                            trim_key=trim, audio_mode=mode)
         _event(job_id, "audio_exported",
                f"{dst} (тишина по краям обрезана)" if payload else str(dst))
         _clear_attempts_if_complete(job_id)
@@ -358,9 +403,36 @@ def _reload(job_id: int) -> Job:
 
 
 def _needs_audio(job: Job) -> bool:
-    if (job.export_json or {}).get("audio"):
+    """Нужна ли (пере)выгрузка аудио.
+
+    Одного наличия export_json.audio мало: после split источник родителя
+    усечён, а смена EXPORT_SPLIT_AUDIO/EXPORT_TRIM_* меняет ожидаемый файл.
+    Сверяем размер источника, trim-ключ и режим, иначе неудачная выгрузка
+    после разделения навсегда оставалась бы «уже выгруженной» (в шаре —
+    один полный файл вместо частей)."""
+    mode = _audio_mode(job)
+    if mode == "none":
         return False
-    return _find_source_audio(job.id) is not None
+    src = _find_source_audio(job.id, mode)
+    if src is None:
+        return False
+    ej = job.export_json or {}
+    if not ej.get("audio"):
+        return True
+    # Старый маркер без метаданных: не перевыгружаем вслепую.
+    if (ej.get("src_size") is None and ej.get("trim_key") is None
+            and ej.get("audio_mode") is None):
+        return False
+    try:
+        done_size = int(ej.get("src_size") or 0)
+    except (TypeError, ValueError):
+        return True
+    if done_size != src.stat().st_size:
+        return True
+    if str(ej.get("trim_key") or "") != _trim_key():
+        return True
+    done_mode = str(ej.get("audio_mode") or "")
+    return bool(done_mode) and done_mode != mode
 
 
 def _needs_protocols(job: Job, proto: Protocol | None) -> bool:

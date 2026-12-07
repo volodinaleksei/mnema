@@ -256,6 +256,14 @@
 - `EXPORT_TRIM_*` входит в ключ идемпотентности; успешная полная выгрузка
   сбрасывает `attempts`, job'ы вне `EXPORT_RETRY_DAYS` получают
   `export_json.forgotten` и событие `export_forgotten`.
+- `EXPORT_SPLIT_AUDIO` (по умолчанию 1) — выгрузка звука каждой части
+  разделённой встречи отдельным файлом. При 0 в шару попадает один файл полной
+  записи (`meeting-full.*`), аудио дочерних job'ов не выгружается; протоколы при
+  этом по-прежнему делятся. Режим (`default/split/full/none`) пишется в
+  `export_json.audio_mode`; `_needs_audio` сверяет режим, `trim_key` и размер
+  источника, поэтому неудачная выгрузка после split (`meeting.mp3` усечён)
+  попадает в maintenance-ретраи, а не считается завершённой по старому
+  `export_json.audio`.
 - Пути протоколов (`md/docx/steno`) проверяются containment'ом:
   только внутри `ARCHIVE_DIR`/`DATA_DIR`; GET протокола не перезаписывает файл.
 - `/health` кэширует DB+Redis-пробы на 5 с; `/api/jobs/active` отдаёт

@@ -962,3 +962,36 @@ def test_split_updates_parent_ended_ts(env, monkeypatch):
         assert job.ended_ts is not None
         actual = job.ended_ts.replace(tzinfo=dt.timezone.utc) if job.ended_ts.tzinfo is None else job.ended_ts
         assert actual == expected
+
+
+# ------------------------------------------------- выгрузка звука разделённых частей
+def test_split_audio_enabled_exports_parent_and_children(env, monkeypatch):
+    from mnema.core import export, split as sp
+    _stub_llm_ok(monkeypatch)
+    _stub_media(monkeypatch)
+    calls: list[int] = []
+    monkeypatch.delenv("EXPORT_SPLIT_AUDIO", raising=False)
+    monkeypatch.setattr(export, "export_recording",
+                        lambda job_id: calls.append(job_id) or True)
+    jid = _mk_job(segs_count=30, duration_s=120.0)
+    _audio_file(jid)
+    _stub_detect(monkeypatch, [{"t": 1800.0, "confidence": 0.95,
+                                "topic_after": ""}])
+    kids = sp.split_job(jid)
+    assert calls == kids + [jid]
+
+
+def test_split_audio_disabled_skips_child_exports(env, monkeypatch):
+    from mnema.core import export, split as sp
+    _stub_llm_ok(monkeypatch)
+    _stub_media(monkeypatch)
+    calls: list[int] = []
+    monkeypatch.setenv("EXPORT_SPLIT_AUDIO", "0")
+    monkeypatch.setattr(export, "export_recording",
+                        lambda job_id: calls.append(job_id) or True)
+    jid = _mk_job(segs_count=30, duration_s=120.0)
+    _audio_file(jid)
+    _stub_detect(monkeypatch, [{"t": 1800.0, "confidence": 0.95,
+                                "topic_after": ""}])
+    kids = sp.split_job(jid)
+    assert kids and calls == [jid]

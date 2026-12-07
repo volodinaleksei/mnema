@@ -622,3 +622,94 @@ def test_trim_key_changes_with_trim_settings(env, monkeypatch):
     assert export._trim_key() != first
     monkeypatch.setenv("EXPORT_TRIM_SILENCE", "0")
     assert export._trim_key() == "off"
+
+
+# ------------------------------------------------------- звук разделённых встреч
+def _mark_split_parent(job_id: int, boundary: float = 10.0) -> None:
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    with get_session() as s:
+        job = s.get(Job, job_id)
+        job.split_json = {"boundaries": [
+            {"t": boundary, "confidence": 0.9,
+             "topic_before": job.topic or "", "topic_after": "Part 2"}]}
+        s.commit()
+
+
+def _set_parent(job_id: int, parent_id: int) -> None:
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    with get_session() as s:
+        s.get(Job, job_id).parent_job_id = parent_id
+        s.commit()
+
+
+def test_split_audio_disabled_exports_full_parent_and_skips_child(env,
+                                                                  monkeypatch,
+                                                                  tmp_path):
+    """EXPORT_SPLIT_AUDIO=0: родитель — полная запись, аудио потомка не выгружается."""
+    from mnema.core import export
+    from mnema.worker.tasks import _job_paths
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
+    (tmp_path / "share").mkdir()
+    monkeypatch.setenv("EXPORT_TRIM_SILENCE", "0")
+    monkeypatch.setenv("EXPORT_SPLIT_AUDIO", "0")
+    jid = _mkjob(topic="Split parent", ended_ts=DAY_UTC)
+    p = _job_paths(jid)
+    p["mp3"].write_bytes(b"TRUNCATED-PART-1")
+    p["full_mp3"].write_bytes(b"FULL-ORIGINAL-RECORDING")
+    _mark_split_parent(jid)
+    cid = _mkjob(topic="Split child", ended_ts=DAY_UTC)
+    _mk_audio(cid, content=b"CHILD-AUDIO")
+    _set_parent(cid, jid)
+
+    assert export.export_recording(jid) is True
+    dst = tmp_path / "share" / "30.09.26" / "Split parent.mp3"
+    assert dst.read_bytes() == b"FULL-ORIGINAL-RECORDING"
+    assert _job_export(jid)["audio_mode"] == "full"
+    assert export.export_recording(cid) is False
+    assert not (tmp_path / "share" / "30.09.26" / "Split child.mp3").exists()
+
+
+def test_split_audio_enabled_exports_each_part(env, monkeypatch, tmp_path):
+    """EXPORT_SPLIT_AUDIO=1 (по умолчанию): у каждой части свой файл."""
+    from mnema.core import export
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
+    (tmp_path / "share").mkdir()
+    monkeypatch.setenv("EXPORT_TRIM_SILENCE", "0")
+    monkeypatch.delenv("EXPORT_SPLIT_AUDIO", raising=False)
+    jid = _mkjob(topic="Split parent", ended_ts=DAY_UTC)
+    _mk_audio(jid, content=b"PART-1")
+    _mark_split_parent(jid)
+    cid = _mkjob(topic="Split child", ended_ts=DAY_UTC)
+    _mk_audio(cid, content=b"PART-2")
+    _set_parent(cid, jid)
+
+    assert export.export_recording(jid) is True
+    assert export.export_recording(cid) is True
+    d = tmp_path / "share" / "30.09.26"
+    assert (d / "Split parent.mp3").read_bytes() == b"PART-1"
+    assert (d / "Split child.mp3").read_bytes() == b"PART-2"
+    assert _job_export(cid)["audio_mode"] == "split"
+
+
+def test_retry_reexports_parent_after_split_truncates_source(env, monkeypatch,
+                                                             tmp_path):
+    """Неудачная выгрузка после split не должна застревать: изменившийся
+    источник родителя (полный -> часть 1) снова попадает в ретраи."""
+    from mnema.core import export
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
+    (tmp_path / "share").mkdir()
+    monkeypatch.setenv("EXPORT_TRIM_SILENCE", "0")
+    monkeypatch.delenv("EXPORT_SPLIT_AUDIO", raising=False)
+    jid = _mkjob(topic="Split retry", ended_ts=DAY_UTC, status="done")
+    src = _mk_audio(jid, content=b"FULL" * 8)
+    assert export.export_recording(jid) is True
+    dst = tmp_path / "share" / "30.09.26" / "Split retry.mp3"
+    assert dst.read_bytes() == b"FULL" * 8
+
+    src.write_bytes(b"PART" * 4)          # split усек meeting.mp3
+    _mark_split_parent(jid)
+    assert export.retry_pending_exports() == 1
+    assert dst.read_bytes() == b"PART" * 4
+    assert _job_export(jid)["audio_mode"] == "split"

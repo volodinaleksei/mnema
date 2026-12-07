@@ -557,9 +557,12 @@ def split_job(job_id: int) -> list[int]:
         _abort_partial(job_id, accepted, child_ids, str(e))
         raise SplitApplyError(str(e), child_ids) from e
     from . import export
-    for cid in child_ids:
-        export.export_recording(cid)
-    export.export_recording(job_id)  # перезапись усечённым (идемпотентность по export_json.src_size)
+    if export.split_audio_enabled():
+        for cid in child_ids:
+            export.export_recording(cid)
+    # EXPORT_SPLIT_AUDIO=0: родитель выгружается полной записью (meeting-full.*),
+    # аудио потомков в шару не попадает — один файл на исходную встречу.
+    export.export_recording(job_id)
     _event(job_id, "split_done",
            "границы: " + "; ".join(f"{_fmt(b['t'])} (c={b['confidence']:.2f})"
                                    for b in accepted)

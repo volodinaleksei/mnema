@@ -229,6 +229,9 @@ SPECS: tuple[Spec, ...] = (
     _s("EXPORT_TRIM_NOISE_DB", "storage", "float", label="Порог тишины, dBFS"),
     _s("EXPORT_TRIM_MIN_S", "storage", "float", label="Мин оставляемая часть, с",
        minimum=0),
+    _s("EXPORT_SPLIT_AUDIO", "storage", "bool",
+       label="Выгружать звук разделённых встреч",
+       help="Выкл. — один файл исходной записи, без аудио дочерних встреч"),
     _s("SAMPLE_MAX_MB", "storage", "float", label="Максимум голосового образца, MB",
        minimum=1),
 

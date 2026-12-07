@@ -123,6 +123,19 @@ def test_finished_already_processing_requeues(client, monkeypatch):
     assert calls and calls[0][0][0] == "prep"
 
 
+def test_failed_status_dispatches_notification_immediately(client, monkeypatch):
+    """Письмо о сбое не ждёт 5-минутный maintenance (job 63)."""
+    from mnema.core.notify import NotifyService
+    calls = []
+    monkeypatch.setattr(NotifyService, "dispatch_pending_async",
+                        lambda self, limit=5: calls.append(limit))
+    jid = client.post("/api/jobs", json={"meeting_id": "9814832997"}).json()["id"]
+    r = client.post(f"/api/jobs/{jid}/status",
+                    json={"status": "failed", "fail_reason": "wrong_password"})
+    assert r.status_code == 200
+    assert calls == [5]
+
+
 def test_job_rename_returns_json_not_html(client):
     jid = client.post("/api/jobs", json={"meeting_id": "111222339"}).json()["id"]
     payload = "<img src=x onerror=alert(1)>"

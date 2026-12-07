@@ -133,6 +133,20 @@ export function removedInText(text) {
   return re(REMOVED_SRC).test(String(text || ""));
 }
 
+// --- неверный пароль встречи (job 63) ----------------------------------------
+// Zoom на pre-join показывает красный "Incorrect Password" под полем passcode.
+// Без отдельного сигнала бот продолжал жать Join до дедлайна и падал как
+// not_started, не позвав оператора. Сигнал вычисляется только в том же
+// фрейме, где есть поле passcode, чтобы чат/посторонний текст не давал ложных
+// срабатываний.
+export const WRONG_PASSWORD_SRC =
+  "incorrect\\s+password|invalid\\s+password|wrong\\s+password" +
+  "|неверный\\s+пароль|неправильный\\s+пароль|ошибочный\\s+пароль";
+
+export function passwordErrorInText(text) {
+  return re(WRONG_PASSWORD_SRC).test(String(text || ""));
+}
+
 // Кнопка в диалоге удаления.
 export const EXIT_DIALOG_SRCS = ["^exit$", "^выйти$", "^выход$"];
 
@@ -151,6 +165,7 @@ export function verdictFromSignals(s) {
   if (s.leaveBtn) return "joined";
   if (s.botWall && !s.captcha) return "bot_wall";
   if (s.ended) return "meeting_ended";
+  if (s.badPassword) return "wrong_password";
   if (s.captcha) return "captcha";
   if (s.waitingRoom) return "waiting_room";
   if (s.joinBrowser || s.join || s.micJoin) return "prejoin";

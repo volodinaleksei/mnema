@@ -622,9 +622,12 @@ def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
                    f"письмо: {mail.get('subject', '')}")
         return "cancelled", f"#{job.id}"
 
-    # REQUEST: без ссылки в ICS пробуем комнату -> пресет из planer_rooms.json
+    # REQUEST: комната из LOCATION -> пресет planer_rooms.json. Если в ICS нет
+    # ссылки — берём её из пресета; если ссылка есть, но без пароля (так шлёт
+    # portal.example.ru) — пароль/ссылку берём из пресета, иначе бот попадает
+    # на экран ввода кода и не входит.
+    room_join = _resolve_room(location) if location else None
     if not mid:
-        room_join = _resolve_room(location)
         if room_join is None:
             return "skipped", ("нет Zoom-ссылки и комната не сопоставлена "
                                "пресету")
@@ -634,6 +637,22 @@ def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
         except ValueError as e:
             return "skipped", f"пресет комнаты: {e}"
         pwd = pwd or extracted_pwd
+    elif room_join is not None and not pwd:
+        room_link, room_pwd = room_join
+        if room_pwd:
+            try:
+                preset_mid, preset_pwd = extract_meeting_id(room_link)
+            except ValueError:
+                preset_mid, preset_pwd = None, None
+            if preset_mid and preset_mid == mid:
+                # Ссылка пресета ведёт на ту же встречу — достаточно пароля.
+                pwd = room_pwd or preset_pwd
+            else:
+                # Заранее подготовленная ссылка: её пароль гарантированно
+                # относится к этой встрече (PMN /my/... резолвится в тот же
+                # номер, что и URL портала).
+                link, pwd = room_link, room_pwd or preset_pwd
+                mid = preset_mid or mid
 
     start = _as_utc(ev.get("start_at"))
     if start is None:

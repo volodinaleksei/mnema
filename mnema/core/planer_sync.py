@@ -38,9 +38,15 @@ log = logging.getLogger("mnema.planer")
 # нормализованное название комнаты портала -> заголовок пресета ссылки Zoom
 # (fallback, когда внешний файл отсутствует/битый; основной источник — см. файл)
 DEFAULT_ROOM_PRESETS = {
+    # Портал присылает «Zoom Gold/Silver/Vip» в ICS LOCATION, а ручные
+    # планёрки — «Room ...». Держим оба варианта, чтобы сопоставление комнат
+    # не зависело от того, какой файл подложен на сервере.
     "Room Gold": "Gold",
     "Room Silver": "Silver",
     "Room Vip": "VIP",
+    "Zoom Gold": "Gold",
+    "Zoom Silver": "Silver",
+    "Zoom Vip": "VIP",
 }
 
 # путь по умолчанию: <корень репо>/config/planer_rooms.json (в контейнере /app/config)

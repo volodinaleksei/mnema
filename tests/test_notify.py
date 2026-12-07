@@ -569,3 +569,21 @@ def test_smtp_require_tls_rejects_plaintext(monkeypatch):
     with pytest.raises(RuntimeError, match="STARTTLS"):
         notify._smtp_send(EmailMessage())
     assert _FakeSMTP.instances[0].sent is False
+
+
+def test_wrong_password_reason_is_explained():
+    from mnema.core.email_render import reason_ru
+    assert "парол" in reason_ru("wrong_password")
+
+
+def test_wrong_password_action_points_to_passcode():
+    from mnema.core.email_render import action_ru
+    assert "passcode" in action_ru("wrong_password")
+
+
+def test_job_failed_body_mentions_wrong_password():
+    body = build_job_failed_body(
+        topic="T", meeting_id="111", job_id=63, attempted_at=None,
+        fail_reason="wrong_password", attempts=1,
+        job_url="http://mnema.example/jobs/63")
+    assert "Zoom отклонил пароль" in body

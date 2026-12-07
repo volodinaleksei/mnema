@@ -73,11 +73,12 @@ test("признак зала (joined): Leave или End", () => {
 });
 
 // --- verdict классификатора (встреча 40: скрытый туслияр) --------------------
-import { verdictFromSignals, JOINED_DOM_SEL, NO_AUDIO_SEL } from "../src/zoom_labels.js";
+import { verdictFromSignals, JOINED_DOM_SEL, NO_AUDIO_SEL,
+         passwordErrorInText } from "../src/zoom_labels.js";
 
 const base = { signRequired: false, botWall: false, ended: false, leaveBtn: false,
                captcha: false, waitingRoom: false, joinBrowser: false,
-               join: false, micJoin: false };
+               join: false, micJoin: false, badPassword: false };
 
 test("verdict: приоритеты страниц прежние", () => {
   assert.equal(verdictFromSignals({ ...base, signRequired: true }), "login_required");
@@ -92,6 +93,29 @@ test("verdict: приоритеты страниц прежние", () => {
 
 test("verdict: leaveBtn (вместе с dom-признаком зала) побеждает captcha/ocr", () => {
   assert.equal(verdictFromSignals({ ...base, leaveBtn: true, captcha: true }), "joined");
+});
+
+// --- неверный пароль встречи (job 63) -----------------------------------------
+test("passwordErrorInText: английские и русские варианты", () => {
+  assert.equal(passwordErrorInText("Incorrect Password"), true);
+  assert.equal(passwordErrorInText("Incorrect  Password"), true);
+  assert.equal(passwordErrorInText("Неверный пароль"), true);
+  assert.equal(passwordErrorInText("Неправильный пароль"), true);
+});
+
+test("passwordErrorInText: не ложные фразы", () => {
+  assert.equal(passwordErrorInText("Enter Meeting Password"), false);
+  assert.equal(passwordErrorInText("no password required"), false);
+  assert.equal(passwordErrorInText(""), false);
+  assert.equal(passwordErrorInText(null), false);
+});
+
+test("verdict: wrong_password важнее prejoin, но не важнее joined", () => {
+  assert.equal(verdictFromSignals({ ...base, badPassword: true, join: true }),
+               "wrong_password");
+  assert.equal(verdictFromSignals({ ...base, badPassword: true, leaveBtn: true }),
+               "joined");
+  assert.equal(verdictFromSignals({ ...base, badPassword: true }), "wrong_password");
 });
 
 // --- dialog "ended by host" (job 17) -------------------------------------------

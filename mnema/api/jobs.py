@@ -169,6 +169,11 @@ def api_job_status(jid: int, body: StatusIn):
         raise HTTPException(409, str(e))
     except KeyError:
         raise HTTPException(404)
+    if body.status == "failed":
+        # Письмо о сбое не должно ждать 5-минутный maintenance: оператору
+        # важно получить его сразу, пока контекст встречи ещё свежий.
+        from ..core.notify import NotifyService
+        NotifyService().dispatch_pending_async(limit=5)
     return {"ok": True, "status": body.status}
 
 

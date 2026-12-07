@@ -269,6 +269,7 @@ def _failed_stage(fail_reason: str | None, ev: dict) -> str | None:
               "vad_error": "prep", "audio_error": "prep",
               "upload_failed": "upload",
               "launch_failed": "recording", "join_failed": "recording",
+              "wrong_password": "recording",
               "room_busy": "recording", "launch_timeout": "recording",
               "launch_missed": "recording", "recording_lost": "recording",
               "stalled_recording": "recording", "salvage_error": "recording",

@@ -302,8 +302,9 @@
   пишется; интеграция деградирует молча (сигнал виден только порталу).
 - **Сопоставление комнат — внешний JSON** `config/planer_rooms.json` (в git —
   обезличенный пример), путь переопределяется env `PLANER_ROOMS_FILE`. Формат —
-  объект `{"<комната портала>": "<заголовок пресета>"}`, по дефолту
-  `{"Room Gold":"Gold","Room Silver":"Silver","Room Vip":"VIP"}`. Правка файла
+  объект `{"<комната портала>": "<заголовок пресета>"}`, по дефолту оба
+  варианта названий: `{"Room Gold":"Gold","Room Silver":"Silver","Room Vip":"VIP",
+  "Zoom Gold":"Gold","Zoom Silver":"Silver","Zoom Vip":"VIP"}`. Правка файла
   подхватывается без рестарта (кэш по mtime/size); нет/битый файл → warning в лог и
   встроенная дефолтная карта. На сервере реальная карта лежит вне репозитория:
   `PLANER_ROOMS_FILE=/data/config/planer_rooms.json` (untracked, `git reset --hard`
@@ -332,8 +333,12 @@
   UIDVALIDITY/ящика сбрасывает окно.
 - Разбор: `text/calendar`, `application/ics`, `*.ics`; Zoom-ссылка — ICS `URL`
   (так присылает portal.example.ru), затем DESCRIPTION/LOCATION/SUMMARY, затем
-  `href`/текст письма. Если ссылки нет — `LOCATION` сопоставляется с
-  `config/planer_rooms.json` и берётся пресет (общая карта с планёрками).
+  `href`/текст письма. Пароль — query `?pwd=/?passcode=` или текст
+  `Passcode/Код доступа/Пароль: ...`. `LOCATION` сопоставляется с
+  `config/planer_rooms.json` (общая карта с планёрками): если ссылки нет —
+  берётся ссылка/пароль пресета; если ссылка есть, но без пароля — пароль
+  пресета (при совпадении номера) либо подготовленная ссылка пресета целиком
+  (пара ссылка/пароль не разъезжается). Пароль из приглашения приоритетнее.
 - `METHOD:REQUEST` создаёт встречу (`created_by=mail`, `ics_uid` = UID) или
   обновляет `scheduled` (время/тема/ссылка; `SEQUENCE` не хранится — порядок
   задаёт UID-окно). `METHOD:CANCEL` отменяет через `cancel_job` (как planer).

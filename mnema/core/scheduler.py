@@ -105,7 +105,14 @@ def parse_ics(text: str, *, require_link: bool = True,
                 m = re.search(r"zoom\.us/my/([\w.\-]+)", link_src)
                 if m:
                     mid = "my/" + m.group(1)
-        p = re.search(r"[?&](?:pwd|passcode)=([\w-]+)", link_src)
+        # Пароль — в query (?pwd=/?passcode=) или текстом приглашения
+        # ("Passcode: 123456", "Код доступа: 123456"): портал планёрок
+        # присылает URL без pwd, а у внешних календарей код часто в описании.
+        p = re.search(r"[?&](?:pwd|passcode)=([\w.\-]+)", link_src)
+        if not p:
+            p = re.search(
+                r"(?:passcode|password|pwd|код\s+доступа|пароль)\s*[:=]\s*"
+                r"([A-Za-z0-9._\-]+)", link_src, re.I)
         if p:
             pwd = p.group(1)
         events.append({"meeting_id": mid, "pwd": pwd, "topic": summary,

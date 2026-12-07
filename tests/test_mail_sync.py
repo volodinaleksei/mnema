@@ -96,6 +96,7 @@ def make_ics(*, uid: str = "uid-1@example.ru", summary: str = "Планёрка"
              method: str = "REQUEST",
              url: str | None = "https://us06web.zoom.us/j/9662572906",
              location: str = "Room Vip",
+             description: str | None = None,
              include_dtstart: bool = True) -> str:
     start = start or _future()
     end = end or (start + dt.timedelta(minutes=30))
@@ -106,6 +107,8 @@ def make_ics(*, uid: str = "uid-1@example.ru", summary: str = "Планёрка"
         lines += [f"DTSTART:{_ics_dt(start)}", f"DTEND:{_ics_dt(end)}"]
     lines += ["DTSTAMP:20261201T085412Z", "SEQUENCE:0",
               f"LOCATION:{location}"]
+    if description:
+        lines.append(f"DESCRIPTION:{description}")
     if url:
         lines.append(f"URL:{url}")
     lines += ["END:VEVENT", "END:VCALENDAR"]
@@ -318,6 +321,30 @@ def test_parse_email_unknown_charset_falls_back_to_utf8():
     mail = parse_email(raw)
     assert mail["errors"] == []
     assert mail["events"][0]["meeting_id"] == "9662572906"
+
+
+@pytest.mark.parametrize("text", [
+    "Passcode: 987654",
+    "Код доступа: 987654",
+    "Password: 987654",
+    "Пароль: 987654",
+])
+def test_parse_ics_reads_passcode_from_text(text):
+    """Код доступа бывает текстом в DESCRIPTION, а не query-параметром."""
+    from mnema.core.scheduler import parse_ics
+    evs = parse_ics(make_ics(description=text))
+    assert evs[0]["pwd"] == "987654"
+
+
+def test_default_room_map_accepts_zoom_location_names(monkeypatch):
+    """ICS портала присылает LOCATION=Zoom Gold — дефолтная карта должна
+    сопоставлять его с пресетом Gold, как и ручное Room Gold."""
+    from mnema.core import planer_sync
+    monkeypatch.delenv("PLANER_ROOMS_FILE", raising=False)
+    planer_sync._rooms_cache = None
+    norm, _ = planer_sync.load_room_map()
+    assert norm.get("zoom gold") == "Gold"
+    assert norm.get("room gold") == "Gold"
 
 
 def test_parse_ics_import_mode_still_requires_link_and_start():
@@ -570,6 +597,56 @@ def test_room_location_resolves_preset(db, conn):
     assert job.zoom_meeting_id == "222333444"
     from mnema.core.secrets_store import get_pwd
     assert get_pwd(job.pwd_ref) == "vippw"
+
+
+def test_room_preset_password_applied_when_ics_url_has_no_pwd(db, conn):
+    """portal.example.ru присылает URL без pwd: пароль берём из пресета
+    комнаты, иначе бот упирается в экран кода доступа."""
+    from mnema.core.presets_api import add_preset
+    add_preset(title="VIP",
+               meeting_link="https://us02web.zoom.us/j/222333444?pwd=vippw")
+    conn.messages[2] = make_email(make_ics(
+        url="https://us02web.zoom.us/j/222333444", location="Room Vip"))
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 1
+    job = _jobs()[0]
+    assert job.zoom_meeting_id == "222333444"
+    assert job.join_link == "https://us02web.zoom.us/j/222333444"
+    from mnema.core.secrets_store import get_pwd
+    assert get_pwd(job.pwd_ref) == "vippw"
+
+
+def test_room_preset_link_used_when_ics_url_has_no_pwd_and_differs(db, conn):
+    """Если номер в ICS не совпал с пресетом, берём подготовленную ссылку
+    пресета вместе с её паролем — пара ссылка/пароль гарантированно верна."""
+    from mnema.core.presets_api import add_preset
+    add_preset(title="VIP",
+               meeting_link="https://us02web.zoom.us/j/222333444?pwd=vippw")
+    conn.messages[2] = make_email(make_ics(
+        url="https://us06web.zoom.us/j/9662572906", location="Room Vip"))
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 1
+    job = _jobs()[0]
+    assert job.zoom_meeting_id == "222333444"
+    assert job.join_link == "https://us02web.zoom.us/j/222333444"
+    from mnema.core.secrets_store import get_pwd
+    assert get_pwd(job.pwd_ref) == "vippw"
+
+
+def test_ics_pwd_wins_over_room_preset(db, conn):
+    """Пароль из приглашения приоритетнее пресета комнаты."""
+    from mnema.core.presets_api import add_preset
+    add_preset(title="VIP",
+               meeting_link="https://us02web.zoom.us/j/222333444?pwd=vippw")
+    conn.messages[2] = make_email(make_ics(
+        url="https://us02web.zoom.us/j/222333444?pwd=fromics",
+        location="Room Vip"))
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    from mnema.core.secrets_store import get_pwd
+    assert get_pwd(_jobs()[0].pwd_ref) == "fromics"
 
 
 def test_sender_filter(db, conn, monkeypatch):

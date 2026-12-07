@@ -5,7 +5,8 @@
 import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
-import { buildJoinUrl, apiHeaders, apiTimeoutMs, metaRetryDelayMs } from "./config.js";
+import { apiHeaders, apiTimeoutMs, metaRetryDelayMs } from "./config.js";
+import { joinUrlFromMeta, classifyTextInput } from "./join_form.js";
 import { createLogger } from "./log.js";
 import { decideSilence, shouldAskConfirmEnd, shouldAlertSilence } from "./silence.js";
 import { segKey, MIN_SEGMENT_BYTES } from "./seg_key.js";
@@ -19,7 +20,7 @@ import {
   END_CONTROL_SRC, LEAVE_SRCS, LEAVE_DIALOG_SRCS, EXIT_DIALOG_SRCS,
   MIC_CANDIDATE_SRC, MIC_MUTED_SRC, MIC_ACTIVE_SRC, MIC_MUTED_ICON_SRC,
   JOINED_DOM_SEL, NO_AUDIO_SEL, IN_MEETING_SRC, verdictFromSignals,
-  ENDED_MEETING_SRC, REMOVED_SRC,
+  ENDED_MEETING_SRC, REMOVED_SRC, WRONG_PASSWORD_SRC,
 } from "./zoom_labels.js";
 import { freshProfileCopy, profilesRoot, publicVncPort } from "./vnc_manager.js";
 
@@ -158,6 +159,7 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     lastChunksTs: Date.now(), lastSoundTs: Date.now(),
     lastNavTs: Date.now(), chunksSaved: 0, vnc, endAtMs: null,
     jobId, confirmAskedTs: null, silenceAlerted: false, browserTotal: {},
+    wrongPasswordSeen: false,
   };
   holder.requestStop = (reason) => {
     state.stopRequested = true;
@@ -510,6 +512,7 @@ async function joinMeeting(page, cfg, state, onEvent, jobId) {
   if (!joinUrl) {
     const meta = await fetchJobMeta(jobId);
     if (!meta) return { ok: false, reason: "timeout", error: "нет меты встречи" };
+    state.pwd = meta.pwd || null;
     if (meta.end_at) {
       // naive-ISO из SQLite без оффсета всегда UTC: Date.parse без Z прочитал
       // бы как локальное время
@@ -560,11 +563,14 @@ async function joinMeeting(page, cfg, state, onEvent, jobId) {
     if (verdict === "meeting_ended") {
       return { ok: false, reason: "not_started", error: "встреча уже завершилась" };
     }
-    if (verdict === "prejoin") {
-      onEvent(EVENT.PREJOIN, "имя + Join");
+    if (verdict === "prejoin" || verdict === "wrong_password") {
+      if (verdict === "wrong_password") state.wrongPasswordSeen = true;
+      onEvent(EVENT.PREJOIN, verdict === "wrong_password"
+        ? "Zoom: неверный пароль — жду оператора"
+        : "имя + Join");
       await fillNameAndJoin(page, cfg, onEvent, state);
-      // reCAPTCHA: решает только человек (§12). Ждём ручной проход
-      // через noVNC (MAX CAPTCHA_WAIT_MIN), без автоматики.
+      // reCAPTCHA/неверный пароль: решает только человек (§12). Ждём
+      // ручной проход через noVNC (MAX CAPTCHA_WAIT_MIN), без автоматики.
       if (await waitForLeaveOrCaptcha(page, deadlineMs, cfg, onEvent, state.vnc, jobId, state)) {
         onEvent(EVENT.JOINED, "с пред-join экрана");
         return { ok: true };
@@ -588,23 +594,15 @@ async function joinMeeting(page, cfg, state, onEvent, jobId) {
     }
   }
   const domHint = await dumpPageSummary(page);
+  if (state.wrongPasswordSeen) {
+    return { ok: false, reason: "wrong_password",
+              error: "Zoom отклонил пароль встречи (Incorrect Password) — " +
+                     "нужен корректный passcode" +
+                     (domHint ? ` | DOM: ${domHint}` : "") };
+  }
   return { ok: false, reason: state.stopRequested ? "cancelled" : "not_started",
             error: (state.stopRequested ? "остановлено вручную"
                      : "дедлайн входа истёк") + (domHint ? ` | DOM: ${domHint}` : "") };
-}
-
-function joinUrlFromMeta(cfg, meta) {
-  // Прямая пригласительная ссылка (PMN /my/..., /j/...) с паролем.
-  // Защита от старых записей с чистым номером в join_link: голый ID —
-  // не URL, page.goto он никогда не откроет. Тогда строим URL из шаблона.
-  if (meta.join_link && /^https?:\/\//i.test(String(meta.join_link))) {
-    let u = meta.join_link;
-    if (meta.pwd && !/[?&]pwd=/.test(u)) {
-      u += (u.includes("?") ? "&" : "?") + "pwd=" + encodeURIComponent(meta.pwd);
-    }
-    return u;
-  }
-  return buildJoinUrl(cfg, meta.meeting_id, meta.pwd);
 }
 
 async function fetchJobMeta(jobId) {
@@ -668,11 +666,18 @@ export async function classifyPage(page) {
     info = {};
     const frames = page.frames();
     for (const fr of frames) {
-      const loc = await withTimeout(fr.evaluate(({ endRe, micJoinSel, joinedSel, noAudioSel, inMeetRe, endedRe, removedRe }) => {
+      const loc = await withTimeout(fr.evaluate(({ endRe, micJoinSel, joinedSel, noAudioSel, inMeetRe, endedRe, removedRe, badPassRe }) => {
         const txt = document.body ? (document.body.textContent || "") : "";
         const has = (s) => txt.toLowerCase().includes(s.toLowerCase());
         const endReObj = new RegExp(endedRe, "i");
         const removedReObj = new RegExp(removedRe, "i");
+        // Поле passcode в pre-join Zoom: type=password или имя/aria с passcode.
+        // Проверяем ошибку только в этом же фрейме, чтобы чат не давал
+        // ложный «неверный пароль».
+        const passInput = document.querySelector(
+          "input[type='password'], input[name*='passcode' i], " +
+          "input[id*='passcode' i], input[aria-label*='passcode' i], " +
+          "input[placeholder*='passcode' i], input[name*='pwd' i], input[id*='pwd' i]");
         const dlgSel = ".cbk_dialog, [role=dialog], [role=alertdialog], .modal, [class*='cbk_modal'], [id*='removed']";
         // textContent (не innerText): у скрытого тулбара innerText = ""
         const labelOf = (el) => (
@@ -696,6 +701,7 @@ export async function classifyPage(page) {
           waitingRoom: has("please wait for the host to start this meeting") ||
                        has("waiting for the host"),
           ended: has("the meeting has ended") || has("this meeting has ended"),
+          badPassword: !!passInput && new RegExp(badPassRe, "i").test(txt),
           // Модаль "This meeting has been ended by host" (job 17): вариант "has
           // BEEN ended" обычного матчера не подпадает, а тулбар с Leave
           // ещё в DOM — ищем диалог в отдельных коротких узлах,
@@ -721,6 +727,7 @@ export async function classifyPage(page) {
         endRe: END_CONTROL_SRC, micJoinSel: "#join_with_audio_link, #mic-button",
         joinedSel: JOINED_DOM_SEL, noAudioSel: NO_AUDIO_SEL, inMeetRe: IN_MEETING_SRC,
         endedRe: ENDED_MEETING_SRC, removedRe: REMOVED_SRC,
+        badPassRe: WRONG_PASSWORD_SRC,
       }), EVAL_TIMEOUT_MS, "classify").catch(() => null);
       if (!loc) continue;
       for (const k of Object.keys(loc)) info[k] = (info[k] || loc[k]);
@@ -731,7 +738,7 @@ export async function classifyPage(page) {
       ended: !!info.ended, leaveBtn: !!info.leaveBtn, captcha: !!info.captcha,
       waitingRoom: !!info.waitingRoom, joinBrowser: !!info.joinBrowser,
       join: !!info.join, micJoin: !!info.micJoin, endedDialog: !!info.endedDialog,
-      removedDialog: !!info.removedDialog,
+      removedDialog: !!info.removedDialog, badPassword: !!info.badPassword,
     });
   } catch (e) {
     return "pending";
@@ -810,17 +817,57 @@ async function clickAnyFrame(page, nameRe, waitMs = 3000) {
   return false;
 }
 
-async function fillAnyFrame(page, botName, waitMs = 6000) {
+async function inputAttrs(inp) {
+  return inp.evaluate((el) => ({
+    name: el.getAttribute("name") || "",
+    id: el.id || "",
+    placeholder: el.getAttribute("placeholder") || "",
+    ariaLabel: el.getAttribute("aria-label") || "",
+    type: (el.getAttribute("type") || "").toLowerCase(),
+  })).catch(() => null);
+}
+
+// Заполняет поле нужной роли (name/passcode), а не первый input[type=text]:
+// на экране «введите код доступа» имя попадало в passcode, и Join уходил
+// с неверным паролем.
+async function fillJoinField(page, role, value, waitMs = 4000) {
   const until = Date.now() + waitMs;
   while (Date.now() < until) {
     for (const fr of page.frames()) {
-      const inp = fr.locator("input[type='text']").first();
-      if (await inp.isVisible({ timeout: 500 }).catch(() => false)) {
-        await inp.fill(botName).catch(() => {});
+      const inputs = fr.locator("input");
+      const count = Math.min(await inputs.count().catch(() => 0), 12);
+      for (let i = 0; i < count; i++) {
+        const inp = inputs.nth(i);
+        if (!(await inp.isVisible({ timeout: 250 }).catch(() => false))) continue;
+        const attrs = await inputAttrs(inp);
+        if (!attrs || classifyTextInput(attrs) !== role) continue;
+        await inp.fill(value).catch(() => {});
         return true;
       }
     }
-    await page.waitForTimeout(1000);
+    await page.waitForTimeout(500);
+  }
+  return false;
+}
+
+// Экран имени бывает без name/placeholder — тогда это просто первый видимый
+// текстовый input, кроме поля кода доступа.
+async function fillFirstPlainField(page, value, waitMs = 2000) {
+  const until = Date.now() + waitMs;
+  while (Date.now() < until) {
+    for (const fr of page.frames()) {
+      const inputs = fr.locator("input");
+      const count = Math.min(await inputs.count().catch(() => 0), 12);
+      for (let i = 0; i < count; i++) {
+        const inp = inputs.nth(i);
+        if (!(await inp.isVisible({ timeout: 250 }).catch(() => false))) continue;
+        const attrs = await inputAttrs(inp);
+        if (!attrs || classifyTextInput(attrs) !== "other") continue;
+        await inp.fill(value).catch(() => {});
+        return true;
+      }
+    }
+    await page.waitForTimeout(500);
   }
   return false;
 }
@@ -848,8 +895,13 @@ async function fillNameAndJoin(page, cfg, onEvent, state = {}) {
       onEvent(EVENT.PREJOIN, "нажат «Join from browser»");
       await page.waitForTimeout(4000);
     }
-    // pred-join: имя + Join
-    await fillAnyFrame(page, cfg.botName, 8000);
+    // pred-join: имя (+ код доступа, если Zoom его всё же спрашивает) + Join
+    if (!(await fillJoinField(page, "name", cfg.botName, 2500))) {
+      await fillFirstPlainField(page, cfg.botName, 4000);
+    }
+    if (state.pwd && await fillJoinField(page, "passcode", state.pwd, 1200)) {
+      onEvent(EVENT.PREJOIN, "введён код доступа");
+    }
     // Важно (этап встреча 41): кнопка Join перекрыта НЕВИДИМЫМ слоем
     // recaptcha-enterprise, поэтому playwright-hit-test не пропускает реальный
     // click (timeout), а предыдущий код воспринял это как успех. Кликаем
@@ -962,12 +1014,41 @@ async function waitForLeaveOrCaptcha(page, deadlineMs, cfg, onEvent, vnc = null,
   const capUntil = Math.min(deadlineMs, Date.now() + waitMs);
   let sawCaptcha = false;
   let waitingSignaled = false;
+  let wrongPasswordSignaled = false;
   while (!shouldAbortWait(state?.stopRequested, Date.now(), capUntil)) {
     const v = await classifyPage(page);
     if (v === "joined") return true;
     if (v === "pending" || v === "prejoin") {
       // тулбар мог оставаться скрытым — будим UI и переклассифицируем
       if (await classifyJoined(page, () => {})) return true;
+    }
+    // Неверный пароль встречи (job 63): автоматически подобрать passcode
+    // нельзя, нужен человек. Сигналим сразу и даём время исправить через
+    // живой noVNC-экран (бот продолжит сам, как только Join пройдёт).
+    if (v === "wrong_password") {
+      if (state) state.wrongPasswordSeen = true;
+      if (!wrongPasswordSignaled) {
+        wrongPasswordSignaled = true;
+        if (vnc) {
+          const portHint = String(publicVncPort(cfg, vnc.slot));
+          onEvent("join_password_error",
+            `Zoom: неверный пароль — введите passcode через noVNC :${portHint}`);
+          if (captchaAlertAllowed(jobId))
+            alertOperator("Неверный пароль при входе в Zoom",
+              `Встреча ${jobId ?? "?"}: Zoom отклонил пароль (Incorrect Password). ` +
+              `Откройте noVNC :${portHint}, введите корректный passcode и нажмите Join — ` +
+              "бот продолжит запись автоматически.",
+              "wrong_password", jobId);
+        } else {
+          onEvent("join_password_error",
+            "Zoom: неверный пароль, индивидуального VNC-экрана нет");
+          if (captchaAlertAllowed(jobId))
+            alertOperator("Неверный пароль, VNC-экрана нет",
+              `Встреча ${jobId ?? "?"}: Zoom отклонил пароль, но свободного VNC-слота нет — ` +
+              "исправьте passcode в задаче и перезапустите запись.",
+              "wrong_password", jobId);
+        }
+      }
     }
     // #19: после попытки Join хост мог поставить в waiting-room; это не
     // капча и не терминал, но ждать всё CAPTCHA_WAIT_MIN ещё слепее,

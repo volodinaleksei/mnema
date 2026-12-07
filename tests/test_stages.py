@@ -258,6 +258,7 @@ def test_failed_stage_maps_new_fail_reasons():
     from mnema.core.stages import _failed_stage
     assert _failed_stage("room_busy", {}) == "recording"
     assert _failed_stage("launch_missed", {}) == "recording"
+    assert _failed_stage("wrong_password", {}) == "recording"
     assert _failed_stage("recording_lost", {}) == "recording"
     assert _failed_stage("salvage_error", {}) == "recording"
     assert _failed_stage("speaker_error", {}) == "speaker"

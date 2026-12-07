@@ -738,6 +738,9 @@ def test_mail_page_and_nav(client):
     assert r.status_code == 200
     assert "Почта: расписание встреч" in r.text
     assert 'href="/mail" class="active" aria-current="page">Почта' in r.text
+    # Пустое состояние — колонкой (подсказка под заголовком), не compact-строкой.
+    assert '<div class="empty">' in r.text
+    assert 'class="empty compact"' not in r.text
 
 
 def test_dashboard_shows_mail_row(client, monkeypatch):

@@ -146,14 +146,23 @@ web-bot (`/api/jobs/{id}/join-info|events|status|finished|confirm-end`,
 ```json
 {
   "boundaries": [{"t": 2730.0, "confidence": 0.86,
-                  "topic_before": "Планёрка", "topic_after": "Разбор инцидента"}],
-  "model": "llama3-saiga:32b", "skipped": null, "ts": "2026-10-08T10:00:00Z"
+                  "topic_before": "Планёрка", "topic_after": "Разбор инцидента",
+                  "planned_job_id": 42}],
+  "mode": "schedule", "model": null, "skipped": null,
+  "ts": "2026-10-08T10:00:00Z"
 }
 ```
 
+`mode` — `schedule` (границы и темы из запланированных встреч той же комнаты)
+или `llm` (детекция по стенограмме). Для плановых границ `planned_job_id` —
+id уже созданной встречи, которая переиспользована как часть (`source=split`),
+а не создана заново; `topic_after` — её название из расписания.
+
 При пропуске этапа `"boundaries"` нет, `"skipped"` — причина
 (`disabled`, `too_short`, `too_few_segments`, `llm_not_configured`,
-`no_boundaries_found`, …). У потомка `split` = `{"parent": <id>, "boundary_t": <сек>}`.
+`no_boundaries_found`, …). У потомка `split` = `{"parent": <id>, "boundary_t":
+<сек>}`; у переиспользованного планового потомка дополнительно
+`"planned_job_id"` и `"mode": "schedule"`.
 
 При сбое применения границ (потомки уже созданы, но цикл разделения
 прерван) в `split_json` родителя пишется `"partial": true`, `"children": [id]`

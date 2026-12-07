@@ -36,6 +36,11 @@ def split_enabled() -> bool:
     return settings.get("SPLIT_MEETINGS", "1").strip() != "0"
 
 
+def split_by_schedule_enabled() -> bool:
+    """kill-switch SPLIT_BY_SCHEDULE (по умолчанию включён)."""
+    return settings.get("SPLIT_BY_SCHEDULE", "1").strip() != "0"
+
+
 def _min_minutes() -> float:
     try:
         return float(settings.get("SPLIT_MIN_MINUTES", "20") or 20)
@@ -83,8 +88,13 @@ def _transient(reason: str) -> bool:
     return reason in ("disabled", "llm_not_configured")
 
 
-def should_try_split(job, segs: list) -> str | None:
-    """None — можно пробовать разделить; иначе — причина пропуска."""
+def should_try_split(job, segs: list,
+                     planned: list[dict] | None = None) -> str | None:
+    """None — можно пробовать разделить; иначе — причина пропуска.
+
+    planned — уже найденные границы по расписанию. Если они есть, LLM для
+    детекции не нужен: план сам задаёт и границы, и темы частей.
+    """
     if not split_enabled():
         return "disabled"
     if job.split_json is not None:
@@ -98,6 +108,8 @@ def should_try_split(job, segs: list) -> str | None:
         return "child_job"
     if len(segs) < MIN_SEGMENTS:
         return "too_few_segments"
+    if planned:
+        return None
     dur = max((s.t_end for s in segs), default=0.0)
     if dur < _min_minutes() * 60.0:
         return "too_short"
@@ -137,6 +149,114 @@ def snap_boundary(segs: list, t: float, window_s: float = 120.0) -> float:
                 return ordered[i].t_start
         return t
     return ordered[best[1] + 1].t_start
+
+
+def snap_planned_boundary(segs: list, t: float,
+                          window_s: float = 120.0) -> float:
+    """Граница из расписания: не сдвигать её к далёкой паузе.
+
+    Плановое время важнее эвристики; двигаем только если оно попало внутрь
+    речи и рядом (в пределах window_s) есть пауза. В паузе оставляем ровно
+    плановое время — иначе тишина между встречами уезжала в предыдущую часть.
+    """
+    if not segs:
+        return t
+    ordered = sorted(segs, key=lambda s: s.t_start)
+    if t <= ordered[0].t_start:
+        return ordered[0].t_start
+    if t >= ordered[-1].t_end:
+        return ordered[-1].t_end
+    for i in range(len(ordered) - 1):
+        if ordered[i].t_end <= t <= ordered[i + 1].t_start:
+            return t
+    best: tuple[float, int] | None = None
+    for i in range(len(ordered) - 1):
+        gap_start, gap_end = ordered[i].t_end, ordered[i + 1].t_start
+        if gap_end < gap_start:
+            gap_end = gap_start
+        if gap_start <= t <= gap_end:
+            dist = 0.0
+        else:
+            dist = min(abs(t - gap_start), abs(t - gap_end))
+        if dist > window_s:
+            continue
+        if best is None or dist < best[0]:
+            best = (dist, i)
+    if best is None:
+        return t
+    return ordered[best[1] + 1].t_start
+
+
+def _as_utc(value: dt.datetime | None) -> dt.datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=dt.timezone.utc)
+    return value.astimezone(dt.timezone.utc)
+
+
+def planned_boundaries(job, segs: list) -> list[dict]:
+    """Границы по расписанию: следующие встречи той же комнаты вокруг записи.
+
+    Берём только job'ы, созданные внешним расписанием (почта/планер/ICS), в
+    том же Zoom-ID, которые ещё не стали частями split. Граница — плановый
+    start_at относительно фактического начала записи (started_ts), а не
+    относительно start_at: бот может войти в комнату ожидания заранее.
+    Темы частей берутся из названий этих job'ов.
+    """
+    if not split_by_schedule_enabled():
+        return []
+    mid = (job.zoom_meeting_id or "").strip()
+    if not mid:
+        return []
+    anchor = _as_utc(job.started_ts or job.start_at)
+    if anchor is None:
+        return []
+    duration_s = max((s.t_end for s in segs), default=0.0)
+    if duration_s <= 0:
+        return []
+    rec_end = anchor + dt.timedelta(seconds=duration_s)
+    with get_session() as s:
+        rows = s.scalars(select(Job).where(
+            Job.zoom_meeting_id == mid,
+            Job.id != job.id,
+            Job.parent_job_id.is_(None),
+            Job.source != "split",
+            Job.created_by.in_(("mail", "planer", "ics")),
+        ).order_by(Job.start_at, Job.id)).all()
+    candidates: list[dict] = []
+    for row in rows:
+        if row.status == "scheduled":
+            pass
+        elif (row.status == "failed"
+              and row.fail_reason in ("room_busy", "launch_missed")):
+            pass
+        else:
+            continue
+        start = _as_utc(row.start_at)
+        if start is None or start < anchor or start > rec_end:
+            continue
+        t = (start - anchor).total_seconds()
+        if t < MIN_TAIL_S or duration_s - t < MIN_TAIL_S:
+            continue
+        candidates.append({
+            "t": t,
+            "confidence": 1.0,
+            "topic_after": (row.topic or "").strip(),
+            "planned_job_id": row.id,
+            "planned_start_at": start,
+        })
+    candidates.sort(key=lambda b: b["t"])
+    deduped: list[dict] = []
+    for b in candidates:
+        if deduped and b["t"] - deduped[-1]["t"] < 60.0:
+            continue
+        b["t"] = snap_planned_boundary(segs, float(b["t"]))
+        if (b["t"] <= 0.0 or b["t"] < MIN_TAIL_S
+                or duration_s - b["t"] < MIN_TAIL_S):
+            continue
+        deduped.append(b)
+    return deduped
 
 
 def _rebase_child_asr_json(s, child_id: int, b: float, hi: float) -> None:
@@ -222,6 +342,24 @@ def _dedupe_boundaries(boundaries: list[dict], min_gap_s: float = 60.0) -> list[
     return merge_boundary_candidates(boundaries, min_gap_s)
 
 
+def _boundary_records(accepted: list[dict], parent_topic: str) -> list[dict]:
+    """Записи для split_json: topic_before — предыдущая часть, не всегда родитель."""
+    out: list[dict] = []
+    prev_topic = parent_topic
+    for bb in accepted:
+        rec = {
+            "t": float(bb["t"]),
+            "confidence": float(bb["confidence"]),
+            "topic_before": prev_topic,
+            "topic_after": bb.get("topic_after") or "",
+        }
+        if bb.get("planned_job_id"):
+            rec["planned_job_id"] = int(bb["planned_job_id"])
+        out.append(rec)
+        prev_topic = rec["topic_after"] or prev_topic
+    return out
+
+
 def _abort_partial(job_id: int, accepted: list[dict],
                    child_ids: list[int], error: str) -> None:
     """Применение границ сорвалось: фиксируем состояние, чтобы rerun не создал
@@ -234,12 +372,9 @@ def _abort_partial(job_id: int, accepted: list[dict],
                 job = s.get(Job, job_id)
                 if job is not None:
                     sj = dict(job.split_json or {})
-                    sj["boundaries"] = [
-                        {"t": float(bb["t"]),
-                         "confidence": float(bb["confidence"]),
-                         "topic_before": job.topic or "",
-                         "topic_after": bb.get("topic_after") or ""}
-                        for bb in accepted[len(accepted) - len(child_ids):]]
+                    records = _boundary_records(accepted, job.topic or "")
+                    sj["boundaries"] = records[
+                        len(records) - len(child_ids):]
                     sj["children"] = sorted(
                         set(list(sj.get("children") or []) + child_ids))
                     sj["partial"] = True
@@ -389,6 +524,51 @@ def _detect_with_budget(transcript: str, topic: str,
                                         duration_s=duration_s)
 
 
+def _claim_child(s, job_id: int, part: dict, idx: int, parent_topic: str,
+                 parent_start: dt.datetime | None) -> tuple[Job, bool]:
+    """Потомок: переиспользованный job плана или новая split-job.
+
+    Возвращает (child, adopted). Переиспользование сохраняет id, ICS-UID и
+    плановые start_at/end_at вторых совещаний: они уже существуют в
+    расписании и не должны оставаться failed(room_busy) дублями.
+    """
+    b = float(part["t"])
+    planned_id = part.get("planned_job_id")
+    child = s.get(Job, int(planned_id)) if planned_id else None
+    if (child is not None and child.parent_job_id is None
+            and child.status in ("scheduled", "failed")):
+        child.parent_job_id = job_id
+        child.source = "split"
+        child.status = "processing"
+        child.topic = _child_topic(part, idx, parent_topic)
+        child.error = None
+        child.fail_reason = None
+        child.ended_ts = None
+        child.join_attempts = 0
+        child.split_json = {
+            "parent": job_id,
+            "boundary_t": b,
+            "planned_job_id": child.id,
+            "mode": "schedule",
+            "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
+        }
+        s.add(child)
+        return child, True
+    planned_start = part.get("planned_start_at")
+    child = Job(source="split", parent_job_id=job_id,
+                topic=_child_topic(part, idx, parent_topic),
+                status="processing", created_by="split",
+                start_at=(planned_start or (
+                    parent_start + dt.timedelta(seconds=b)
+                    if parent_start else None)),
+                split_json={"parent": job_id, "boundary_t": b,
+                            "ts": dt.datetime.now(
+                                dt.timezone.utc).isoformat()})
+    s.add(child)
+    s.flush()
+    return child, False
+
+
 def split_job(job_id: int) -> list[int]:
     """Главная функция этапа: детекция границ + разделение.
 
@@ -407,21 +587,30 @@ def split_job(job_id: int) -> list[int]:
         parent_start = job.start_at
         parent_turns = job.diar_turns
 
-    reason = should_try_split(job, segs)
+    planned = planned_boundaries(job, segs)
+    reason = should_try_split(job, segs, planned)
     if reason is not None:
         if reason != "already_decided":
             _persist_skip(job_id, reason)
         return []
 
-    _event(job_id, "split_start", f"длительность: {duration_s:.0f} с")
-    transcript = _transcript_for_split(job_id)
-    found = _detect_with_budget(transcript, job_topic, duration_s)
+    schedule_mode = bool(planned)
+    detail = f"длительность: {duration_s:.0f} с"
+    if schedule_mode:
+        detail += f"; границ по расписанию: {len(planned)}"
+    _event(job_id, "split_start", detail)
+    if schedule_mode:
+        found = [dict(b) for b in planned]
+    else:
+        transcript = _transcript_for_split(job_id)
+        found = _detect_with_budget(transcript, job_topic, duration_s)
     cutoff = min_confidence()
     accepted = [b for b in found
                 if b["confidence"] >= cutoff and b["t"] > 0
                 and duration_s - b["t"] >= MIN_TAIL_S]
-    for b in accepted:
-        b["t"] = snap_boundary(segs, float(b["t"]))
+    if not schedule_mode:
+        for b in accepted:
+            b["t"] = snap_boundary(segs, float(b["t"]))
     accepted = _dedupe_boundaries([b for b in accepted
                                    if 0 < b["t"] <= duration_s - MIN_TAIL_S])
     if not accepted:
@@ -439,11 +628,8 @@ def split_job(job_id: int) -> list[int]:
         if job is not None and job.split_json is None:
             job.split_json = {
                 "partial": True,
-                "planned_boundaries": [
-                    {"t": float(bb["t"]),
-                     "confidence": float(bb["confidence"]),
-                     "topic_after": bb.get("topic_after") or ""}
-                    for bb in accepted],
+                "planned_boundaries": _boundary_records(
+                    accepted, job.topic or ""),
                 "boundaries": [],
                 "children": [],
                 "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -461,16 +647,8 @@ def split_job(job_id: int) -> list[int]:
             hi = float(accepted[idx + 1]["t"]) if idx + 1 < len(accepted) else duration_s
             with get_session() as s:
                 _trim_straddlers(s, job_id, b)
-                child = Job(source="split", parent_job_id=job_id,
-                            topic=_child_topic(accepted[idx], idx, job_topic),
-                            status="processing", created_by="split",
-                            start_at=(parent_start + dt.timedelta(seconds=b)
-                                      if parent_start else None),
-                            split_json={"parent": job_id, "boundary_t": b,
-                                        "ts": dt.datetime.now(
-                                            dt.timezone.utc).isoformat()})
-                s.add(child)
-                s.flush()
+                child, _adopted = _claim_child(
+                    s, job_id, accepted[idx], idx, job_topic, parent_start)
                 cid = child.id
                 s.execute(update(Segment)
                           .where(Segment.job_id == job_id, Segment.t_start >= b)
@@ -492,12 +670,11 @@ def split_job(job_id: int) -> list[int]:
                     sj = dict(job.split_json or {})
                     sj["children"] = sorted(set(
                         list(sj.get("children") or []) + [cid]))
-                    sj["boundaries"] = list(sj.get("boundaries") or []) + [{
-                        "t": float(accepted[idx]["t"]),
-                        "confidence": float(accepted[idx]["confidence"]),
-                        "topic_before": job_topic or "",
-                        "topic_after": accepted[idx].get("topic_after") or "",
-                    }]
+                    prev_topic = (job_topic if idx == 0
+                                  else accepted[idx - 1].get("topic_after")
+                                  or job_topic)
+                    sj["boundaries"] = list(sj.get("boundaries") or []) + \
+                        _boundary_records([accepted[idx]], prev_topic)
                     job.split_json = sj
                     s.commit()
             # 7b: пресет этапов-предков — иначе stages потомка вечно показывают
@@ -542,13 +719,10 @@ def split_job(job_id: int) -> list[int]:
                         job.ended_ts = base + dt.timedelta(seconds=b1)
                 job.diar_turns = _clip_turns(parent_turns, 0.0, b1)
                 job.split_json = {
-                    "boundaries": [{"t": float(bb["t"]),
-                                    "confidence": float(bb["confidence"]),
-                                    "topic_before": job_topic,
-                                    "topic_after": bb.get("topic_after") or ""}
-                                   for bb in accepted],
+                    "boundaries": _boundary_records(accepted, job_topic),
                     "children": sorted(child_ids),
-                    "model": _model_name(),
+                    "model": None if schedule_mode else _model_name(),
+                    "mode": "schedule" if schedule_mode else "llm",
                     "skipped": None,
                     "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
                 }

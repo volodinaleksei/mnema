@@ -564,6 +564,10 @@ REGISTRY: tuple[Block, ...] = (
         Key("SPLIT_SILENCE_GAP_S", DEFAULTED, "60",
             readers="worker:structure", when="окно тишины около предлагаемой границы",
             if_empty="60 s"),
+        Key("SPLIT_BY_SCHEDULE", DEFAULTED, "1",
+            readers="worker:structure", when="приоритет плана/расписания: "
+            "границы и темы частей из запланированных встреч той же комнаты",
+            if_empty="включён (0 = только LLM-детекция)"),
     )),
     Block("storage", (
         Key("ARCHIVE_DIR", REQUIRED,

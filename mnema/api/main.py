@@ -295,11 +295,20 @@ async def request_size_guard(request: Request, call_next):
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    """Базовые security-заголовки (CSP не ставим: в UI много inline-JS)."""
+    """Базовые security-заголовки (CSP не ставим: в UI много inline-JS).
+
+    Referrer-Policy именно `same-origin`, а не `no-referrer`: Chromium при
+    `no-referrer` сериализует `Origin` обычного form POST как `null` (проверено
+    в Chromium 158), из-за чего csrf_middleware отклоняет сохранение настроек,
+    создание встречи и остальные формы с `403 CSRF: чужой origin`. При
+    `same-origin` браузер шлёт корректный Origin/Referer для своих же страниц,
+    но по-прежнему не передаёт referrer на внешние сайты (path и query не
+    утекают кросс-сайтом). /auth/login дополнительно задаёт no-referrer сам.
+    """
     resp = await call_next(request)
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "DENY")
-    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    resp.headers.setdefault("Referrer-Policy", "same-origin")
     return resp
 
 

@@ -64,7 +64,9 @@ def test_security_headers_on_pages_and_health(client):
     assert r.status_code == 200
     assert r.headers["x-content-type-options"] == "nosniff"
     assert r.headers["x-frame-options"] == "DENY"
-    assert r.headers["referrer-policy"] == "no-referrer"
+    # same-origin, не no-referrer: иначе Chromium шлёт Origin: null на form POST
+    # и CSRF-middleware отвечает 403 (см. tests/test_csrf_middleware.py).
+    assert r.headers["referrer-policy"] == "same-origin"
     h = client.get("/health")
     assert h.headers["x-content-type-options"] == "nosniff"
 

@@ -161,3 +161,12 @@ def test_confirm_end_exempt_from_csrf(web):
     # /confirm-end/ самодостаточен (уникальный token в ссылке) — без CSRF
     r = web.post("/confirm-end/whatever")
     assert r.status_code != 403
+
+
+def test_pages_use_same_origin_referrer_policy(web):
+    # Регрессия: с Referrer-Policy: no-referrer Chromium (проверено 158)
+    # сериализует Origin обычного form POST как "null", same_origin() не
+    # срабатывает и сохранение настроек падает с 403 "CSRF: чужой origin".
+    # same-origin по-прежнему не отправляет referrer на внешние сайты.
+    r = web.get("/settings")
+    assert r.headers["referrer-policy"] == "same-origin"

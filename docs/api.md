@@ -26,6 +26,10 @@ REST API сервиса `api` (FastAPI). Реализация: `mnema/api/main.p
   `X-CSRF-Token` против cookie `mnema_csrf` (double-submit). Проверка идёт
   **до** выполнения handler: при `403` действие уже не выполняется. Клиенты
   с `X-API-Key`/`Bearer` и запросы без cookie сессии — без CSRF-проверки.
+  Страницы UI отдаются с `Referrer-Policy: same-origin` (не `no-referrer`):
+  при `no-referrer` Chromium шлёт `Origin: null` на обычный form POST, и
+  формы из браузера получали бы `403 CSRF: чужой origin`. На внешние сайты
+  referrer при этом не передаётся; `/auth/login` дополнительно `no-referrer`.
 - Если на сервере задан `API_TOKEN` — все маршруты (кроме изъятий) требуют
   ключ; см. «Авторизация». В Swagger UI (`/docs`) ключ вводится через
   Authorize (ApiKeyAuth / Bearer / cookie).

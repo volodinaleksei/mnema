@@ -576,6 +576,12 @@ def test_wrong_password_reason_is_explained():
     assert "парол" in reason_ru("wrong_password")
 
 
+def test_fail_reasons_start_with_capital():
+    from mnema.core.email_render import FAIL_REASON_RU
+    for code, text in FAIL_REASON_RU.items():
+        assert text[0].isupper(), code
+
+
 def test_wrong_password_action_points_to_passcode():
     from mnema.core.email_render import action_ru
     assert "passcode" in action_ru("wrong_password")

@@ -184,7 +184,7 @@ def test_dashboard_fail_reason_human_readable(web):
         j.fail_reason = "stalled_processing"
         s.commit()
     html = web.get("/").text
-    assert "обработка встречи зависла" in html
+    assert "Обработка встречи зависла" in html
     assert "(stalled_processing)" in html
     assert 'title="повторите обработку встречи' in html
 
@@ -237,7 +237,7 @@ def test_job_detail_fail_reason_human(web):
         j.fail_reason = "page_crash"
         s.commit()
     html = web.get(f"/jobs/{jid}").text
-    assert "страница или браузер упали во время записи" in html
+    assert "Страница или браузер упали во время записи" in html
     assert "(page_crash)" in html
     assert 'title="проверьте логи контейнера web-bot"' in html
 

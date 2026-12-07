@@ -201,3 +201,12 @@ def test_settings_default_submit_is_save_not_reset(client):
     assert default_at != -1, "нет default submit перед кнопками сброса"
     assert reset_at != -1 and save_at != -1
     assert default_at < reset_at < save_at
+
+
+def test_settings_bool_toggles_autosave(client):
+    # Переключатели сохраняются сразу при смене (data-autosave), без прокрутки
+    # к кнопке «Сохранить»; enum и текстовые поля ждут обычного Save.
+    html = client.get("/settings").text
+    assert '<select name="MAIL_SCAN" data-autosave="1">' in html
+    assert '<select name="MAIL_IMAP_SECURITY" data-autosave="1">' not in html
+    assert "data-autosave" in html and "requestSubmit" in html

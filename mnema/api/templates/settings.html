@@ -74,7 +74,7 @@
           {% endif %}
         {% elif k.kind == 'bool' %}
           {% set cur = draft.get(k.name, k.value) %}
-          <select name="{{ k.name }}">
+          <select name="{{ k.name }}" data-autosave="1">
             <option value="1" {% if cur in ('1', 'true', 'yes', 'on') %}selected{% endif %}>Включено</option>
             <option value="0" {% if cur not in ('1', 'true', 'yes', 'on') %}selected{% endif %}>Выключено</option>
           </select>
@@ -136,4 +136,35 @@
   </table>
   </div>
 </details>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function(){
+  // Переключатели (bool) сохраняются сразу: не нужно листать к «Сохранить».
+  // После авто-save возвращаем прокрутку на место (страница перезагружается).
+  var form = document.getElementById('settingsForm');
+  if(!form) return;
+  var SCROLL = 'mnema.settings.scroll';
+  try {
+    if(new URLSearchParams(window.location.search).get('ok') === '1'){
+      var y = sessionStorage.getItem(SCROLL);
+      if(y !== null){
+        sessionStorage.removeItem(SCROLL);
+        window.scrollTo(0, parseInt(y, 10) || 0);
+      }
+    }
+  } catch(e) {}
+  var timer = null;
+  form.addEventListener('change', function(e){
+    var t = e.target;
+    if(!t || t.tagName !== 'SELECT' || t.getAttribute('data-autosave') !== '1') return;
+    if(timer) clearTimeout(timer);
+    timer = setTimeout(function(){
+      try { sessionStorage.setItem(SCROLL, String(window.scrollY)); } catch(_e) {}
+      if(form.requestSubmit) form.requestSubmit(); else form.submit();
+    }, 150);
+  });
+})();
+</script>
 {% endblock %}

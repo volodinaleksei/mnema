@@ -73,7 +73,7 @@
         <button hx-post="/jobs/{{ j.id }}/leave" title="Выйти из созвона: запись будет обработана" hx-confirm="Бот выйдет из созвона, запись будет обработана. Завершить встречу?" hx-on="click: location.reload()">Выйти</button>
         {% else %}<span class="muted">—</span>{% endif %}</td></tr>
     {% else %}<tr><td colspan="7">{{ empty_state('Активных записей нет',
-      'Здесь появятся встречи, которые бот записывает прямо сейчас.', compact=True) }}</td></tr>{% endfor %}
+      'Здесь появятся встречи, которые бот записывает прямо сейчас.') }}</td></tr>{% endfor %}
   </table>
   </div>
 </div>
@@ -90,7 +90,7 @@
         {% if fcode and fcode != reason_ru(fcode) %}<span class="muted">({{ fcode }})</span>{% endif %}</td>
       <td>{{ j.ended_ts|msk }}</td></tr>
     {% else %}<tr><td colspan="4">{{ empty_state('Сбоев нет',
-      'Последние неудачные встречи появятся здесь.', compact=True) }}</td></tr>{% endfor %}
+      'Последние неудачные встречи появятся здесь.') }}</td></tr>{% endfor %}
   </table>
   </div>
 </div>

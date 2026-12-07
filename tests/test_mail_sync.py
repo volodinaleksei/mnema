@@ -752,6 +752,9 @@ def test_dashboard_shows_mail_row(client, monkeypatch):
     assert r.status_code == 200
     assert "Почта (расписание)" in r.text
     assert "imap.example.ru" in r.text
+    # Пустые состояния на дашбордe — колонкой (подсказка под заголовком).
+    assert '<div class="empty">' in r.text
+    assert 'class="empty compact"' not in r.text
 
 
 def test_transient_error_does_not_lose_message(db, conn, monkeypatch):

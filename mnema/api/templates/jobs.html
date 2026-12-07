@@ -91,7 +91,7 @@
  <td><a href="/jobs/{{ j.id }}">{{ j.id }}</a></td>
  <td>{{ j.topic }}</td><td>{{ j.zoom_meeting_id or 'Архив' }}</td><td>{{ j.start_at|msk }}</td>
  <td>{{ badge(j.status) }}</td>
- <td>{% if j.status in ('scheduled','launching','recording','processing','uploading') %}
+ <td class="actions-cell single-line">{% if j.status in ('scheduled','launching','recording','processing','uploading') %}
     <button hx-post="/jobs/{{ j.id }}/cancel" hx-on="click: location.reload()">Отменить</button>{% endif %}
  {% if j.status in ('launching','recording') %}
     <button hx-post="/jobs/{{ j.id }}/leave" title="Выйти из созвона: запись будет обработана" hx-confirm="Бот выйдет из созвона, запись будет обработана. Завершить встречу?" hx-on="click: location.reload()">Выйти</button>{% endif %}</td>

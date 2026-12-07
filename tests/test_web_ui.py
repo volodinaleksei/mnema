@@ -161,6 +161,14 @@ def test_web_job_cancel(web):
     assert web.post("/jobs/999999/cancel").status_code == 404
 
 
+def test_jobs_action_buttons_share_one_line(web):
+    """Отмена и выход в списке встреч стоят в строку, а не друг под другом."""
+    _mk_job(status="recording", topic="Кнопки в строку")
+    html = web.get("/jobs").text
+    assert 'class="actions-cell single-line"' in html
+    assert "Отменить" in html and "Выйти" in html
+
+
 # ---- подсказки пользователю (UI-хинты, 12.2026) ----------------------------
 
 def test_status_badges_have_hint_titles(web):

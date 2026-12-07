@@ -431,12 +431,19 @@ web-bot и отменой незавершённых загрузок (как ca
 (`last_check_local`, `last_ok`, `last_error`) и счётчики `last_result`
 (`messages`, `events`, `imported`, `updated`, `cancelled`, `skipped`,
 `errors`). Если `MAIL_SCAN=0` — `configured: false`.
+Дополнительно — итог последней кнопки «Проверить подключение»
+(`last_test_local`, `last_test_ok`, `last_test_detail`). Если успешная
+проверка была позже неудачного опроса, `last_error` не отдаётся, а
+`stale_error: true` — страница показывает «ошибка снята»; следующий опрос
+всё равно выполнится и запишет свежий результат.
 
 ### `POST /api/mail/test`
 
 Проверка подключения без чтения писем: логин + выбор папки.
 Ответ `{"ok": bool, "configured": bool, "detail": "..."}`; ошибка сети/логина
-возвращается в `detail` с HTTP 200 (диагностика, а не падение).
+возвращается в `detail` с HTTP 200 (диагностика, а не падение). Результат
+сохраняется в `mail_state.json` и снимает ошибку прошлого опроса при успехе
+(см. `stale_error` в `/api/mail/status`).
 
 ### `POST /api/mail/poll`
 

@@ -791,3 +791,50 @@ def test_sender_filter_does_not_match_substring_spoof(db, conn, monkeypatch):
     result = poll_once(force=True)
     assert result["imported"] == 1
     assert _jobs()[0].ics_uid == "u2"
+
+
+def test_parse_ts_tolerates_bad_state():
+    from mnema.core.mail_sync import _parse_ts
+    assert _parse_ts("not-a-date") is None
+    assert _parse_ts(None) is None
+
+
+def test_successful_connection_test_clears_stale_poll_error(db, monkeypatch):
+    """После исправления настроек успешная проверка снимает старую ошибку опроса."""
+    from mnema.core import mail_sync
+
+    @contextlib.contextmanager
+    def broken(cfg):
+        raise OSError("auth failed")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(mail_sync, "_imap_connection", broken)
+    assert mail_sync.poll_once(force=True)["ok"] is False
+    assert mail_sync.status()["last_error"]
+
+    @contextlib.contextmanager
+    def healthy(cfg):
+        yield object()
+
+    monkeypatch.setattr(mail_sync, "_imap_connection", healthy)
+    assert mail_sync.test_connection()["ok"] is True
+    st = mail_sync.status()
+    assert st["last_test_ok"] is True
+    assert st["stale_error"] is True
+    assert st["last_error"] is None
+
+
+def test_failed_connection_test_keeps_poll_error(db, monkeypatch):
+    from mnema.core import mail_sync
+
+    @contextlib.contextmanager
+    def broken(cfg):
+        raise OSError("auth failed")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(mail_sync, "_imap_connection", broken)
+    mail_sync.poll_once(force=True)
+    assert mail_sync.test_connection()["ok"] is False
+    st = mail_sync.status()
+    assert st["stale_error"] is False
+    assert "auth failed" in st["last_error"]

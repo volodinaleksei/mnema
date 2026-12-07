@@ -39,11 +39,15 @@
   <p>
     {% if mail.last_check_local %}
       Последний опрос: <b>{{ mail.last_check_local }}</b>
-      {% if mail.last_ok %}<span class="badge done">успешно</span>
+      {% if mail.stale_error %}
+        <span class="badge">ошибка снята</span>
+        <span class="muted">проверка подключения {{ mail.last_test_local }}: OK</span>
+      {% elif mail.last_ok %}<span class="badge done">успешно</span>
       {% else %}<span class="badge failed">с ошибкой</span>{% endif %}
     {% else %}<span class="muted">опрос ещё не выполнялся</span>{% endif %}
   </p>
-  {% if mail.last_error %}<p class="callout-err">Ошибка: {{ mail.last_error }}</p>{% endif %}
+  {% if mail.last_error %}<p class="callout-err">Ошибка: {{ mail.last_error }}</p>
+  {% elif mail.stale_error %}<p class="muted">Ошибка прошлого опроса снята успешной проверкой подключения.</p>{% endif %}
   {% set r = mail.last_result %}
   <p class="muted">
     Писем: {{ r.get('messages', 0) }}, событий: {{ r.get('events', 0) }} ·

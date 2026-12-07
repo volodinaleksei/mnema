@@ -182,6 +182,32 @@ def _write_state(state: dict) -> None:
         log.warning("mail: failed to save state %s: %s", path, e)
 
 
+def _parse_ts(value) -> dt.datetime | None:
+    try:
+        return dt.datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _record_test(ok: bool, detail: str) -> None:
+    """Сохранить итог «Проверить подключение» в state.
+
+    Проверка не читает письма, поэтому не подменяет результат опроса; но
+    успешная проверка после исправления настроек должна снять устаревшую
+    ошибку последнего опроса (см. status → stale_error).
+    """
+    try:
+        state = _read_state()
+        state.update({
+            "last_test_ts": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "last_test_ok": bool(ok),
+            "last_test_detail": str(detail)[:500],
+        })
+        _write_state(state)
+    except Exception as e:  # noqa: BLE001 — результат проверки важнее записи
+        log.warning("mail: failed to save test result: %s", e)
+
+
 def status() -> dict:
     """Публичный снимок настроек/последнего опроса (без пароля)."""
     cfg = load_config()
@@ -197,6 +223,23 @@ def status() -> dict:
                 dt.datetime.fromisoformat(str(last_check)))
         except (TypeError, ValueError):
             last_check_local = str(last_check)
+    last_test = state.get("last_test_ts")
+    last_test_local = None
+    if last_test:
+        try:
+            last_test_local = fmt_local(dt.datetime.fromisoformat(str(last_test)))
+        except (TypeError, ValueError):
+            last_test_local = str(last_test)
+    # Успешная проверка подключения после неудачного опроса снимает ошибку:
+    # оператор уже исправил настройки, а следующий опрос ещё не прошёл.
+    stale_error = False
+    if state.get("last_error") and state.get("last_test_ok"):
+        test_ts = _parse_ts(last_test)
+        poll_ts = _parse_ts(last_check)
+        try:
+            stale_error = bool(test_ts and (poll_ts is None or test_ts >= poll_ts))
+        except TypeError:  # naive/aware из старого файла — не сравниваем
+            stale_error = False
     return {
         "configured": cfg.enabled,
         "enabled": cfg.enabled,
@@ -215,7 +258,12 @@ def status() -> dict:
         "last_check_ts": last_check,
         "last_check_local": last_check_local,
         "last_ok": state.get("last_ok"),
-        "last_error": state.get("last_error"),
+        "last_error": None if stale_error else state.get("last_error"),
+        "stale_error": stale_error,
+        "last_test_ts": last_test,
+        "last_test_local": last_test_local,
+        "last_test_ok": state.get("last_test_ok"),
+        "last_test_detail": state.get("last_test_detail"),
         "last_result": last_result,
     }
 
@@ -767,11 +815,13 @@ def test_connection() -> dict:
         with _imap_connection(cfg):
             pass
     except Exception as e:  # noqa: BLE001 — диагностика, а не падение
-        return {"ok": False, "configured": True,
-                "detail": f"{type(e).__name__}: {e}"[:500]}
-    return {"ok": True, "configured": True,
-            "detail": (f"IMAP {cfg.host}:{cfg.port} ({cfg.security}), "
-                       f"ящик {cfg.mailbox}: OK")}
+        detail = f"{type(e).__name__}: {e}"[:500]
+        _record_test(False, detail)
+        return {"ok": False, "configured": True, "detail": detail}
+    detail = (f"IMAP {cfg.host}:{cfg.port} ({cfg.security}), "
+              f"ящик {cfg.mailbox}: OK")
+    _record_test(True, detail)
+    return {"ok": True, "configured": True, "detail": detail}
 
 
 def recent_jobs(limit: int = 20) -> list[Job]:

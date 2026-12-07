@@ -464,6 +464,36 @@ def test_job_failed_email_without_vnc_no_button(env_base, session, monkeypatch):
     assert "vnc.html" not in html
 
 
+class _RenderN:
+    def __init__(self, kind, data):
+        self.kind = kind
+        self.subject = "[Mnema] Письмо"
+        self.body = ""
+        self.data_json = json.dumps(data, ensure_ascii=False)
+        self.screenshot_path = None
+
+
+def test_single_button_uses_bulletproof_table():
+    from mnema.core.email_render import render_email
+    _, html, _ = render_email(_RenderN("job_failed", {
+        "topic": "T", "job_id": 1, "job_url": "http://h/jobs/1",
+        "fail_reason": "timeout", "attempts": 1}))
+    wrapper = html.split("Открыть задачу")[0].rsplit("<table", 1)[1]
+    assert 'bgcolor="#2e6fd8"' in wrapper and "margin-top:18px" in wrapper
+
+
+def test_paired_buttons_use_single_row_with_gap():
+    from mnema.core.email_render import render_email
+    _, html, _ = render_email(_RenderN("confirm_end", {
+        "topic": "T", "confirm_url": "http://h/confirm-end/1",
+        "vnc_url": "http://h/vnc.html"}))
+    assert 'width:12px;font-size:0;line-height:0;' in html
+    _, html, _ = render_email(_RenderN("alert", {
+        "message": "m", "job_url": "http://h/jobs/1",
+        "vnc_url": "http://h/vnc.html"}))
+    assert 'width:12px;font-size:0;line-height:0;' in html
+
+
 def test_enqueue_job_failed_respects_notify_events(session, env_base,
                                                    monkeypatch):
     monkeypatch.setenv("NOTIFY_EVENTS", "protocol_ready=email")

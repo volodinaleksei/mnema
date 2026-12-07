@@ -95,7 +95,13 @@ _MACROS = """
 {%- endmacro %}
 
 {% macro button(label, url, color='#2e6fd8') -%}
-{% if url %}<a href="{{ url }}" style="display:inline-block;background-color:{{ color }};color:#ffffff;font-size:14px;font-weight:bold;text-decoration:none;padding:12px 22px;border-radius:6px;mso-padding-alt:0;" bgcolor="{{ color }}">{{ label }}</a>{% endif %}
+{% if url %}<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top:18px;">
+<tr><td align="center" bgcolor="{{ color }}" style="border-radius:6px;">
+<!--[if mso]><a href="{{ url }}" style="text-decoration:none;"><![endif]-->
+<a href="{{ url }}" style="display:inline-block;background-color:{{ color }};color:#ffffff;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:bold;text-decoration:none;padding:12px 24px;border-radius:6px;mso-padding-alt:0;" bgcolor="{{ color }}">{{ label }}</a>
+<!--[if mso]></a><![endif]-->
+</td></tr>
+</table>{% endif %}
 {%- endmacro %}
 
 {% macro button_row(items) -%}
@@ -174,14 +180,14 @@ LLM отложено: LLM не настроен или недоступен.</p>
 """
 
 _CONFIRM_END_HTML = """
-{% from "_macros.html" import page, fields, button %}
+{% from "_macros.html" import page, fields, button_row %}
 {% call page('#e67e22', 'Завершить запись встречи?') %}
 <p style="margin:0 0 14px;">{{ message | nl2br }}</p>
 {% if rows %}{{ fields(rows) }}{% endif %}
-<div style="margin-top:14px;">
-{{ button('Завершить запись', confirm_url, '#c0392b') }}
-{{ button('Посмотреть экран совещания', vnc_url, '#2e6fd8') }}
-</div>
+{{ button_row([
+  ('Завершить запись', confirm_url, '#c0392b'),
+  ('Посмотреть экран совещания', vnc_url, '#2e6fd8')
+]) }}
 <div style="margin-top:18px;background-color:#fdf6ee;border:1px solid #eed9bd;border-radius:6px;padding:12px 14px;color:#2c3e50;">
 <span style="color:#b3661a;font-weight:bold;">Важно:</span>
 запись продолжается, пока вы не нажмёте «Завершить». Если звук в совещании есть —
@@ -197,12 +203,14 @@ _CONFIRM_END_HTML = """
 """
 
 _ALERT_HTML = """
-{% from "_macros.html" import page, fields, button %}
+{% from "_macros.html" import page, fields, button_row %}
 {% call page('#5d7290', 'Внимание') %}
 <p style="margin:0 0 14px;">{{ message | nl2br }}</p>
 {% if rows %}{{ fields(rows) }}{% endif %}
-{{ button('Открыть задачу', job_url) }}
-{{ button('Посмотреть экран совещания (noVNC)', vnc_url, '#c0392b') }}
+{{ button_row([
+  ('Открыть задачу', job_url, '#2e6fd8'),
+  ('Посмотреть экран совещания (noVNC)', vnc_url, '#c0392b')
+]) }}
 {% endcall %}
 """
 

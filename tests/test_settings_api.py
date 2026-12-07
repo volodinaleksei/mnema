@@ -186,3 +186,18 @@ def test_settings_actor_does_not_embed_token_hash(monkeypatch):
     actor = settings_actor(req)
     assert actor == "1.2.3.4/operator"
     assert "super-secret" not in actor
+
+
+def test_settings_default_submit_is_save_not_reset(client):
+    # Enter в поле нажимает первую submit-кнопку формы. Кнопки «↺»
+    # (formaction=/settings/reset) появляются раньше видимой «Сохранить»,
+    # поэтому default button должна быть невидимая save-кнопка в начале формы:
+    # иначе ввод сбрасывал ключ вместо сохранения.
+    client.patch("/api/settings", json={"values": {"MAIL_POLL_MIN": "21"}})
+    html = client.get("/settings").text
+    default_at = html.find('<button type="submit" class="form-default-submit"')
+    reset_at = html.find('formaction="/settings/reset"')
+    save_at = html.find(">Сохранить<")
+    assert default_at != -1, "нет default submit перед кнопками сброса"
+    assert reset_at != -1 and save_at != -1
+    assert default_at < reset_at < save_at

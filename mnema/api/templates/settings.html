@@ -28,6 +28,11 @@
 {% endif %}
 
 <form method="post" action="/settings" id="settingsForm">
+{# Первая submit-кнопка формы — невидимое «Сохранить»: по HTML Enter в поле
+   нажимает именно default button, а кнопки «↺» (formaction=/settings/reset)
+   идут выше видимой «Сохранить» и иначе сбрасывали ключ вместо сохранения. #}
+<button type="submit" class="form-default-submit" tabindex="-1"
+        aria-hidden="true"></button>
 <input type="hidden" name="csrf" value="{{ csrf }}">
 
 {% set reload_labels = {

@@ -838,3 +838,22 @@ def test_failed_connection_test_keeps_poll_error(db, monkeypatch):
     st = mail_sync.status()
     assert st["stale_error"] is False
     assert "auth failed" in st["last_error"]
+
+
+def test_mail_page_marks_partial_errors_without_fatal_error(client, monkeypatch):
+    """Ошибки отдельных писем (например, слишком большое) — не «сбой» связи."""
+    from mnema.core import mail_sync
+    monkeypatch.setattr(mail_sync, "status", lambda: {
+        "configured": True, "last_check_local": "07.12.2026 11:41",
+        "last_ok": False, "last_error": None, "stale_error": False,
+        "last_test_local": None, "last_test_ok": None,
+        "last_result": {"messages": 6, "errors": 1},
+        "host": "imap.example.ru", "port": 993, "security": "ssl",
+        "user": "u@example.ru", "has_password": True, "mailbox": "INBOX",
+        "senders": [], "poll_min": 5, "initial_days": 7,
+        "past_grace_min": 30, "mark_seen": False,
+    })
+    r = client.get("/mail")
+    assert r.status_code == 200
+    assert "с замечаниями" in r.text
+    assert "Не обработано писем: 1" in r.text

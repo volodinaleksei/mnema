@@ -43,11 +43,17 @@
         <span class="badge">ошибка снята</span>
         <span class="muted">проверка подключения {{ mail.last_test_local }}: OK</span>
       {% elif mail.last_ok %}<span class="badge done">успешно</span>
+      {% elif mail.last_result and mail.last_result.get('errors') %}
+        <span class="badge pending">с замечаниями</span>
       {% else %}<span class="badge failed">с ошибкой</span>{% endif %}
     {% else %}<span class="muted">опрос ещё не выполнялся</span>{% endif %}
   </p>
   {% if mail.last_error %}<p class="callout-err">Ошибка: {{ mail.last_error }}</p>
-  {% elif mail.stale_error %}<p class="muted">Ошибка прошлого опроса снята успешной проверкой подключения.</p>{% endif %}
+  {% elif mail.stale_error %}<p class="muted">Ошибка прошлого опроса снята успешной проверкой подключения.</p>
+  {% elif mail.last_result and mail.last_result.get('errors') %}
+  <p class="muted">Не обработано писем: {{ mail.last_result.get('errors') }}
+    (подробности — в логе api; слишком большие письма пропускаются).</p>
+  {% endif %}
   {% set r = mail.last_result %}
   <p class="muted">
     Писем: {{ r.get('messages', 0) }}, событий: {{ r.get('events', 0) }} ·

@@ -174,6 +174,23 @@ def test_planned_boundaries_outside_recording_ignored(env):
     assert sp.planned_boundaries(job, segs) == []
 
 
+def test_planned_boundaries_dedupes_close_starts(env):
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, Segment
+
+    parent = _mk_job(topic="Первая", started_ts=START)
+    _mk_job(topic="Вторая", status="scheduled",
+            start_at=START + dt.timedelta(minutes=30))
+    _mk_job(topic="Третья", status="scheduled",
+            start_at=START + dt.timedelta(minutes=30, seconds=30))
+    _mk_segments(parent, count=40, step=120.0)
+    with get_session() as s:
+        job = s.get(Job, parent)
+        segs = list(s.scalars(select(Segment).where(Segment.job_id == parent)))
+    assert len(sp.planned_boundaries(job, segs)) == 1
+
+
 def test_planned_boundaries_kill_switch(env, monkeypatch):
     from mnema.core import split as sp
     from mnema.core.db import get_session

@@ -257,16 +257,14 @@ def planned_boundaries(job, segs: list) -> list[dict]:
             "planned_start_at": start,
         })
     candidates.sort(key=lambda b: b["t"])
-    deduped: list[dict] = []
+    snapped: list[dict] = []
     for b in candidates:
-        if deduped and b["t"] - deduped[-1]["t"] < 60.0:
-            continue
         b["t"] = snap_planned_boundary(segs, float(b["t"]))
         if (b["t"] <= 0.0 or b["t"] < MIN_TAIL_S
                 or duration_s - b["t"] < MIN_TAIL_S):
             continue
-        deduped.append(b)
-    return deduped
+        snapped.append(b)
+    return _dedupe_boundaries(snapped)
 
 
 def _rebase_child_asr_json(s, child_id: int, b: float, hi: float) -> None:
@@ -632,11 +630,14 @@ def split_job(job_id: int) -> list[int]:
     accepted = [b for b in found
                 if b["confidence"] >= cutoff and b["t"] > 0
                 and duration_s - b["t"] >= MIN_TAIL_S]
-    if not schedule_mode:
+    if schedule_mode:
+        accepted = [b for b in accepted
+                    if 0 < b["t"] <= duration_s - MIN_TAIL_S]
+    else:
         for b in accepted:
             b["t"] = snap_boundary(segs, float(b["t"]))
-    accepted = _dedupe_boundaries([b for b in accepted
-                                   if 0 < b["t"] <= duration_s - MIN_TAIL_S])
+        accepted = _dedupe_boundaries(
+            [b for b in accepted if 0 < b["t"] <= duration_s - MIN_TAIL_S])
     if not accepted:
         _persist_skip(job_id, "no_boundaries_found")
         return []

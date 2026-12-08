@@ -1,6 +1,8 @@
 # Mnema — описание API
 
-REST API сервиса `api` (FastAPI). Реализация: `mnema/api/main.py`.
+REST API сервиса `api` (FastAPI). Маршруты разнесены по доменным роутерам
+(`mnema/api/{jobs,web_ui,voices,reviews,settings_api,uploads,confirm_end,vnc,protocols,planer,mail,health,auth}.py`);
+сборка app (lifespan, middlewares периметра/CSRF, OpenAPI, статика) — `mnema/api/main.py`.
 
 Запуск: `python -m mnema.api.main` (uvicorn, `0.0.0.0:8000`).
 
@@ -11,7 +13,10 @@ REST API сервиса `api` (FastAPI). Реализация: `mnema/api/main.p
 Общие соглашения:
 - REST-эндпоинты — под префиксом `/api`; служебные `/health`, `/auth/*`,
   `/confirm-end/*` живут вне него (последние два отдают HTML).
-- Даты в JSON — ISO 8601 (UTC); в WEB-формах `datetime-local` интерпретируется как локальное время оператора (МСК) и конвертируется в UTC.
+- Даты в JSON — ISO 8601: значения со смещением (`…Z`, `+03:00`) берутся как есть;
+  наивные (без смещения) интерпретируются как локальное время оператора (МСК) и
+  конвертируются в UTC — так же, как `datetime-local` в WEB-формах
+  (`POST /api/jobs`, планёрки `POST/PATCH /api/planer/meetings`).
 - Раздача файлов (аудио/видео/образцы) поддерживает HTTP `Range` (206 Partial
   Content) по RFC 7233: одиночный диапазон, суффиксный `bytes=-N` (последние
   N байт); unsatisfiable диапазон (`start >= size`) → `416` с

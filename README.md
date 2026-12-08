@@ -240,9 +240,9 @@ CIFS‑маунт (`scripts/smb-mount.sh`, обязателен `iocharset=utf8`
 ## Тесты
 
 ```bash
-python -m venv venv && ./venv/bin/pip install -r requirements.txt && ./venv/bin/pip install pytest
-./venv/bin/python -m pytest    # 1184 теста (7 skip), unit + api-integration + offline pipeline smoke (без сети/Zoom/GPU, ~3 мин)
-node --test web-bot/test/      # 216 тестов web-bot: ack-drain, record guard, salvage, склейка webm, детектор тишины
+python -m venv venv && ./venv/bin/pip install -r requirements.txt && ./venv/bin/pip install -r requirements-dev.txt
+./venv/bin/python -m pytest    # 1254 теста (7 skip), unit + api-integration + offline pipeline smoke (без сети/Zoom/GPU, ~3 мин)
+node --test web-bot/test/      # 225 тестов web-bot: ack-drain, record guard, salvage, склейка webm, детектор тишины
 ```
 
 ## Deploy на прод-сервер

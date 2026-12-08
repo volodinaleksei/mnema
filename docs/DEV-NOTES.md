@@ -139,7 +139,7 @@
   `POST /api/jobs/{id}/status` (см. `ALLOWED_TRANSITIONS` в `mnema/core/pipeline.py`);
   недопустимый переход → 409, это проверяемое поведение.
 - web-bot (Node.js, `web-bot/`) — тесты на встроенном раннере: `node --test web-bot/test/`
-  (216 тестов, ~22 с, без npm-зависимостей).
+  (225 тестов, ~22 с, без npm-зависимостей).
   Минимальная синтаксическая проверка изменённого файла — `node --check src/<file>.js`.
 
 ## Деплой на GPU-сервер (удалённый ИИ-сервер)
@@ -527,8 +527,8 @@ def test_add_large_numbers():
 - До любого rebuild/restart прогнать затронутые тесты и убедиться, что они проходят:
   `./venv/bin/python -m pytest tests/<affected_files> -q` (см. `test.md` и раздел
   «Особенности тестов» выше; полный прогон — только с большим timeout).
-- Для web-bot (Node.js, без автотестов): минимум `node --check src/<file>.js` для
-  каждого изменённого файла.
+- Для web-bot (Node.js): `node --test web-bot/test/` для затронутых модулей
+  (автотесты есть, 225 шт.); быстрая проверка синтаксиса — `node --check src/<file>.js`.
 - Если тесты падают — править код, контейнеры НЕ трогать.
 
 ### 2. Ask the User About Rebuild/Restart (mandatory)

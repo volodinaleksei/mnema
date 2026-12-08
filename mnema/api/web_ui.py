@@ -104,16 +104,19 @@ def web_jobs(request: Request, status: str | None = None, error: str | None = No
 async def web_preset_add(request: Request):
     form = await request.form()
     try:
-        add_preset(title=str(form.get("title", "")),
-                   meeting_link=str(form.get("meeting_link", "")),
-                   pwd=str(form.get("pwd", "")).strip() or None)
+        # add_preset — БД+secrets: синхронный код держим вне event loop,
+        # иначе он блокирует все htmx-опросы панели на время записи
+        await run_in_threadpool(
+            add_preset, title=str(form.get("title", "")),
+            meeting_link=str(form.get("meeting_link", "")),
+            pwd=str(form.get("pwd", "")).strip() or None)
     except ValueError as e:
         raise HTTPException(422, str(e))
     return RedirectResponse("/jobs", status_code=303)
 
 
 @router.post("/presets/{pid}/delete")
-async def web_preset_delete(pid: int):
+def web_preset_delete(pid: int):
     if not delete_preset(pid):
         raise HTTPException(404)
     return HTMLResponse("ok")
@@ -137,7 +140,7 @@ async def web_job_create(request: Request):
         # Условие "and not link" раньше его пропускало -> job без pwd_ref,
         # бот упирался в экран пинкода (встреча 56).
         try:
-            preset = get_preset_join(int(preset_id))
+            preset = await run_in_threadpool(get_preset_join, int(preset_id))
         except ValueError:
             return RedirectResponse("/jobs?error=preset", status_code=303)
         if preset is None:
@@ -167,15 +170,17 @@ async def web_job_create(request: Request):
     if end_at is not None and start_at is not None and end_at <= start_at:
         return RedirectResponse("/jobs?error=end_before_start", status_code=303)
     try:
-        job = create_job(meeting_link=link, pwd=pwd, topic=topic, start_at=start_at,
-                         end_at=end_at, created_by="web")
+        # create_job — БД + APScheduler: вне event loop (см. web_preset_add)
+        job = await run_in_threadpool(
+            create_job, meeting_link=link, pwd=pwd, topic=topic,
+            start_at=start_at, end_at=end_at, created_by="web")
     except ValueError:
         return RedirectResponse("/jobs?error=end_before_start", status_code=303)
     return RedirectResponse(f"/jobs/{job.id}", status_code=303)
 
 
 @router.post("/jobs/{jid}/cancel")
-async def web_job_cancel(jid: int, request: Request):
+def web_job_cancel(jid: int):
     if cancel_job(jid) is None:
         raise HTTPException(404)
     return HTMLResponse("ok")
@@ -187,7 +192,7 @@ async def web_job_rename(jid: int, request: Request):
     topic = str(form.get("topic", "")).strip()
     if not topic:
         raise HTTPException(422, "Название не может быть пустым")
-    job = rename_job(jid, topic)
+    job = await run_in_threadpool(rename_job, jid, topic)
     if job is None:
         raise HTTPException(404)
     return JSONResponse({"ok": True, "topic": job.topic})
@@ -211,10 +216,11 @@ async def web_job_update(jid: int, request: Request):
     if link and not link_valid(link):
         raise HTTPException(422, "Некорректная ссылка Zoom")
     try:
-        job = update_job(jid, meeting_link=link,
-                         pwd=str(form.get("pwd", "")).strip(),
-                         topic=str(form.get("topic", "")),
-                         start_at=start_at, end_at=end_at)
+        job = await run_in_threadpool(
+            update_job, jid, meeting_link=link,
+            pwd=str(form.get("pwd", "")).strip(),
+            topic=str(form.get("topic", "")),
+            start_at=start_at, end_at=end_at)
     except KeyError:
         raise HTTPException(404)
     except ValueError as e:
@@ -223,7 +229,7 @@ async def web_job_update(jid: int, request: Request):
 
 
 @router.post("/jobs/{jid}/delete")
-async def web_job_delete(jid: int):
+def web_job_delete(jid: int):
     with get_session() as s:
         job = s.get(Job, jid)
         if job is None:
@@ -235,13 +241,13 @@ async def web_job_delete(jid: int):
 
 
 @router.post("/jobs/{jid}/leave")
-async def web_job_leave(jid: int):
+def web_job_leave(jid: int):
     r = api_job_leave(jid)
     return JSONResponse(r)
 
 
 @router.post("/jobs/{jid}/vnc")
-async def web_job_vnc(jid: int, request: Request):
+def web_job_vnc(jid: int, request: Request):
     return api_job_vnc(jid, request)
 
 

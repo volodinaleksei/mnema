@@ -288,3 +288,64 @@ def test_dashboard_live_polling_without_full_reload(web):
     idle = web.get("/").text
     assert 'id="dash-live"' in idle
     assert 'hx-trigger="every 10s"' not in idle
+
+
+def test_web_form_sync_work_off_event_loop(web, monkeypatch):
+    """Аудит 12.2026 (H2): синхронные БД/redis/APScheduler-вызовы веб-форм
+    не должны исполняться на event loop — иначе задержка БД/redis становится
+    head-of-line blocking для всего панельного HTTP (htmx-поллинг,
+    /api/jobs/{id}/status от web-bot, /health)."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from mnema.api import web_ui
+
+    on_loop: dict[str, bool] = {}
+
+    def _guard(name, result=None):
+        def _f(*a, **kw):
+            try:
+                asyncio.get_running_loop()
+                on_loop[name] = True
+            except RuntimeError:
+                on_loop[name] = False
+            return result
+        return _f
+
+    monkeypatch.setattr(web_ui, "add_preset", _guard("add_preset"))
+    monkeypatch.setattr(web_ui, "delete_preset", _guard("delete_preset", True))
+    monkeypatch.setattr(web_ui, "get_preset_join",
+                        _guard("get_preset_join", ("123456789", None)))
+    monkeypatch.setattr(web_ui, "create_job",
+                        _guard("create_job", SimpleNamespace(id=1)))
+    monkeypatch.setattr(web_ui, "cancel_job",
+                        _guard("cancel_job", SimpleNamespace(id=1)))
+    monkeypatch.setattr(web_ui, "rename_job",
+                        _guard("rename_job", SimpleNamespace(topic="t")))
+    monkeypatch.setattr(web_ui, "update_job",
+                        _guard("update_job", SimpleNamespace(id=1)))
+    monkeypatch.setattr(web_ui, "delete_job", _guard("delete_job"))
+    monkeypatch.setattr(web_ui, "api_job_leave",
+                        _guard("api_job_leave", {"ok": True}))
+    monkeypatch.setattr(web_ui, "api_job_vnc",
+                        _guard("api_job_vnc", {"ok": True}))
+
+    jid = _mk_job(status="scheduled")
+    web.post("/presets/add", data={"title": "T", "meeting_link": "123456789"},
+             follow_redirects=False)
+    web.post("/presets/1/delete", follow_redirects=False)
+    web.post("/jobs/create", data={"preset_id": "1"}, follow_redirects=False)
+    web.post(f"/jobs/{jid}/cancel", follow_redirects=False)
+    web.post(f"/jobs/{jid}/rename", data={"topic": "new"}, follow_redirects=False)
+    web.post(f"/jobs/{jid}/update", data={"meeting_link": "123456789"},
+             follow_redirects=False)
+    web.post(f"/jobs/{jid}/delete", follow_redirects=False)
+    web.post(f"/jobs/{jid}/leave", follow_redirects=False)
+    web.post(f"/jobs/{jid}/vnc", follow_redirects=False)
+
+    expected = {"add_preset", "delete_preset", "get_preset_join", "create_job",
+                "cancel_job", "rename_job", "update_job", "delete_job",
+                "api_job_leave", "api_job_vnc"}
+    assert set(on_loop) == expected, f"не все хендлеры дернули свои функции: {set(on_loop)}"
+    stuck = [k for k, v in on_loop.items() if v]
+    assert not stuck, f"синхронные вызовы на event loop: {stuck}"

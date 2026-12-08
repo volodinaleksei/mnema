@@ -94,13 +94,17 @@ _MACROS = """
 {% endfor %}</table>
 {%- endmacro %}
 
-{% macro button(label, url, color='#2e6fd8') -%}
-{% if url %}<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top:18px;">
-<tr><td align="center" bgcolor="{{ color }}" style="border-radius:6px;">
+{% macro button_cell(label, url, color) -%}
+<td align="center" bgcolor="{{ color }}" style="border-radius:6px;">
 <!--[if mso]><a href="{{ url }}" style="text-decoration:none;"><![endif]-->
 <a href="{{ url }}" style="display:inline-block;background-color:{{ color }};color:#ffffff;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:bold;text-decoration:none;padding:12px 24px;border-radius:6px;mso-padding-alt:0;" bgcolor="{{ color }}">{{ label }}</a>
 <!--[if mso]></a><![endif]-->
-</td></tr>
+</td>
+{%- endmacro %}
+
+{% macro button(label, url, color='#2e6fd8') -%}
+{% if url %}<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top:18px;">
+<tr>{{ button_cell(label, url, color) }}</tr>
 </table>{% endif %}
 {%- endmacro %}
 
@@ -109,11 +113,7 @@ _MACROS = """
 {% for it in items %}{% if it[1] %}{% set _ = shown.append(it) %}{% endif %}{% endfor %}
 {% if shown %}<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top:24px;">
 <tr>
-{% for label, url, color in shown %}<td align="center" bgcolor="{{ color }}" style="border-radius:6px;">
-<!--[if mso]><a href="{{ url }}" style="text-decoration:none;"><![endif]-->
-<a href="{{ url }}" style="display:inline-block;background-color:{{ color }};color:#ffffff;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:bold;text-decoration:none;padding:12px 24px;border-radius:6px;mso-padding-alt:0;" bgcolor="{{ color }}">{{ label }}</a>
-<!--[if mso]></a><![endif]-->
-</td>{% if not loop.last %}<td style="width:12px;font-size:0;line-height:0;">&nbsp;</td>{% endif %}{% endfor %}
+{% for label, url, color in shown %}{{ button_cell(label, url, color) }}{% if not loop.last %}<td style="width:12px;font-size:0;line-height:0;">&nbsp;</td>{% endif %}{% endfor %}
 </tr>
 </table>{% endif %}
 {%- endmacro %}

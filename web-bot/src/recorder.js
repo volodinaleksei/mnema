@@ -138,280 +138,301 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
   const fakeArgs = ["--use-fake-device-for-media-stream"];
   if (silenceWav) fakeArgs.push(`--use-file-for-fake-audio-capture=${silenceWav}`);
 
-  const ctx = await chromium.launchPersistentContext(profileDir, {
-    headless: !(vnc || cfg.headful),
-    env: vnc ? { ...process.env, DISPLAY: vnc.display } : process.env,
-    args: [
-      ...fakeArgs,
-      "--use-fake-ui-for-media-stream",
-      "--autoplay-policy=no-user-gesture-required",
-      // контейнер работает от непривилегированного mnema (аудит 12.2026):
-      // без setuid-sandbox chromium в docker требует --no-sandbox
-      "--no-sandbox",
-      // аудит 12.2026 (H7): /dev/shm в docker по умолчанию 64 MiB, Chromium
-      // использует его под медиаканалы WebRTC — при исчерпании «Target
-      // crashed»/SIGBUS роняют боевые рекордеры (setup-браузер в
-      // vnc_manager.js был защищён этим флагом с самого начала). С флагом
-      // shared memory идёт через /tmp; shm_size в compose — второй эшелон.
-      "--disable-dev-shm-usage",
-    ],
-    permissions: ["microphone"],
-    viewport: { width: 1280, height: 800 },
-  });
-  const page = await ctx.newPage();
-
-  const state = {
-    stopRequested: false, stopReason: null, reloads: 0, joinedAt: null,
-    lastChunksTs: Date.now(), lastSoundTs: Date.now(),
-    lastNavTs: Date.now(), chunksSaved: 0, vnc, endAtMs: null,
-    jobId, confirmAskedTs: null, silenceAlerted: false, browserTotal: {},
-    wrongPasswordSeen: false,
-  };
-  holder.requestStop = (reason) => {
-    state.stopRequested = true;
-    state.stopReason = reason || "stop";
-  };
-  // stop мог прийти во время запуска браузера (requestStop ещё не был
-  // назначен) — сообщение останавливать не должно пропасть
-  if (holder.pendingStop) {
-    state.stopRequested = true;
-    state.stopReason = holder.pendingStop;
-  }
-
-  // Если безмолвный WAV создать не удалось, fake-микрофон Chrome бипает —
-  // такую дорожку нельзя подмешивать к каналу участников (иначе слышны
-  // щелчки). Флаг читает in-page пайплайн при getUserMedia.
-  await page.addInitScript((micAudible) => {
-    window.__mnemaMicAudible = micAudible;
-  }, !!silenceWav);
-  await page.addInitScript(INIT_SCRIPT);
-
-  // --- выкачивание чанков каждые N с (FT-1). Оконный протокол:
-  //     окно 0 (до arma, приветствие) ВЫТРАСЫВАЕТСЯ; каждый следующий хлопнул
-  //     окно W>=1 (фрейм x окно) пишется в raw.<n>_w<W>.webm эпоха = Date.now
-  //     реального rec.start() (running AudioContext + anchor-blip 17.5k 8 ms в
-  //     начале). На finalize окна сравниваются adelay+amix — без atrim-ов по
-  //     ложным эпохам, которые съедали начало фраз.
-  //     Чанки с absolute-offset + ack: на диск пишется в точное место;
-  //     при ошибке записи чанки остаются в памяти страницы до повторной
-  //     попытки (не теряются), пропуск по памяти заливается нулями.
-  const MIN_FREE_BYTES = cfg.minFreeDiskBytes;
-  let diskLowAlerted = false;
-  function freeBytes() {
-    try {
-      const s = fs.statfsSync(jobDir);
-      return s.bavail * s.bsize;
-    } catch { return Infinity; }
-  }
-  let recording = false;
+  // Аудит 12.2026 (H7): запуск браузера, создание страницы, init-скрипты и
+  // flushTimer жили ДО try/finally — при сбое старта (OOM-kill, битый
+  // профиль, ошибка CDP) ctx.close() и удаление fallback-профиля не
+  // выполнялись: на каждый неудачный запуск оставалось висящее дерево
+  // Chromium и каталог headless-<id> (для headless pkill по профилю тоже
+  // не срабатывал — vnc null). Весь запуск теперь в одном finally вместе
+  // с самой записью.
+  let ctx = null;
+  let flushTimer = null;
   const frameFiles = new Map(); // `${fr}|${docId}|w<W>` -> {n, p, fd, bytes, acked, epochMs}
-  let frameSeq = 0;
   // docId (nonce JS-документа страницы) обязателен в ключе: Zoom перезагружает
   // свой фрейм внутри страницы (job 16: на ~13-й минуте); новый контекст по
   // re-arm снова открывал окно 1, но Node по прежнему ключу url|w1 дописывал
   // второй webm-поток в тот же fd — склейка двух EBML-потоков, декдер терял
   // чтение на шве (~13 мин из 2ч18м, job 16). Смена docId = новый сегмент-файл.
-  const ensureSegFor = (fr, w, docId) => {
-    const key = segKey(fr.url(), fr.name(), docId, w);
-    let rec = frameFiles.get(key);
-    if (!rec) {
-      const n = frameSeq++;
-      const p = path.join(jobDir, `raw.${n}_w${w}.webm`);
-      rec = { n, key, p, fd: fs.openSync(p, "w"), bytes: 0, acked: 0 };
-      frameFiles.set(key, rec);
+  let cleanedUp = false;
+  const cleanupAll = async () => {
+    if (cleanedUp) return; // идемпотентно: вызов из обоих путей завершения
+    cleanedUp = true;
+    clearInterval(flushTimer);
+    for (const rec of frameFiles.values()) { try { fs.closeSync(rec.fd); } catch { /* already */ } }
+    if (ctx) await cleanupContext(ctx, jobId, cfg, onEvent);
+    if (!vnc && profileDir !== cfg.zoomProfileDir) {
+      // копия fallback-профиля больше не нужна (менеджер слотов не создавался)
+      try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch { /* нет */ }
     }
-    return rec;
   };
-  // Запишет вход окна (b64 или gap) в его точное место континуально за
-  // rec.acked; возврат новый rec.acked. Бросает при ошибке диска —
-  // вызывающий тогда не акает эту границу.
-  const writeEntry = (rec, e) => {
-    // регион в окно: [e.off, e.off+len). b64-писание — через chunkWritePlan
-    // (пропуск перед ним заливается нулями, overlap отсекается);
-    // gap — просто заливаем всё, чего не хватает до конца региона.
-    const total = e.off + e.len;
-    if (rec.acked >= total) return rec.acked; // уже на диске (повторный drain)
-    let zerosBytes = 0;
-    let payload = Buffer.alloc(0);
-    if (e.gap) {
-      zerosBytes = total - rec.acked;
-    } else {
-      const plan = chunkWritePlan(rec.acked, e.off, e.len);
-      if (!plan) return rec.acked;
-      zerosBytes = plan.zeros;
-      if (e.b64) payload = Buffer.from(e.b64, "base64").subarray(plan.sliceFrom);
+  try {
+    ctx = await chromium.launchPersistentContext(profileDir, {
+      headless: !(vnc || cfg.headful),
+      env: vnc ? { ...process.env, DISPLAY: vnc.display } : process.env,
+      args: [
+        ...fakeArgs,
+        "--use-fake-ui-for-media-stream",
+        "--autoplay-policy=no-user-gesture-required",
+        // контейнер работает от непривилегированного mnema (аудит 12.2026):
+        // без setuid-sandbox chromium в docker требует --no-sandbox
+        "--no-sandbox",
+        // аудит 12.2026 (H7): /dev/shm в docker по умолчанию 64 MiB, Chromium
+        // использует его под медиаканалы WebRTC — при исчерпании «Target
+        // crashed»/SIGBUS роняют боевые рекордеры (setup-браузер в
+        // vnc_manager.js был защищён этим флагом с самого начала). С флагом
+        // shared memory идёт через /tmp; shm_size в compose — второй эшелон.
+        "--disable-dev-shm-usage",
+      ],
+      permissions: ["microphone"],
+      viewport: { width: 1280, height: 800 },
+    });
+    const page = await ctx.newPage();
+
+    const state = {
+      stopRequested: false, stopReason: null, reloads: 0, joinedAt: null,
+      lastChunksTs: Date.now(), lastSoundTs: Date.now(),
+      lastNavTs: Date.now(), chunksSaved: 0, vnc, endAtMs: null,
+      jobId, confirmAskedTs: null, silenceAlerted: false, browserTotal: {},
+      wrongPasswordSeen: false,
+    };
+    holder.requestStop = (reason) => {
+      state.stopRequested = true;
+      state.stopReason = reason || "stop";
+    };
+    // stop мог прийти во время запуска браузера (requestStop ещё не был
+    // назначен) — сообщение останавливать не должно пропасть
+    if (holder.pendingStop) {
+      state.stopRequested = true;
+      state.stopReason = holder.pendingStop;
     }
-    if (zerosBytes > 0) writeAllSync(rec.fd, Buffer.alloc(zerosBytes), rec.acked);
-    if (payload.length > 0) writeAllSync(rec.fd, payload, rec.acked + zerosBytes);
-    const added = zerosBytes + payload.length;
-    rec.acked += added;
-    rec.bytes += added;
-    state.chunksSaved += added;
-    if (e.gap && zerosBytes > 0 && !rec.gapAlerted) {
-      rec.gapAlerted = true;
-      onEvent(EVENT.ERROR, `в ${path.basename(rec.p)} залит пропуск ${zerosBytes} б: страница потеряла чанки из памяти (не записанными на диск раньше) — в этом месте аудио нет`);
+
+    // Если безмолвный WAV создать не удалось, fake-микрофон Chrome бипает —
+    // такую дорожку нельзя подмешивать к каналу участников (иначе слышны
+    // щелчки). Флаг читает in-page пайплайн при getUserMedia.
+    await page.addInitScript((micAudible) => {
+      window.__mnemaMicAudible = micAudible;
+    }, !!silenceWav);
+    await page.addInitScript(INIT_SCRIPT);
+
+    // --- выкачивание чанков каждые N с (FT-1). Оконный протокол:
+    //     окно 0 (до arma, приветствие) ВЫТРАСЫВАЕТСЯ; каждый следующий хлопнул
+    //     окно W>=1 (фрейм x окно) пишется в raw.<n>_w<W>.webm эпоха = Date.now
+    //     реального rec.start() (running AudioContext + anchor-blip 17.5k 8 ms в
+    //     начале). На finalize окна сравниваются adelay+amix — без atrim-ов по
+    //     ложным эпохам, которые съедали начало фраз.
+    //     Чанки с absolute-offset + ack: на диск пишется в точное место;
+    //     при ошибке записи чанки остаются в памяти страницы до повторной
+    //     попытки (не теряются), пропуск по памяти заливается нулями.
+    const MIN_FREE_BYTES = cfg.minFreeDiskBytes;
+    let diskLowAlerted = false;
+    function freeBytes() {
+      try {
+        const s = fs.statfsSync(jobDir);
+        return s.bavail * s.bsize;
+      } catch { return Infinity; }
     }
-    return rec.acked;
-  };
-  let flushing = false;
-  const flushTimer = setInterval(async () => {
-    if (!recording) return;
-    // re-entrancy: если предыдущий flush ещё идёт (много фреймов,
-    // большой payload, занятая страница) — пропустить тик, а не дренить
-    // те же неаканные чанки параллельно (двойная CDP-сериализация,
-    // сгоны ack-границ, дубли в chunksSaved)
-    if (flushing) return;
-    flushing = true;
-    let gotAny = false;
-    try {
-      let tracks = 0;
-      const statuses = await Promise.all(page.frames().map(async (fr) => {
-        const st = await withTimeout(fr.evaluate(() => {
-          // после reload новый контекст не armed — re-arm (окно 1 с новой эпохой)
-          if (window.__mnemaDrain && !window.__mnemaGlobalArm && window.__mnemaArm) {
-            try { window.__mnemaArm(); } catch (e) { /* */ }
-          }
-          if (!window.__mnemaDrain) return null;
-          // самодиагностика: MediaRecorder умер/AudioContext заснул — оживляем
-          // до выкачки, чтобы этой же папкой не пропало больше
-          let revived = false;
-          try { revived = !!(window.__mnemaReviveIfStalled && window.__mnemaReviveIfStalled()); }
-          catch (e) { /* */ }
-          const d = window.__mnemaDrain();
-          const s = window.__mnemaStatus ? window.__mnemaStatus() : {};
-          return { d, s, revived };
-        }), EVAL_TIMEOUT_MS, "flush").catch(() => null);
-        return { fr, st };
-      }));
-      for (const { fr, st } of statuses) {
-        if (!st || !st.d || !st.d.wins) continue;
-        if (st.revived) {
-          // rate-limit: если revive не может оживить пайплайн (ctx в вечном
-          // resume) — не спамить каждый flush
-          const dk = `${fr.url()}|${st.d.docId || ""}`;
-          const last = (flushTimer.revivedTs = flushTimer.revivedTs || new Map()).get(dk) || 0;
-          if (Date.now() - last > 120000) {
-            flushTimer.revivedTs.set(dk, Date.now());
-            onEvent("recorder_revived", "MediaRecorder/AudioContext были мертвы — попытка рестарта записи");
-          }
-        }
-        if (st.s && (st.s.unackedBytes || 0) > 16_000_000 && flushTimer.unAcked !== 1) {
-          flushTimer.unAcked = 1;
-          onEvent(EVENT.ERROR, `в памяти страницы ${Math.round(st.s.unackedBytes / 1e6)} МБ незаписанного аудио — диск недоступен?`);
-        } else if (st.s && (st.s.unackedBytes || 0) < 4_000_000) {
-          flushTimer.unAcked = 0;
-        }
-        // сколько вбросила страница (накопительно с загрузки документа) — для
-        // сверки с записанными байтами в finalize (потери между drain-ами)
-        if (st.d.total) state.browserTotal[`${fr.url()}|${st.d.docId || ""}`] = st.d.total;
-        for (const [wStr, entries] of Object.entries(st.d.wins)) {
-          const w = parseInt(wStr, 10);
-          if (!w || !entries || !entries.length) continue; // окно 0 (pre-arm) - в корзинку
-          const rec = ensureSegFor(fr, w, st.d.docId);
-          if (rec.epochMs === undefined)
-            rec.epochMs = (st.d.epochs && st.d.epochs[w]) || Date.now();
-          let ackTo = 0, err = null;
-          for (const e of entries) {
-            try {
-              ackTo = writeEntry(rec, e);
-              gotAny = true;
-            } catch (e2) {
-              err = e2;
-              break; // это окно в этом flush-е дальше не пишем; чанки остаются в памяти
+    let recording = false;
+    let frameSeq = 0;
+    const ensureSegFor = (fr, w, docId) => {
+      const key = segKey(fr.url(), fr.name(), docId, w);
+      let rec = frameFiles.get(key);
+      if (!rec) {
+        const n = frameSeq++;
+        const p = path.join(jobDir, `raw.${n}_w${w}.webm`);
+        rec = { n, key, p, fd: fs.openSync(p, "w"), bytes: 0, acked: 0 };
+        frameFiles.set(key, rec);
+      }
+      return rec;
+    };
+    // Запишет вход окна (b64 или gap) в его точное место континуально за
+    // rec.acked; возврат новый rec.acked. Бросает при ошибке диска —
+    // вызывающий тогда не акает эту границу.
+    const writeEntry = (rec, e) => {
+      // регион в окно: [e.off, e.off+len). b64-писание — через chunkWritePlan
+      // (пропуск перед ним заливается нулями, overlap отсекается);
+      // gap — просто заливаем всё, чего не хватает до конца региона.
+      const total = e.off + e.len;
+      if (rec.acked >= total) return rec.acked; // уже на диске (повторный drain)
+      let zerosBytes = 0;
+      let payload = Buffer.alloc(0);
+      if (e.gap) {
+        zerosBytes = total - rec.acked;
+      } else {
+        const plan = chunkWritePlan(rec.acked, e.off, e.len);
+        if (!plan) return rec.acked;
+        zerosBytes = plan.zeros;
+        if (e.b64) payload = Buffer.from(e.b64, "base64").subarray(plan.sliceFrom);
+      }
+      if (zerosBytes > 0) writeAllSync(rec.fd, Buffer.alloc(zerosBytes), rec.acked);
+      if (payload.length > 0) writeAllSync(rec.fd, payload, rec.acked + zerosBytes);
+      const added = zerosBytes + payload.length;
+      rec.acked += added;
+      rec.bytes += added;
+      state.chunksSaved += added;
+      if (e.gap && zerosBytes > 0 && !rec.gapAlerted) {
+        rec.gapAlerted = true;
+        onEvent(EVENT.ERROR, `в ${path.basename(rec.p)} залит пропуск ${zerosBytes} б: страница потеряла чанки из памяти (не записанными на диск раньше) — в этом месте аудио нет`);
+      }
+      return rec.acked;
+    };
+    let flushing = false;
+    flushTimer = setInterval(async () => {
+      if (!recording) return;
+      // re-entrancy: если предыдущий flush ещё идёт (много фреймов,
+      // большой payload, занятая страница) — пропустить тик, а не дренить
+      // те же неаканные чанки параллельно (двойная CDP-сериализация,
+      // сгоны ack-границ, дубли в chunksSaved)
+      if (flushing) return;
+      flushing = true;
+      let gotAny = false;
+      try {
+        let tracks = 0;
+        const statuses = await Promise.all(page.frames().map(async (fr) => {
+          const st = await withTimeout(fr.evaluate(() => {
+            // после reload новый контекст не armed — re-arm (окно 1 с новой эпохой)
+            if (window.__mnemaDrain && !window.__mnemaGlobalArm && window.__mnemaArm) {
+              try { window.__mnemaArm(); } catch (e) { /* */ }
+            }
+            if (!window.__mnemaDrain) return null;
+            // самодиагностика: MediaRecorder умер/AudioContext заснул — оживляем
+            // до выкачки, чтобы этой же папкой не пропало больше
+            let revived = false;
+            try { revived = !!(window.__mnemaReviveIfStalled && window.__mnemaReviveIfStalled()); }
+            catch (e) { /* */ }
+            const d = window.__mnemaDrain();
+            const s = window.__mnemaStatus ? window.__mnemaStatus() : {};
+            return { d, s, revived };
+          }), EVAL_TIMEOUT_MS, "flush").catch(() => null);
+          return { fr, st };
+        }));
+        for (const { fr, st } of statuses) {
+          if (!st || !st.d || !st.d.wins) continue;
+          if (st.revived) {
+            // rate-limit: если revive не может оживить пайплайн (ctx в вечном
+            // resume) — не спамить каждый flush
+            const dk = `${fr.url()}|${st.d.docId || ""}`;
+            const last = (flushTimer.revivedTs = flushTimer.revivedTs || new Map()).get(dk) || 0;
+            if (Date.now() - last > 120000) {
+              flushTimer.revivedTs.set(dk, Date.now());
+              onEvent("recorder_revived", "MediaRecorder/AudioContext были мертвы — попытка рестарта записи");
             }
           }
-          // ack только успешно записанное; в случае ошибки страница
-          // хранит остальное до следующего flush-а
-          try {
-            await withTimeout(fr.evaluate(({ w, upTo }) => {
-              try { window.__mnemaAck && window.__mnemaAck({ [w]: upTo }); } catch (e) { /* */ }
-            }, { w, upTo: ackTo }), ACK_TIMEOUT_MS, "ack").catch(() => {});
-          } catch { /* */ }
-          if (err) {
-            onEvent(EVENT.ERROR, `запись ${path.basename(rec.p)}: ${err.message.slice(0, 140)} — чанки остаются в памяти страницы`);
+          if (st.s && (st.s.unackedBytes || 0) > 16_000_000 && flushTimer.unAcked !== 1) {
+            flushTimer.unAcked = 1;
+            onEvent(EVENT.ERROR, `в памяти страницы ${Math.round(st.s.unackedBytes / 1e6)} МБ незаписанного аудио — диск недоступен?`);
+          } else if (st.s && (st.s.unackedBytes || 0) < 4_000_000) {
+            flushTimer.unAcked = 0;
           }
+          // сколько вбросила страница (накопительно с загрузки документа) — для
+          // сверки с записанными байтами в finalize (потери между drain-ами)
+          if (st.d.total) state.browserTotal[`${fr.url()}|${st.d.docId || ""}`] = st.d.total;
+          for (const [wStr, entries] of Object.entries(st.d.wins)) {
+            const w = parseInt(wStr, 10);
+            if (!w || !entries || !entries.length) continue; // окно 0 (pre-arm) - в корзинку
+            const rec = ensureSegFor(fr, w, st.d.docId);
+            if (rec.epochMs === undefined)
+              rec.epochMs = (st.d.epochs && st.d.epochs[w]) || Date.now();
+            let ackTo = 0, err = null;
+            for (const e of entries) {
+              try {
+                ackTo = writeEntry(rec, e);
+                gotAny = true;
+              } catch (e2) {
+                err = e2;
+                break; // это окно в этом flush-е дальше не пишем; чанки остаются в памяти
+              }
+            }
+            // ack только успешно записанное; в случае ошибки страница
+            // хранит остальное до следующего flush-а
+            try {
+              await withTimeout(fr.evaluate(({ w, upTo }) => {
+                try { window.__mnemaAck && window.__mnemaAck({ [w]: upTo }); } catch (e) { /* */ }
+              }, { w, upTo: ackTo }), ACK_TIMEOUT_MS, "ack").catch(() => {});
+            } catch { /* */ }
+            if (err) {
+              onEvent(EVENT.ERROR, `запись ${path.basename(rec.p)}: ${err.message.slice(0, 140)} — чанки остаются в памяти страницы`);
+            }
+          }
+          if (st.s && st.s.tracks > tracks) tracks = st.s.tracks;
         }
-        if (st.s && st.s.tracks > tracks) tracks = st.s.tracks;
+        if (gotAny) state.lastChunksTs = Date.now();
+        state.liveTracks = tracks;
+        const free = freeBytes();
+        if (free < MIN_FREE_BYTES) {
+          if (!diskLowAlerted) {
+            diskLowAlerted = true;
+            onEvent(EVENT.ERROR, `свободно на томе записи ${Math.round(free / 1e6)} МБ (< ${Math.round(MIN_FREE_BYTES / 1e6)}) — запись вот-вот упадёт, освободите /data`);
+            fetch(`${process.env.API_URL || "http://api:8000"}/api/alert`, {
+              method: "POST", headers: apiHeaders(),
+              signal: AbortSignal.timeout(API_TIMEOUT),
+              body: JSON.stringify({ subject: "Диск web-bot почти заполнен",
+                body: `Осталось ${Math.round(free / 1e6)} МБ на томе /data. Запись встреч останавливается при переполнении — очистите архив задач.`,
+                dedup_key: "disk_low" }),
+            }).catch(() => {});
+          }
+        } else if (free > MIN_FREE_BYTES * 2) diskLowAlerted = false;
+        if (tracks > 0 && (flushTimer.counter = (flushTimer.counter || 0) + 1) % 6 === 0)
+          onEvent(EVENT.TRACK_ADDED, `активных дорожек: ${tracks}`);
+        if (gotAny && (flushTimer.saved = (flushTimer.saved || 0) + 1) % 12 === 0)
+          onEvent(EVENT.CHUNKS_SAVED, `сохранено байт: ${state.chunksSaved}`);
+      } catch (e) {
+        onEvent(EVENT.ERROR, `flush: ${e.message}`);
+      } finally {
+        flushing = false;
       }
-      if (gotAny) state.lastChunksTs = Date.now();
-      state.liveTracks = tracks;
-      const free = freeBytes();
-      if (free < MIN_FREE_BYTES) {
-        if (!diskLowAlerted) {
-          diskLowAlerted = true;
-          onEvent(EVENT.ERROR, `свободно на томе записи ${Math.round(free / 1e6)} МБ (< ${Math.round(MIN_FREE_BYTES / 1e6)}) — запись вот-вот упадёт, освободите /data`);
-          fetch(`${process.env.API_URL || "http://api:8000"}/api/alert`, {
-            method: "POST", headers: apiHeaders(),
-            signal: AbortSignal.timeout(API_TIMEOUT),
-            body: JSON.stringify({ subject: "Диск web-bot почти заполнен",
-              body: `Осталось ${Math.round(free / 1e6)} МБ на томе /data. Запись встреч останавливается при переполнении — очистите архив задач.`,
-              dedup_key: "disk_low" }),
-          }).catch(() => {});
-        }
-      } else if (free > MIN_FREE_BYTES * 2) diskLowAlerted = false;
-      if (tracks > 0 && (flushTimer.counter = (flushTimer.counter || 0) + 1) % 6 === 0)
-        onEvent(EVENT.TRACK_ADDED, `активных дорожек: ${tracks}`);
-      if (gotAny && (flushTimer.saved = (flushTimer.saved || 0) + 1) % 12 === 0)
-        onEvent(EVENT.CHUNKS_SAVED, `сохранено байт: ${state.chunksSaved}`);
-    } catch (e) {
-      onEvent(EVENT.ERROR, `flush: ${e.message}`);
-    } finally {
-      flushing = false;
-    }
-  }, cfg.chunkFlushMs);
+    }, cfg.chunkFlushMs);
 
-  // Отдача накопленного из всех пайплайнов на диск (route по окнам, окно 0 в
-  // корзинку). Идемпотентно: повторный drain без ack даёт те же чанки.
-  async function drainAllFrames() {
-    let got = false;
-    for (const fr of page.frames()) {
-      try {
-        const d = await withTimeout(fr.evaluate(() =>
-          window.__mnemaDrain ? window.__mnemaDrain() : null),
-          EVAL_TIMEOUT_MS, "drain").catch(() => null);
-        if (!d || !d.wins) continue;
-        for (const [wStr, entries] of Object.entries(d.wins)) {
-          const w = parseInt(wStr, 10);
-          if (!w || !entries || !entries.length) continue;
-          const rec = ensureSegFor(fr, w, d.docId);
-          if (rec.epochMs === undefined)
-            rec.epochMs = (d.epochs && d.epochs[w]) || Date.now();
-          let ackTo = 0;
-          for (const e of entries) {
-            try { ackTo = writeEntry(rec, e); got = true; } catch { break; }
+    // Отдача накопленного из всех пайплайнов на диск (route по окнам, окно 0 в
+    // корзинку). Идемпотентно: повторный drain без ack даёт те же чанки.
+    async function drainAllFrames() {
+      let got = false;
+      for (const fr of page.frames()) {
+        try {
+          const d = await withTimeout(fr.evaluate(() =>
+            window.__mnemaDrain ? window.__mnemaDrain() : null),
+            EVAL_TIMEOUT_MS, "drain").catch(() => null);
+          if (!d || !d.wins) continue;
+          for (const [wStr, entries] of Object.entries(d.wins)) {
+            const w = parseInt(wStr, 10);
+            if (!w || !entries || !entries.length) continue;
+            const rec = ensureSegFor(fr, w, d.docId);
+            if (rec.epochMs === undefined)
+              rec.epochMs = (d.epochs && d.epochs[w]) || Date.now();
+            let ackTo = 0;
+            for (const e of entries) {
+              try { ackTo = writeEntry(rec, e); got = true; } catch { break; }
+            }
+            await withTimeout(fr.evaluate(({ w: wN, upTo }) => {
+              try { window.__mnemaAck && window.__mnemaAck({ [wN]: upTo }); } catch (e) { /* */ }
+            }, { w, upTo: ackTo }), ACK_TIMEOUT_MS, "ack").catch(() => {});
           }
-          await withTimeout(fr.evaluate(({ w: wN, upTo }) => {
-            try { window.__mnemaAck && window.__mnemaAck({ [wN]: upTo }); } catch (e) { /* */ }
-          }, { w, upTo: ackTo }), ACK_TIMEOUT_MS, "ack").catch(() => {});
-        }
-      } catch { /* страница уже могла утонуть */ }
+        } catch { /* страница уже могла утонуть */ }
+      }
+      if (got) state.lastChunksTs = Date.now();
+      return got;
     }
-    if (got) state.lastChunksTs = Date.now();
-    return got;
-  }
 
-  // Перед graceful-выходом: штатно остановить MediaRecorder (rec.stop()
-  // сбрасывает накопленный last-chunk в ondataavailable) и сдренить на диск,
-  // пока страница Zoom ещё жива. Иначе Leave обрывает поток на полуслове
-  // (нечитаемый хвост последнего raw.<n>_w<W>.webm), а native teardown
-  // mediastream под живым MediaRecorder/AudioContext ронял node в libc
-  // (job 41/44: SIGSEGV за 0.3 s после «ручное запрещение»).
-  state.stopRecorders = async function () {
-    if (state.recordersStopped) return; // повтор безопасен и бесплатен
-    state.recordersStopped = true;
-    // маркер и для новых документов: если Zoom перегрузит фрейм во время
-    // выхода, новый пайплайн рождается уже остановленным
-    await page.addInitScript(() => { window.__mnemaStopped = true; }).catch(() => {});
-    await Promise.allSettled(page.frames().map((fr) =>
-      withTimeout(fr.evaluate(() => {
-        try { window.__mnemaStopAll && window.__mnemaStopAll(); } catch (e) { /* */ }
-      }), STOP_EVAL_TIMEOUT_MS, "stopAll").catch(() => {})));
-    // досборка b64 последнего чанка (arrayBuffer()->then асинхронна)
-    await new Promise((r) => setTimeout(r, 1500));
-    await drainAllFrames();
-  };
+    // Перед graceful-выходом: штатно остановить MediaRecorder (rec.stop()
+    // сбрасывает накопленный last-chunk в ondataavailable) и сдренить на диск,
+    // пока страница Zoom ещё жива. Иначе Leave обрывает поток на полуслове
+    // (нечитаемый хвост последнего raw.<n>_w<W>.webm), а native teardown
+    // mediastream под живым MediaRecorder/AudioContext ронял node в libc
+    // (job 41/44: SIGSEGV за 0.3 s после «ручное запрещение»).
+    state.stopRecorders = async function () {
+      if (state.recordersStopped) return; // повтор безопасен и бесплатен
+      state.recordersStopped = true;
+      // маркер и для новых документов: если Zoom перегрузит фрейм во время
+      // выхода, новый пайплайн рождается уже остановленным
+      await page.addInitScript(() => { window.__mnemaStopped = true; }).catch(() => {});
+      await Promise.allSettled(page.frames().map((fr) =>
+        withTimeout(fr.evaluate(() => {
+          try { window.__mnemaStopAll && window.__mnemaStopAll(); } catch (e) { /* */ }
+        }), STOP_EVAL_TIMEOUT_MS, "stopAll").catch(() => {})));
+      // досборка b64 последнего чанка (arrayBuffer()->then асинхронна)
+      await new Promise((r) => setTimeout(r, 1500));
+      await drainAllFrames();
+    };
 
-  try {
     const attemptRes = await joinMeeting(page, cfg, state, onEvent, jobId);
     if (!attemptRes.ok) {
       const screenshot_path = await captureFailureShot(page, jobId, cfg);
@@ -489,13 +510,7 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     for (const rec of segs) { try { fs.closeSync(rec.fd); } catch { /* */ } }
     return finalize(jobId, segs, webmPath, wavPath, mp3Path, state, end, onEvent);
   } finally {
-    clearInterval(flushTimer);
-    for (const rec of frameFiles.values()) { try { fs.closeSync(rec.fd); } catch { /* already */ } }
-    await cleanupContext(ctx, jobId, cfg, onEvent);
-    if (!vnc && profileDir !== cfg.zoomProfileDir) {
-      // копия fallback-профиля больше не нужна (менеджер слотов не создавался)
-      try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch { /* нет */ }
-    }
+    await cleanupAll();
   }
 }
 

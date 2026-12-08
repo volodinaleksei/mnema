@@ -703,6 +703,94 @@ def test_trim_straddler_also_trims_asr_json_and_text(env):
         assert seg.text == "first"
 
 
+def _mk_straddle_words(asr_json, text, end=100.0):
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, Segment
+    with get_session() as s:
+        job = Job(topic="StraddleWords", status="processing")
+        s.add(job)
+        s.flush()
+        s.add(Segment(job_id=job.id, t_start=0.0, t_end=end,
+                      text=text, asr_json=asr_json))
+        jid = job.id
+        s.commit()
+    return jid
+
+
+def test_trim_straddler_cuts_words_and_text_by_w_key(env):
+    """Аудит 12.2026 (H4): слова части лежат под ключом "w" (как пишет
+    asr_client), а не "words" — по "words" ветка резки была мёртвой, и
+    текст straddling-части выходил за границу в протокол родителя."""
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Segment
+
+    jid = _mk_straddle_words(
+        [{"s": 0.0, "e": 40.0, "t": "alpha beta",
+          "w": [{"s": 0.0, "e": 1.0, "t": "alpha"},
+                {"s": 1.0, "e": 2.0, "t": "beta"}]},
+         {"s": 30.0, "e": 100.0, "t": "gamma delta",
+          "w": [{"s": 30.0, "e": 31.0, "t": "gamma"},
+                {"s": 45.0, "e": 46.0, "t": "delta"}]}],
+        text="alpha beta gamma delta")
+    with get_session() as s:
+        sp._trim_straddlers(s, jid, 40.0)
+        s.commit()
+    with get_session() as s:
+        seg = s.query(Segment).filter_by(job_id=jid).one()
+        assert seg.t_end == 40.0
+        kept = seg.asr_json
+        assert [p["t"] for p in kept] == ["alpha beta", "gamma"]
+        assert kept[1]["w"] == [{"s": 30.0, "e": 31.0, "t": "gamma"}]
+        assert seg.text == "alpha beta gamma"
+
+
+def test_trim_straddler_drops_text_when_all_words_after_boundary(env):
+    """Все слова straddling-части после границы: текст целиком принадлежит
+    потомку — в родителе остаётся пустая часть, seg.text без её вклада."""
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Segment
+
+    jid = _mk_straddle_words(
+        [{"s": 0.0, "e": 40.0, "t": "alpha",
+          "w": [{"s": 0.0, "e": 1.0, "t": "alpha"}]},
+         {"s": 30.0, "e": 100.0, "t": "gamma delta",
+          "w": [{"s": 45.0, "e": 46.0, "t": "gamma"},
+                {"s": 60.0, "e": 61.0, "t": "delta"}]}],
+        text="alpha gamma delta")
+    with get_session() as s:
+        sp._trim_straddlers(s, jid, 40.0)
+        s.commit()
+    with get_session() as s:
+        seg = s.query(Segment).filter_by(job_id=jid).one()
+        kept = seg.asr_json
+        assert [p["t"] for p in kept] == ["alpha", ""]
+        assert "w" not in kept[1]
+        assert seg.text == "alpha"
+
+
+def test_trim_straddler_without_words_keeps_part_text(env):
+    """Часть без пословных таймстампов: текст точно не обрезается —
+    остаётся как есть (part-level усечение по-прежнему работает)."""
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Segment
+
+    jid = _mk_straddle_words(
+        [{"s": 0.0, "e": 40.0, "t": "alpha"},
+         {"s": 30.0, "e": 100.0, "t": "gamma delta"}],
+        text="alpha gamma delta")
+    with get_session() as s:
+        sp._trim_straddlers(s, jid, 40.0)
+        s.commit()
+    with get_session() as s:
+        seg = s.query(Segment).filter_by(job_id=jid).one()
+        assert seg.t_end == 40.0
+        assert [p["t"] for p in seg.asr_json] == ["alpha", "gamma delta"]
+        assert seg.text == "alpha gamma delta"
+
+
 def _mk_job_straddle(topic: str = "Планёрка"):
     """30 сегментов по 120 с; сегмент 14 удлинён до 2100 и пересекает границу,
     к которой пришёллись кандидаты 1910 -> 1920 (snap внутри речи не нужен:

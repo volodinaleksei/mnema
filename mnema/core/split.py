@@ -486,7 +486,12 @@ def _trim_straddlers(s, job_id: int, b: float) -> None:
     аудио части (хвост слышен потомку, текст — нет).
 
     2026: вместе с t_end обрезаем asr_json и text; иначе coalesce/плеер
-    показывали начало следующей встречи в протоколе родителя."""
+    показывали начало следующей встречи в протоколе родителя.
+
+    Пословные таймстампы части лежат под ключом "w" (writer: asr_client),
+    а не "words": по "words" ветка резки слов никогда не срабатывала
+    (аудит 12.2026), и текст straddling-части выходил за границу.
+    """
     rows = s.scalars(select(Segment).where(
         Segment.job_id == job_id,
         Segment.t_start < b, Segment.t_end > b)).all()
@@ -496,6 +501,7 @@ def _trim_straddlers(s, job_id: int, b: float) -> None:
         if not parts:
             continue
         kept = []
+        trimmed = False
         for p in parts:
             try:
                 start = float(p.get("s", 0))
@@ -505,17 +511,44 @@ def _trim_straddlers(s, job_id: int, b: float) -> None:
             if start >= b:
                 continue
             if end > b:
+                trimmed = True
                 p = dict(p)
                 p["e"] = b
-                words = p.get("words")
+                words = p.get("w")
                 if words:
-                    p["words"] = [w for w in words
-                                  if float(w.get("s", 0)) < b]
+                    kw = []
+                    for w in words:
+                        try:
+                            ws = float(w.get("s", 0))
+                        except (TypeError, ValueError):
+                            continue
+                        if ws < b:
+                            kw.append(w)
+                    if kw:
+                        p["w"] = kw
+                        wt = " ".join(t for t in
+                                      ((w.get("t") or "").strip() for w in kw)
+                                      if t)
+                        if wt:
+                            p["t"] = wt
+                    else:
+                        # все слова после границы: текст части целиком
+                        # принадлежит потомку
+                        p.pop("w", None)
+                        p["t"] = ""
+                # без пословных таймстампов текст точно не обрезается —
+                # оставляем как есть (лучше лишнее, чем потерянное)
             kept.append(p)
         seg.asr_json = kept
-        texts = [(p.get("t") or "").strip() for p in kept]
-        if texts and all(texts):
-            seg.text = " ".join(texts)
+        if trimmed:
+            new_text = " ".join(t for t in
+                                ((p.get("t") or "").strip() for p in kept) if t)
+            if new_text:
+                seg.text = new_text
+        else:
+            texts = [(p.get("t") or "").strip() for p in kept]
+            if texts and all(texts):
+                seg.text = " ".join(texts)
 
 
 def _detect_with_budget(transcript: str, topic: str,

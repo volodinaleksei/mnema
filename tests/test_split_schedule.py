@@ -252,11 +252,10 @@ def test_claim_child_falls_back_when_conditional_claim_lost():
             pass
 
     planned = Job(id=17, topic="Вторая", status="scheduled")
-    child, adopted = sp._claim_child(
+    child = sp._claim_child(
         _FakeSession(planned), 1,
         {"t": 1800.0, "planned_job_id": 17, "topic_after": "Вторая"},
         0, "Первая", START)
-    assert adopted is False
     assert child is not planned
 
 

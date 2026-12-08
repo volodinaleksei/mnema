@@ -533,12 +533,12 @@ def _detect_with_budget(transcript: str, topic: str,
 
 
 def _claim_child(s, job_id: int, part: dict, idx: int, parent_topic: str,
-                 parent_start: dt.datetime | None) -> tuple[Job, bool]:
+                 parent_start: dt.datetime | None) -> Job:
     """Потомок: переиспользованный job плана или новая split-job.
 
-    Возвращает (child, adopted). Переиспользование сохраняет id, ICS-UID и
-    плановые start_at/end_at вторых совещаний: они уже существуют в
-    расписании и не должны оставаться failed(room_busy) дублями.
+    Переиспользование сохраняет id, ICS-UID и плановые start_at/end_at
+    вторых совещаний: они уже существуют в расписании и не должны оставаться
+    failed(room_busy) дублями.
     """
     b = float(part["t"])
     planned_id = part.get("planned_job_id")
@@ -568,7 +568,7 @@ def _claim_child(s, job_id: int, part: dict, idx: int, parent_topic: str,
             ).execution_options(synchronize_session=False))
         if claimed.rowcount:
             s.refresh(child)
-            return child, True
+            return child
         s.refresh(child)
     planned_start = part.get("planned_start_at")
     child = Job(source="split", parent_job_id=job_id,
@@ -582,7 +582,7 @@ def _claim_child(s, job_id: int, part: dict, idx: int, parent_topic: str,
                                 dt.timezone.utc).isoformat()})
     s.add(child)
     s.flush()
-    return child, False
+    return child
 
 
 def split_job(job_id: int) -> list[int]:
@@ -672,7 +672,7 @@ def split_job(job_id: int) -> list[int]:
             hi = float(accepted[idx + 1]["t"]) if idx + 1 < len(accepted) else duration_s
             with get_session() as s:
                 _trim_straddlers(s, job_id, b)
-                child, _adopted = _claim_child(
+                child = _claim_child(
                     s, job_id, accepted[idx], idx, job_topic, parent_start)
                 cid = child.id
                 s.execute(update(Segment)

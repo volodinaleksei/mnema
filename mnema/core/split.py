@@ -223,6 +223,8 @@ def planned_boundaries(job, segs: list) -> list[dict]:
             Job.parent_job_id.is_(None),
             Job.source != "split",
             Job.created_by.in_(("mail", "planer", "ics")),
+            Job.start_at >= anchor,
+            Job.start_at <= rec_end,
         ).order_by(Job.start_at, Job.id)).all()
     candidates: list[dict] = []
     for row in rows:

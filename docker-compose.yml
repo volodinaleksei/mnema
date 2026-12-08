@@ -218,6 +218,12 @@ services:
     # тег НЕ пиним на minor: переключение image (redis:7 -> redis:7.4)
     # пересоздаст контейнер и сбросит очередь launch/LLM-gate (AGENTS.md).
     image: redis:7
+    # Аудит 12.2026 (H1): без этого redis-server стартовал от root —
+    # штатный ENTRYPOINT образа понижает права только при $1 == redis-server,
+    # а наша command — ["sh", redis-entry.sh]; gosu в образ redis:7 не входит.
+    # Каталог /data в image и в volumes принадлежит redis, замена существующих
+    # файлов (dump.rdb/AOF) идёт через temp+rename — прав каталога достаточно.
+    user: redis
     environment:
       # Аудит 12.2026: опциональный пароль (docker/redis-entry.sh). Если
       # задан REDIS_PASSWORD, REDIS_URL в .env должен стать

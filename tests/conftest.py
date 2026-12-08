@@ -23,6 +23,29 @@ os.environ.setdefault("APP_TZ", "Europe/Moscow")
 
 
 @pytest.fixture(autouse=True)
+def redis_is_unreachable(monkeypatch):
+    """Redis в тестах недоступен намеренно (AGENTS.md): enqueue/stop —
+    no-op. Но порт 6399 «заведомо пуст» только на чистой машине: левый
+    redis-server на нём (найден при аудите 12.2026, работал с сентября,
+    бинд 0.0.0.0) делал постановку в очередь реальной и тесты зависели
+    от состояния хоста. Если REDIS_URL не переопределён тестом (dedupe/
+    llm_gate поднимают собственный redis на отдельных портах), форсируем
+    мёртвый порт: connection refused мгновенный, без таймаутов. Тесты,
+    которым нужен redis, подменяют redis.Redis фейком или свой URL —
+    их это не касается."""
+    from mnema.core import queue as queue_mod
+    real_url = queue_mod.redis_url
+
+    def _safe_url() -> str:
+        url = real_url()
+        if "127.0.0.1:6399" in url or "localhost:6399" in url:
+            return "redis://127.0.0.1:1/0"
+        return url
+
+    monkeypatch.setattr(queue_mod, "redis_url", _safe_url)
+
+
+@pytest.fixture(autouse=True)
 def settings_cache_isolation():
     """In-memory БД у каждого теста своя, а кэш overlay — на процесс.
     Без сброса настройки из предыдущего теста протекали бы в следующий."""

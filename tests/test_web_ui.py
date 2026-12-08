@@ -169,6 +169,17 @@ def test_jobs_action_buttons_share_one_line(web):
     assert "Отменить" in html and "Выйти" in html
 
 
+def test_mobile_actions_override_after_base_rule():
+    """На узком экране nowrap не должен перекрывать мобильный перенос."""
+    from pathlib import Path
+    text = Path(__file__).resolve().parents[1].joinpath(
+        "mnema", "api", "templates", "base.html").read_text(encoding="utf-8")
+    base_rule = text.index(".actions-cell.single-line{white-space:nowrap}")
+    mobile_rule = text.index(
+        "@media (max-width:640px){.actions-cell.single-line{white-space:normal}}")
+    assert mobile_rule > base_rule
+
+
 # ---- подсказки пользователю (UI-хинты, 12.2026) ----------------------------
 
 def test_status_badges_have_hint_titles(web):

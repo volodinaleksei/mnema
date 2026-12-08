@@ -10,11 +10,11 @@ import datetime as dt
 import json
 import os
 
-from sqlalchemy import select
+from sqlalchemy import exists, select, update
 
 from . import settings
 from .db import get_session
-from .models import Job
+from .models import Job, SessionEvent
 from .queue import get_queue
 
 LAUNCH_QUEUE_KEY = "mnema:launch"
@@ -93,6 +93,83 @@ def _job_is_scheduled(job_id: int) -> bool:
         return False
 
 
+def _claim_launch_in(s, job_id: int) -> bool:
+    """Атомарный захват слота запуска в открытом сеансе `s` (без commit).
+
+    Условный UPDATE scheduled->launching, в котором проверка комнаты
+    (нет другого job с тем же zoom_meeting_id в launching/recording)
+    выполнена тем же выражением. Закрывает гонку аудита 12.2026 (H6):
+    две встречи одной комнаты с одинаковым стартом раньше обе проходили
+    check-then-push gate (обе ещё scheduled — web-bot ещё не успел
+    поставить launching), и оба payload'а летели в очередь — два браузера
+    в одной комнате. Проигравший захвата не пушится: вызывающий сторона
+    вызывает fail_if_room_busy (отметит room_busy, если комната занята).
+
+    ROOM_BUSY_GATE=0 — проверка комнаты пропускается (kill-switch), сам
+    захват остаётся: защита от двойного пуша одного job.
+
+    На SQLite условный UPDATE атомарен (write-лок на выражение); на
+    Postgres READ COMMITTED два параллельных UPDATE...WHERE NOT EXISTS
+    могут пройти оба (снимок на старте выражения) — сериализуем advisory-локом
+    комнаты до самого UPDATE."""
+    from sqlalchemy import text
+    job = s.get(Job, job_id)
+    if job is None or job.status != "scheduled":
+        return False
+    zid = job.zoom_meeting_id
+    conds = [Job.id == job_id, Job.status == "scheduled"]
+    if zid and room_busy_gate_enabled():
+        if s.get_bind().dialect.name == "postgresql":
+            s.execute(text("SELECT pg_advisory_xact_lock(hashtext(:z))"),
+                      {"z": str(zid)})
+        conds.append(~exists(select(Job.id).where(
+            Job.zoom_meeting_id == zid, Job.id != job_id,
+            Job.status.in_(("launching", "recording")))))
+    res = s.execute(update(Job).where(*conds).values(status="launching"))
+    if res.rowcount != 1:
+        return False
+    # Событие то же, что пишет web-bot своим POST /status launching:
+    # теперь /status вернёт "already" (статус уже launching), а в журнале
+    # встречи запись о входе в запуск остаётся.
+    s.add(SessionEvent(job_id=job_id, event="status:launching",
+                       detail="статус: launching (запуск поставлен в очередь)"))
+    return True
+
+
+def _claim_launch_slot(job_id: int) -> bool:
+    """_claim_launch_in в собственном сеансе (с commit). Сбой БД —
+    False + громкий лог (fail-closed: лучше не пустить, чем дать два
+    захода в комнату; повторная попытка — retry/pending_commands)."""
+    import logging
+    try:
+        with get_session() as s:
+            ok = _claim_launch_in(s, job_id)
+            s.commit()
+            return ok
+    except Exception:  # noqa: BLE001 — нет БД: запуск не пушим, но и не роняем
+        logging.getLogger("mnema.jobs_launch").exception(
+            "launch #%s: не удалось захватить слот запуска", job_id)
+        return False
+
+
+def _release_claim(job_id: int) -> None:
+    """Отменить захват после неудачного push: launching -> scheduled
+    (переход разрешён), чтобы retry/fallback/drain переняли слот заново,
+    а комната не оставалась «занятой» job, которая фактически не
+    поставлена в очередь. Условно по статусу: если бот успел принять
+    payload (неоднозначный сбой push), статус уже ушёл вперёд — no-op."""
+    import logging
+    try:
+        with get_session() as s:
+            s.execute(update(Job)
+                      .where(Job.id == job_id, Job.status == "launching")
+                      .values(status="scheduled"))
+            s.commit()
+    except Exception:  # noqa: BLE001 — не роняем retry-логику
+        logging.getLogger("mnema.jobs_launch").exception(
+            "launch #%s: не удалось отменить захват слота", job_id)
+
+
 def _push_launch(job_id: int, run_at: dt.datetime,
                  remaining: int) -> None:
     """Одна попытка push + (P1-3) retry через 60 s при redis-blip. Вместо
@@ -105,11 +182,18 @@ def _push_launch(job_id: int, run_at: dt.datetime,
     if not _job_is_scheduled(job_id):
         log.info("launch #%s: status is not scheduled — push cancelled", job_id)
         return
-    if fail_if_room_busy(job_id):
+    if not _claim_launch_slot(job_id):
+        # Слот не захвачен: комната занята (fail_if_room_busy пометит
+        # room_busy) либо статус сменился сам собой / сбой БД — не пушим.
+        if fail_if_room_busy(job_id):
+            return
+        log.warning("launch #%s: слот запуска не захвачен — push отменён",
+                    job_id)
         return
     if _queue_push(LAUNCH_QUEUE_KEY,
                    {"job_id": job_id, "run_at": run_at.isoformat()}):
         return
+    _release_claim(job_id)  # retry/drain переняют слот заново
     if remaining > 1:
         log.warning("launch #%s: redis unavailable, re-push in 60 s "
                     "(attempts left: %s)", job_id, remaining - 1)
@@ -157,11 +241,17 @@ def enqueue_launch(job_id: int, run_at: dt.datetime) -> bool:
     delay = (run_at - now).total_seconds()
     retries = int(settings.get("LAUNCH_PUSH_RETRIES", "30") or 30)
     if delay <= 0:
-        if fail_if_room_busy(job_id):
+        # Атомарный захват слота (H6 аудита 12.2026): две встречи одной
+        # комнаты с одинаковым стартом больше не проходят gate параллельно —
+        # условный UPDATE scheduled->launching с проверкой комнаты в том же
+        # выражении. Проигравший помечается room_busy (как и раньше).
+        if not _claim_launch_slot(job_id):
+            fail_if_room_busy(job_id)
             return False
         if _queue_push(LAUNCH_QUEUE_KEY,
                        {"job_id": job_id, "run_at": run_at.isoformat()}):
             return True
+        _release_claim(job_id)  # retry/drain переняют слот заново
         # redis-blip на старте сразу: не теряем, план retry (если APScheduler
         # есть; в worker-immediate его нет → тогда True но тихо, но log в push)
         from .scheduler import get_scheduler
@@ -252,10 +342,17 @@ def request_salvage(job_id: int, reason: str | None = None) -> bool:
 def drain_pending_commands(limit: int = 20) -> int:
     """P3-18: повторяет stop/salvage, наждавшихся в БД пока redis был
     недоступен. Возвращает число отправленных команд. Stale-команды
-    (job уже в терминальном статусе) гасятся без push-а."""
+    (job уже в терминальном статусе) гасятся без push-а.
+
+    Для launch действует тот же атомарный захват слота, что и в основном
+    пути (H6 аудита 12.2026): две pending-команды одной комнаты не должны
+    дать два захода. Захват — в сеансе drain (отдельный сеанс упёрся бы в
+    write-лок SQLite до commit); уведомление room_busy отложено до после
+    commit, когда write-лок сеанса отпущен."""
     from .db import get_session
     from .models import Job, PendingCommand
     sent = 0
+    deferred_busy: list[int] = []
     with get_session() as s:
         rows = s.scalars(select(PendingCommand).where(
             PendingCommand.status == "pending").order_by(
@@ -279,12 +376,27 @@ def drain_pending_commands(limit: int = 20) -> int:
             if pc.cmd == "launch":
                 # run_at из прошлого — web-bot всё равно запускает сразу
                 payload["run_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+                if not _claim_launch_in(s, pc.job_id):
+                    # комната занята либо статус ушёл: команда не нужна,
+                    # job'у сообщит room_busy отложенный fail_if_room_busy
+                    pc.status = "expired"
+                    deferred_busy.append(pc.job_id)
+                    continue
             pc.attempts += 1
             if _queue_push(key, payload):
                 pc.status = "pushed"
                 pc.pushed_ts = dt.datetime.now(dt.timezone.utc)
                 sent += 1
+            elif pc.cmd == "launch":
+                # push не удался — слот освобождаем, следующий drain
+                # переняет его заново (команда остаётся pending)
+                s.execute(update(Job)
+                          .where(Job.id == pc.job_id,
+                                 Job.status == "launching")
+                          .values(status="scheduled"))
         s.commit()
+    for jid in deferred_busy:
+        fail_if_room_busy(jid)
     return sent
 
 

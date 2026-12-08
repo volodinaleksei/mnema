@@ -202,3 +202,117 @@ def test_enqueue_launch_future_gate_runs_at_push(db, fake_redis, monkeypatch):
             if k == jobs_launch.LAUNCH_QUEUE_KEY] == []
     with get_session() as s:
         assert s.get(Job, new_id).status == "failed"
+
+
+def test_two_same_room_jobs_same_start_only_one_pushed(db, fake_redis):
+    """Аудит 12.2026 (H6): две встречи одной комнаты с одинаковым стартом
+    раньше обе проходили check-then-push gate (обе ещё scheduled) и оба
+    payload'а летели в очередь. Теперь слот захватывается атомарным
+    условным UPDATE: второй не пушится и фейлится room_busy."""
+    from mnema.core import jobs_launch
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+
+    j1 = _mk_job("111", "scheduled")
+    j2 = _mk_job("111", "scheduled")
+    run_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)
+    assert jobs_launch.enqueue_launch(j1, run_at) is True
+    assert jobs_launch.enqueue_launch(j2, run_at) is False
+    pushes = [k for (k, _) in fake_redis.pushes
+              if k == jobs_launch.LAUNCH_QUEUE_KEY]
+    assert len(pushes) == 1
+    with get_session() as s:
+        assert s.get(Job, j1).status == "launching"
+        assert s.get(Job, j2).status == "failed"
+        assert s.get(Job, j2).fail_reason == "room_busy"
+
+
+def test_claim_released_when_push_fails(db, fake_redis, monkeypatch):
+    """Redis-blip на immediate-старте: слот освобождается (launching ->
+    scheduled), retry планируется — встреча не теряется и не держит
+    комнату «занятой» без payload'а в очереди."""
+    from mnema.core import jobs_launch
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+
+    scheduled = {}
+
+    class FakeScheduler:
+        def add_job(self, fn, **kw):
+            scheduled["fn"] = fn
+            scheduled["kw"] = kw
+
+    monkeypatch.setattr("mnema.core.scheduler.get_scheduler",
+                        lambda: FakeScheduler())
+    monkeypatch.setattr(jobs_launch, "_queue_push",
+                        lambda key, payload: False)
+    j1 = _mk_job("222", "scheduled")
+    run_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)
+    assert jobs_launch.enqueue_launch(j1, run_at) is False
+    with get_session() as s:
+        assert s.get(Job, j1).status == "scheduled"  # слот освобождён
+    assert scheduled.get("fn") is jobs_launch._push_launch
+
+
+def test_drain_launch_claims_room_slot(db, fake_redis):
+    """Две pending launch-команды одной комнаты: drain пушит только первую,
+    вторая гасится с room_busy (тот же атомарный слот, что и в основном пути)."""
+    from mnema.core import jobs_launch
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, PendingCommand
+    from sqlalchemy import select
+
+    j1 = _mk_job("333", "scheduled")
+    j2 = _mk_job("333", "scheduled")
+    with get_session() as s:
+        s.add(PendingCommand(cmd="launch", job_id=j1))
+        s.add(PendingCommand(cmd="launch", job_id=j2))
+        s.commit()
+    sent = jobs_launch.drain_pending_commands()
+    assert sent == 1
+    pushes = [k for (k, _) in fake_redis.pushes
+              if k == jobs_launch.LAUNCH_QUEUE_KEY]
+    assert len(pushes) == 1
+    with get_session() as s:
+        assert s.get(Job, j1).status == "launching"
+        assert s.get(Job, j2).status == "failed"
+        assert s.get(Job, j2).fail_reason == "room_busy"
+        pcs = s.scalars(select(PendingCommand).order_by(
+            PendingCommand.id)).all()
+        assert [p.status for p in pcs] == ["pushed", "expired"]
+
+
+def test_claim_kill_switch_allows_same_room(db, fake_redis, monkeypatch):
+    """ROOM_BUSY_GATE=0 — проверка комнаты выключена (старая семантика):
+    обе встречи одной комнаты пушатся; захват слота всё равно защищает
+    от двойного пуша одного job."""
+    from mnema.core import jobs_launch
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+
+    monkeypatch.setenv("ROOM_BUSY_GATE", "0")
+    j1 = _mk_job("444", "scheduled")
+    j2 = _mk_job("444", "scheduled")
+    run_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)
+    assert jobs_launch.enqueue_launch(j1, run_at) is True
+    assert jobs_launch.enqueue_launch(j2, run_at) is True
+    pushes = [k for (k, _) in fake_redis.pushes
+              if k == jobs_launch.LAUNCH_QUEUE_KEY]
+    assert len(pushes) == 2
+    with get_session() as s:
+        assert s.get(Job, j1).status == "launching"
+        assert s.get(Job, j2).status == "launching"
+
+
+def test_double_enqueue_same_job_pushes_once(db, fake_redis):
+    """Защита от двойного пуша одного job: повторный enqueue после
+    захвата слота не даёт второй payload (статус уже launching)."""
+    from mnema.core import jobs_launch
+
+    j1 = _mk_job("555", "scheduled")
+    run_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)
+    assert jobs_launch.enqueue_launch(j1, run_at) is True
+    assert jobs_launch.enqueue_launch(j1, run_at) is False
+    pushes = [k for (k, _) in fake_redis.pushes
+              if k == jobs_launch.LAUNCH_QUEUE_KEY]
+    assert len(pushes) == 1

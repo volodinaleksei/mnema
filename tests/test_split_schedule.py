@@ -206,6 +206,33 @@ def test_should_try_split_allows_plan_without_llm(env, monkeypatch):
     assert sp.should_try_split(job, segs) == "llm_not_configured"
 
 
+# ------------------------------------------------------------ early gates
+def test_split_disabled_does_not_query_plan(env, monkeypatch):
+    from mnema.core import split as sp
+
+    parent = _mk_job(topic="Первая", started_ts=START)
+    _mk_segments(parent, count=40, step=120.0)
+    monkeypatch.setenv("SPLIT_MEETINGS", "0")
+    monkeypatch.setattr(sp, "planned_boundaries",
+                        lambda *a: pytest.fail("план не должен запрашиваться"))
+    assert sp.split_job(parent) == []
+
+
+def test_split_already_decided_does_not_query_plan(env, monkeypatch):
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+
+    parent = _mk_job(topic="Первая", started_ts=START)
+    _mk_segments(parent, count=40, step=120.0)
+    with get_session() as s:
+        s.get(Job, parent).split_json = {"skipped": "no_boundaries_found"}
+        s.commit()
+    monkeypatch.setattr(sp, "planned_boundaries",
+                        lambda *a: pytest.fail("план не должен запрашиваться"))
+    assert sp.split_job(parent) == []
+
+
 # ------------------------------------------------------------ split_job + reuse
 def test_split_by_schedule_reuses_planned_jobs_and_titles(env, monkeypatch):
     from mnema.core import split as sp

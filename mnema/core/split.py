@@ -88,13 +88,8 @@ def _transient(reason: str) -> bool:
     return reason in ("disabled", "llm_not_configured")
 
 
-def should_try_split(job, segs: list,
-                     planned: list[dict] | None = None) -> str | None:
-    """None — можно пробовать разделить; иначе — причина пропуска.
-
-    planned — уже найденные границы по расписанию. Если они есть, LLM для
-    детекции не нужен: план сам задаёт и границы, и темы частей.
-    """
+def _split_precheck(job, segs: list) -> str | None:
+    """Дешёвые причины пропуска — до запроса плана и LLM."""
     if not split_enabled():
         return "disabled"
     if job.split_json is not None:
@@ -108,6 +103,19 @@ def should_try_split(job, segs: list,
         return "child_job"
     if len(segs) < MIN_SEGMENTS:
         return "too_few_segments"
+    return None
+
+
+def should_try_split(job, segs: list,
+                     planned: list[dict] | None = None) -> str | None:
+    """None — можно пробовать разделить; иначе — причина пропуска.
+
+    planned — уже найденные границы по расписанию. Если они есть, LLM для
+    детекции не нужен: план сам задаёт и границы, и темы частей.
+    """
+    reason = _split_precheck(job, segs)
+    if reason is not None:
+        return reason
     if planned:
         return None
     dur = max((s.t_end for s in segs), default=0.0)
@@ -588,6 +596,12 @@ def split_job(job_id: int) -> list[int]:
         job_topic = job.topic or ""
         parent_start = job.start_at
         parent_turns = job.diar_turns
+
+    reason = _split_precheck(job, segs)
+    if reason is not None:
+        if reason != "already_decided":
+            _persist_skip(job_id, reason)
+        return []
 
     planned = planned_boundaries(job, segs)
     reason = should_try_split(job, segs, planned)

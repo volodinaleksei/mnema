@@ -206,6 +206,43 @@ def test_should_try_split_allows_plan_without_llm(env, monkeypatch):
     assert sp.should_try_split(job, segs) == "llm_not_configured"
 
 
+# ------------------------------------------------------------ adoption race
+def test_claim_child_falls_back_when_conditional_claim_lost():
+    from mnema.core import split as sp
+    from mnema.core.models import Job
+
+    class _NoRows:
+        rowcount = 0
+
+    class _FakeSession:
+        def __init__(self, planned):
+            self.planned = planned
+            self.added = []
+
+        def get(self, model, pk):
+            return self.planned
+
+        def execute(self, statement, **kwargs):
+            return _NoRows()
+
+        def refresh(self, obj):
+            pass
+
+        def add(self, obj):
+            self.added.append(obj)
+
+        def flush(self):
+            pass
+
+    planned = Job(id=17, topic="Вторая", status="scheduled")
+    child, adopted = sp._claim_child(
+        _FakeSession(planned), 1,
+        {"t": 1800.0, "planned_job_id": 17, "topic_after": "Вторая"},
+        0, "Первая", START)
+    assert adopted is False
+    assert child is not planned
+
+
 # ------------------------------------------------------------ early gates
 def test_split_disabled_does_not_query_plan(env, monkeypatch):
     from mnema.core import split as sp

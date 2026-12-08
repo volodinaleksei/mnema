@@ -545,25 +545,33 @@ def _claim_child(s, job_id: int, part: dict, idx: int, parent_topic: str,
     b = float(part["t"])
     planned_id = part.get("planned_job_id")
     child = s.get(Job, int(planned_id)) if planned_id else None
-    if (child is not None and child.parent_job_id is None
-            and child.status in ("scheduled", "failed")):
-        child.parent_job_id = job_id
-        child.source = "split"
-        child.status = "processing"
-        child.topic = _child_topic(part, idx, parent_topic)
-        child.error = None
-        child.fail_reason = None
-        child.ended_ts = None
-        child.join_attempts = 0
-        child.split_json = {
-            "parent": job_id,
-            "boundary_t": b,
-            "planned_job_id": child.id,
-            "mode": "schedule",
-            "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
-        }
-        s.add(child)
-        return child, True
+    if child is not None:
+        claimed = s.execute(
+            update(Job).where(
+                Job.id == child.id,
+                Job.parent_job_id.is_(None),
+                Job.status.in_(("scheduled", "failed")),
+            ).values(
+                parent_job_id=job_id,
+                source="split",
+                status="processing",
+                topic=_child_topic(part, idx, parent_topic),
+                error=None,
+                fail_reason=None,
+                ended_ts=None,
+                join_attempts=0,
+                split_json={
+                    "parent": job_id,
+                    "boundary_t": b,
+                    "planned_job_id": child.id,
+                    "mode": "schedule",
+                    "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
+                },
+            ).execution_options(synchronize_session=False))
+        if claimed.rowcount:
+            s.refresh(child)
+            return child, True
+        s.refresh(child)
     planned_start = part.get("planned_start_at")
     child = Job(source="split", parent_job_id=job_id,
                 topic=_child_topic(part, idx, parent_topic),

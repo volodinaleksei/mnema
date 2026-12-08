@@ -280,7 +280,15 @@ async def csrf_middleware(request: Request, call_next):
 async def request_size_guard(request: Request, call_next):
     """Потолок Content-Length обычных запросов: огромный JSON/multipart
     иначе занимает диск/память до валидации в handler. Чанки архива
-    (/api/uploads/*) имеют собственный cap."""
+    (/api/uploads/*) имеют собственный cap.
+
+    Аудит 12.2026 (H3): chunked-тело без Content-Length раньше проходило
+    гард целиком (uvicorn размер не ограничивает, FastAPI буферизует всё
+    в RAM до валидации). Теперь такие запросы отклоняются 411: у всех
+    клиентов стека (web-bot, браузерные формы, httpx, curl) размер
+    JSON/формы известен заранее; легитимный стриминг тела — только
+    чанки архива на /api/uploads/*. HTTP/1.0 без Content-Length
+    («тело до закрытия соединения») отклоняется по той же причине."""
     if request.method.upper() in ("POST", "PUT", "PATCH") \
             and not request.url.path.startswith("/api/uploads/"):
         raw = request.headers.get("content-length", "")
@@ -290,6 +298,13 @@ async def request_size_guard(request: Request, call_next):
                 return JSONResponse(
                     {"detail": f"Запрос больше {limit // 1024 // 1024} MB"},
                     status_code=413)
+        elif request.headers.get("transfer-encoding") \
+                or request.scope.get("http_version") == "1.0":
+            return JSONResponse(
+                {"detail": "Запрос с телом неизвестного размера "
+                           "(chunked или HTTP/1.0 без Content-Length) "
+                           "не принимается"},
+                status_code=411)
     return await call_next(request)
 
 

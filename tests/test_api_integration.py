@@ -59,6 +59,23 @@ def test_request_body_limit(client, monkeypatch):
     assert r.status_code == 413
 
 
+def test_chunked_body_without_content_length_rejected(client):
+    """Аудит 12.2026 (H3): chunked-тело без Content-Length раньше проходило
+    request_size_guard целиком (неограниченная буферизация в RAM)."""
+    r = client.post("/api/jobs", content=(b'{"meeting_link": "1"}'
+                                          for _ in range(3)),
+                    headers={"content-type": "application/json"})
+    assert r.status_code == 411
+
+
+def test_chunked_body_allowed_on_uploads_routes(client):
+    """Исключение /api/uploads/* сохранено: чанки архива имеют собственный
+    потоковый cap, гард их не трогает (404 — нет такого upload, а не 411)."""
+    r = client.post("/api/uploads/999999/chunk",
+                    content=(b"x" for _ in range(3)))
+    assert r.status_code == 404
+
+
 def test_security_headers_on_pages_and_health(client):
     r = client.get("/")
     assert r.status_code == 200

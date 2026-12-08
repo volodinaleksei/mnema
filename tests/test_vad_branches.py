@@ -41,10 +41,34 @@ def test_energy_thresholds_splits_noise_and_voice():
     assert hi <= 2000.0       # а шум — ниже high
 
 
+FIXTURE_WAV = Path(__file__).parent / "fixtures" / "dense_speech.wav"
+
+
+def _dense_speech_wav() -> Path:
+    """tests/fixtures/dense_speech.wav закрыт `*.wav` в .gitignore — на
+    свежем клоне/CI его нет (аудит 12.2026). Если файла нет, генерируем
+    детерминированный заменитель с тем же энергетическим профилем: речь
+    70% времени (12 циклов 10.5 c тон+шум / 4.5 c тихий room-tone),
+    всплески внутри TARGET_MAX_S. Реальная запись (локальная разработка)
+    используется, если лежит на месте."""
+    if FIXTURE_WAV.exists():
+        return FIXTURE_WAV
+    FIXTURE_WAV.parent.mkdir(parents=True, exist_ok=True)
+    _mkwav(FIXTURE_WAV, [(10.5, 4000), (4.5, 2)] * 12)
+    return FIXTURE_WAV
+
+
+def test_dense_speech_fixture_helper_returns_existing_wav():
+    """Хелпер в любом режиме (реальный файл или генерация) отдаёт
+    существующий непустой wav."""
+    p = _dense_speech_wav()
+    assert p.exists() and p.stat().st_size > 0
+
+
 def test_energy_vad_finds_long_speech_dense_recording():
     """Regression median*3: плавная речь 70% времени должна найтись вся."""
     from mnema.core.vad import _energy_segments
-    segs = _energy_segments(Path(__file__).parent / "fixtures" / "dense_speech.wav")
+    segs = _energy_segments(_dense_speech_wav())
     total = sum(s["t_end"] - s["t_start"] for s in segs)
     assert segs, "VAD не нашёл ничего на записи с плотной речью"
     assert total > 60, f"найдено только {total:.1f} с речи (ожидался ~70 с)"
@@ -52,7 +76,7 @@ def test_energy_vad_finds_long_speech_dense_recording():
 
 def test_energy_vad_splits_at_pauses_and_caps_length():
     from mnema.core.vad import TARGET_MAX_S, _energy_segments
-    segs = _energy_segments(Path(__file__).parent / "fixtures" / "dense_speech.wav")
+    segs = _energy_segments(_dense_speech_wav())
     assert all(s["t_end"] - s["t_start"] <= TARGET_MAX_S + 0.1 for s in segs)
     assert all(s["t_end"] - s["t_start"] >= 0.5 for s in segs)
 

@@ -729,6 +729,42 @@ def test_poll_respects_max_per_poll(db, conn, monkeypatch):
     assert len(_jobs()) == 3
 
 
+def test_poison_uid_skipped_after_max_attempts(db, conn, monkeypatch):
+    """Аудит 12.2026 (H2): перманентно падающее письмо раньше блокировало
+    опрос ящика навсегда (break без продвижения last_uid). После
+    UID_MAX_ATTEMPTS попыток UID пропускается, остальные письма обрабатываются."""
+    from mnema.core import mail_sync
+
+    real_parse = mail_sync.parse_email
+
+    def poison_parse(raw):
+        if b"POISON" in raw:
+            raise ValueError("corrupted payload")
+        return real_parse(raw)
+
+    monkeypatch.setattr(mail_sync, "parse_email", poison_parse)
+    conn.messages[1] = make_email(make_ics(uid="p1@example.ru"),
+                                  subject="POISON", message_id="<p1@x>")
+    conn.messages[2] = make_email(make_ics(uid="u2@example.ru"),
+                                  message_id="<m2@x>")
+    conn.messages[3] = make_email(make_ics(uid="u3@example.ru"),
+                                  message_id="<m3@x>")
+
+    # попытка 1: ошибка, last_uid не двигается, последующие письма не обработаны
+    r1 = mail_sync.poll_once(force=True)
+    assert r1["errors"] == 1
+    assert not _jobs()
+    assert mail_sync._read_state().get("last_uid") in (None, 0)
+    # попытка 2: тот же UID, счётчик растёт — всё ещё не пропускаем
+    mail_sync.poll_once(force=True)
+    assert not _jobs()
+    # попытка UID_MAX_ATTEMPTS: ядовитый UID пропускается, хвост обрабатывается
+    r3 = mail_sync.poll_once(force=True)
+    assert len(_jobs()) == 2
+    assert mail_sync._read_state()["last_uid"] == 3
+    assert r3["errors"] == 1  # пропущенное письмо всё равно засчитано ошибкой
+
+
 def test_cancel_does_not_touch_foreign_job(db, conn):
     """UID, уже занятый ручным ICS, не отменяем и не перезаписываем."""
     from mnema.core.jobs_api import create_job

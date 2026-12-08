@@ -56,6 +56,10 @@ MAIL_CREATED_BY = "mail"
 CANCEL_STATUSES = ("scheduled", "launching", "recording", "uploading")
 # защита памяти: огромное письмо (видео-вложение) не парсим
 MAX_MESSAGE_BYTES = 25 * 1024 * 1024
+# перманентно падающее письмо (битый парсинг/баг обработки) не должно
+# навсегда останавливать опрос ящика: после стольких попыток UID
+# пропускаем (аудит 12.2026 H2). Транзиентные ошибки ретраятся как раньше.
+UID_MAX_ATTEMPTS = 3
 _RESULT_KEYS = ("messages", "events", "imported", "updated", "cancelled",
                 "skipped", "errors")
 
@@ -779,10 +783,24 @@ def _poll_locked(cfg: MailConfig) -> dict:
                     # Только после успешной обработки: транзиентная ошибка
                     # (БД/сеть) не должна «съесть» приглашение навсегда.
                     state["last_uid"] = uid
+                    state.get("fail_counts", {}).pop(str(uid), None)
                 except Exception as e:  # noqa: BLE001 — письмо важнее остальных
                     result["errors"] += 1
                     log.warning("mail: UID %s not processed: %s: %s",
                                 uid, type(e).__name__, e)
+                    fails = state.setdefault("fail_counts", {})
+                    fails[str(uid)] = int(fails.get(str(uid), 0)) + 1
+                    if fails[str(uid)] >= UID_MAX_ATTEMPTS:
+                        # Аудит 12.2026 (H2): раньше break без продвижения
+                        # last_uid навсегда блокировал опрос на одном
+                        # «ядовитом» письме. После N попыток пропускаем UID
+                        # и продолжаем с оставшимися письмами.
+                        log.error("mail: UID %s not processed %d times — "
+                                  "skipped, polling continues",
+                                  uid, fails[str(uid)])
+                        state["last_uid"] = uid
+                        fails.pop(str(uid), None)
+                        continue
                     break  # last_uid не двигаем — повторим это письмо
     except Exception as e:  # noqa: BLE001 — сеть/логин/папка
         result["ok"] = False

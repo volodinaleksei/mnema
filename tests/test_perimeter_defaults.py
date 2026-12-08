@@ -41,3 +41,17 @@ def test_worker_healthcheck_pings_redis():
     compose = (Path(__file__).resolve().parent.parent
                / "docker-compose.yml").read_text(encoding="utf-8")
     assert "r.ping()" in compose
+
+
+def test_recorder_browsers_disable_dev_shm():
+    """Аудит 12.2026 (H7): дефолтный /dev/shm docker'а (64 MiB) на 4
+    headful Chromium с WebRTC-аудио роняет рекордеры («Target crashed»/
+    SIGBUS). Боевые рекордеры запускаются с --disable-dev-shm-usage
+    (как setup-браузер в vnc_manager.js), а compose даёт web-bot'у
+    shm_size — второй эшелон."""
+    root = Path(__file__).resolve().parent.parent
+    recorder = (root / "web-bot" / "src" / "recorder.js").read_text(
+        encoding="utf-8")
+    assert "--disable-dev-shm-usage" in recorder
+    compose = (root / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "shm_size:" in compose

@@ -187,6 +187,11 @@ services:
     # P1-4: экраны noVNC без встроенной auth. По умолчанию публикуются
     # только на 127.0.0.1 (доступ через ssh-туннель); для внешнего доступа
     # задайте VNC_PUBLISH_BIND= (пусто) и обязательно VNC_PASSWORD.
+    # Аудит 12.2026 (H7): дефолтный /dev/shm (64 MiB) на 4 headful
+    # Chromium с WebRTC-аудио — путь к «Target crashed»; рекордеры
+    # запускаются с --disable-dev-shm-usage (shm уходит в /tmp), а этот
+    # лимит — второй эшелон защиты для остального shared memory.
+    shm_size: 512m
     mem_limit: ${RECORD_MEM_LIMIT:-4g}
     cpus: ${RECORD_CPUS:-4}
     ports:

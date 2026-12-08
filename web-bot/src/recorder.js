@@ -148,6 +148,12 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
       // контейнер работает от непривилегированного mnema (аудит 12.2026):
       // без setuid-sandbox chromium в docker требует --no-sandbox
       "--no-sandbox",
+      // аудит 12.2026 (H7): /dev/shm в docker по умолчанию 64 MiB, Chromium
+      // использует его под медиаканалы WebRTC — при исчерпании «Target
+      // crashed»/SIGBUS роняют боевые рекордеры (setup-браузер в
+      // vnc_manager.js был защищён этим флагом с самого начала). С флагом
+      // shared memory идёт через /tmp; shm_size в compose — второй эшелон.
+      "--disable-dev-shm-usage",
     ],
     permissions: ["microphone"],
     viewport: { width: 1280, height: 800 },

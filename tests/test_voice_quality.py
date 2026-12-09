@@ -202,6 +202,113 @@ def test_run_speaker_id_skips_voiceprint_when_diarization_failed(
         assert ev is not None
 
 
+def test_merge_similar_clusters_merges_and_relabels(db):
+    import mnema.core.models as m
+    from mnema.core.db import get_session
+    from mnema.core.speaker_match import _merge_similar_clusters
+    with get_session() as s:
+        s.add(m.Job(id=1, topic="T", status="processing", source="upload"))
+        s.add(m.Segment(id=1, job_id=1, diar_label="A", speaker_id="A",
+                        t_start=0.0, t_end=5.0, text="a"))
+        s.add(m.Segment(id=2, job_id=1, diar_label="B", speaker_id="B",
+                        t_start=10.0, t_end=16.0, text="b"))
+        s.add(m.ReviewRequest(job_id=1, cluster_label="A", status="pending"))
+        s.add(m.ReviewRequest(job_id=1, cluster_label="B", status="pending"))
+        s.commit()
+        segs = s.scalars(select(m.Segment).where(
+            m.Segment.job_id == 1).order_by(m.Segment.t_start)).all()
+        new_by, _cent, new_turns = _merge_similar_clusters(
+            s, 1, segs, {"A": [segs[0]], "B": [segs[1]]},
+            {"A": [1.0, 0.0], "B": [1.0, 0.0]}, set(),
+            [[0.0, 5.0, "A"], [10.0, 16.0, "B"]])
+        s.commit()
+        assert set(new_by) == {"B"}          # B длиннее — представитель
+        assert [x.diar_label for x in segs] == ["B", "B"]
+        assert new_turns == [[0.0, 5.0, "B"], [10.0, 16.0, "B"]]
+        rv_a = s.scalars(select(m.ReviewRequest).where(
+            m.ReviewRequest.job_id == 1,
+            m.ReviewRequest.cluster_label == "A")).first()
+        assert rv_a.status == "superseded"
+
+
+def test_merge_skips_locked_cluster(db):
+    import mnema.core.models as m
+    from mnema.core.db import get_session
+    from mnema.core.speaker_match import _merge_similar_clusters
+    with get_session() as s:
+        s.add(m.Job(id=1, topic="T", status="processing", source="upload"))
+        s.add(m.Segment(id=1, job_id=1, diar_label="A", speaker_id="A",
+                        t_start=0.0, t_end=5.0, text="a"))
+        s.add(m.Segment(id=2, job_id=1, diar_label="B", speaker_id="B",
+                        t_start=10.0, t_end=16.0, text="b"))
+        s.commit()
+        segs = s.scalars(select(m.Segment).where(
+            m.Segment.job_id == 1).order_by(m.Segment.t_start)).all()
+        new_by, _cent, _turns = _merge_similar_clusters(
+            s, 1, segs, {"A": [segs[0]], "B": [segs[1]]},
+            {"A": [1.0, 0.0], "B": [1.0, 0.0]}, {"A"}, None)
+        assert set(new_by) == {"A", "B"}
+
+
+def test_run_speaker_tiny_cluster_skips_review(db, monkeypatch):
+    import mnema.core.models as m
+    from mnema.core.db import get_session
+    with get_session() as s:
+        s.add(m.Job(id=1, topic="T", status="processing", source="upload"))
+        s.add(m.VoiceProfile(id=1, employee_name="Иван", embedding=[1.0, 0.0]))
+        s.add(m.Segment(id=1, job_id=1, diar_label="A", speaker_id="A",
+                        t_start=0.0, t_end=1.0, text="да"))
+        s.commit()
+    monkeypatch.setattr("mnema.core.speaker_match.cluster_embedding",
+                        lambda wav, segs, turns=None: [1.0, 0.0])
+
+    class P:
+        id = 1
+        employee_name = "Иван"
+
+    monkeypatch.setattr("mnema.core.speaker.match_cluster",
+                        lambda emb: ("hint", P(), 0.5))
+    from mnema.core.speaker_match import run_speaker
+    run_speaker(1)
+    with get_session() as s:
+        seg = s.get(m.Segment, 1)
+        assert seg.speaker_name == "Иван"
+        assert seg.needs_review is False
+        pend = s.scalars(select(m.ReviewRequest).where(
+            m.ReviewRequest.job_id == 1,
+            m.ReviewRequest.status == "pending")).all()
+        assert pend == []
+
+
+def test_run_speaker_merges_same_voice_clusters(db, monkeypatch):
+    import mnema.core.models as m
+    from mnema.core.db import get_session
+    with get_session() as s:
+        s.add(m.Job(id=1, topic="T", status="processing", source="upload",
+                    diar_turns=[[0.0, 5.0, "A"], [10.0, 16.0, "B"]]))
+        s.add(m.Segment(id=1, job_id=1, diar_label="A", speaker_id="A",
+                        t_start=0.0, t_end=5.0, text="a"))
+        s.add(m.Segment(id=2, job_id=1, diar_label="B", speaker_id="B",
+                        t_start=10.0, t_end=16.0, text="b"))
+        s.commit()
+    monkeypatch.setattr("mnema.core.speaker_match.cluster_embedding",
+                        lambda wav, segs, turns=None: [1.0, 0.0])
+    monkeypatch.setattr("mnema.core.speaker.match_cluster",
+                        lambda emb: ("unresolved", None, 0.0))
+    from mnema.core.speaker_match import run_speaker
+    run_speaker(1)
+    with get_session() as s:
+        segs = s.scalars(select(m.Segment).where(
+            m.Segment.job_id == 1).order_by(m.Segment.t_start)).all()
+        assert [x.diar_label for x in segs] == ["B", "B"]
+        job = s.get(m.Job, 1)
+        assert [t[2] for t in job.diar_turns] == ["B", "B"]
+        pend = s.scalars(select(m.ReviewRequest).where(
+            m.ReviewRequest.job_id == 1,
+            m.ReviewRequest.status == "pending")).all()
+        assert [r.cluster_label for r in pend] == ["B"]
+
+
 # ---- multi_voice не получает имени при матчинге/оператором ----------------------
 def _speaker_cluster_env(monkeypatch, verdict, profile_id, sim):
     import mnema.core.speaker as sp

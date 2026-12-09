@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 import tempfile
 from pathlib import Path
 
@@ -35,6 +36,120 @@ def overlap_ratio_min() -> float:
         return 0.7
 
 
+def speaker_merge_cos() -> float:
+    """Порог слияния кластеров одного голоса (cosine центроидов); 0 — выкл."""
+    try:
+        return float(settings.get("SPEAKER_MERGE_COS", "0.75") or 0.75)
+    except ValueError:
+        return 0.75
+
+
+def speaker_min_review_s() -> float:
+    """Кластеры короче этого (чистые секунды) не выносим на уточнение."""
+    try:
+        return float(settings.get("SPEAKER_MIN_REVIEW_S", "4") or 4)
+    except ValueError:
+        return 4.0
+
+
+def _find_review(s, job_id: int, label: str):
+    existing = s.scalars(select(ReviewRequest).where(
+        ReviewRequest.job_id == job_id,
+        ReviewRequest.cluster_label == label,
+        ReviewRequest.status == "pending")).first()
+    if existing is None:
+        existing = s.scalars(select(ReviewRequest).where(
+            ReviewRequest.job_id == job_id,
+            ReviewRequest.cluster_label == label,
+            ReviewRequest.status.in_(("confirmed", "excluded",
+                                      "superseded", "mixed")))).first()
+    return existing
+
+
+def _merge_similar_clusters(s, job_id, segs, by_cluster, centroids, locked,
+                            turns):
+    """Слить кластеры с близкими центроидами (cosine >= SPEAKER_MERGE_COS).
+
+    pyannote часто делит одного человека на несколько кластеров; короткие
+    кластеры дают шумный embedding и уходят на уточнение. Слияние до матчинга
+    уменьшает и число review, и риск разных имён у одного голоса.
+    """
+    threshold = speaker_merge_cos()
+    if threshold <= 0:
+        return by_cluster, centroids, turns
+    labels = [l for l in centroids if l not in locked and centroids.get(l)]
+    if len(labels) < 2:
+        return by_cluster, centroids, turns
+    parent = {l: l for l in labels}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for i, a in enumerate(labels):
+        for b in labels[i + 1:]:
+            if cosine(centroids[a], centroids[b]) >= threshold:
+                union(a, b)
+    groups: dict[str, list[str]] = {}
+    for l in labels:
+        groups.setdefault(find(l), []).append(l)
+
+    def _dur(lbl: str) -> float:
+        return sum(max(0.0, float(x.t_end or 0) - float(x.t_start or 0))
+                   for x in by_cluster.get(lbl, []))
+
+    merge_map: dict[str, str] = {}
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        rep = max(members, key=_dur)
+        acc = [0.0] * len(centroids[rep])
+        for l in members:
+            c = centroids[l]
+            if len(c) != len(acc):
+                continue
+            d = _dur(l) or 1.0
+            for i in range(len(acc)):
+                acc[i] += c[i] * d
+        norm = math.sqrt(sum(x * x for x in acc)) or 1.0
+        centroids[rep] = [x / norm for x in acc]
+        for l in members:
+            if l != rep:
+                merge_map[l] = rep
+                centroids.pop(l, None)
+    if not merge_map:
+        return by_cluster, centroids, turns
+
+    for seg in segs:
+        rep = merge_map.get(seg.diar_label or "unknown")
+        if rep:
+            seg.speaker_id = rep
+            seg.diar_label = rep
+    if turns:
+        turns = [[t[0], t[1], merge_map.get(t[2], t[2])] for t in turns]
+    for l in merge_map:
+        for rv in s.scalars(select(ReviewRequest).where(
+                ReviewRequest.job_id == job_id,
+                ReviewRequest.cluster_label == l,
+                ReviewRequest.status == "pending")).all():
+            rv.status = "superseded"
+            rv.answered_by = "voiceprint"
+            rv.answered_ts = dt.datetime.now(dt.timezone.utc)
+    new_by: dict[str, list] = {}
+    for seg in segs:
+        new_by.setdefault(seg.diar_label or "unknown", []).append(seg)
+    s.add(SessionEvent(job_id=job_id, event="diar_merge",
+                       detail=f"кластеров объединено: {len(merge_map)}"))
+    return new_by, centroids, turns
+
+
 def run_speaker(job_id: int) -> None:
     """FT-25..28: embedding кластеров + матчинг + review заполнение.
 
@@ -57,27 +172,48 @@ def run_speaker(job_id: int) -> None:
         by_cluster: dict[str, list] = {}
         for seg in segs:
             by_cluster.setdefault(seg.diar_label or "unknown", []).append(seg)
+
+        # pass 1: центроиды и кластеры, замоченные ответом оператора
+        for label, cl in by_cluster.items():
+            existing = _find_review(s, job_id, label)
+            if (existing is not None and existing.status == "confirmed"
+                    and existing.answered_by not in (None, "voiceprint")):
+                locked_labels.add(label)
+            clean = [x for x in cl
+                     if x.speaker_source not in ("multi_voice", "voice_mix")]
+            centroids[label] = cluster_embedding(wav, clean, turns=turns)
+
+        # переразбиение диаризации: похожие кластеры одного голоса сливаем
+        by_cluster, centroids, turns = _merge_similar_clusters(
+            s, job_id, segs, by_cluster, centroids, locked_labels, turns)
+        if job is not None and turns is not None:
+            job.diar_turns = turns
+
+        min_review_s = speaker_min_review_s()
+        # pass 2: матчинг/имена/review по (объединённым) кластерам
         for label, cl in by_cluster.items():
             from datetime import datetime, timezone
             from ..core.models import ReviewRequest
-            existing = s.scalars(select(ReviewRequest).where(
-                ReviewRequest.job_id == job_id,
-                ReviewRequest.cluster_label == label,
-                ReviewRequest.status == "pending")).first()
-            if existing is None:
-                existing = s.scalars(select(ReviewRequest).where(
-                    ReviewRequest.job_id == job_id,
-                    ReviewRequest.cluster_label == label,
-                    ReviewRequest.status.in_(("confirmed", "excluded",
-                                              "superseded", "mixed")))).first()
+            existing = _find_review(s, job_id, label)
             operator_locked = (existing is not None
                                and existing.status == "confirmed"
                                and existing.answered_by not in (None, "voiceprint"))
             clean = [x for x in cl
                      if x.speaker_source not in ("multi_voice", "voice_mix")]
-            embedding = cluster_embedding(wav, clean, turns=turns)
-            centroids[label] = embedding
-            verdict, profile, sim = match_cluster(embedding) if embedding else ("unresolved", None, 0.0)
+            cluster_dur = sum(
+                max(0.0, float(x.t_end or 0) - float(x.t_start or 0))
+                for x in clean)
+            tiny = min_review_s > 0 and cluster_dur < min_review_s
+            embedding = centroids.get(label)
+            verdict, profile, sim = (match_cluster(embedding) if embedding
+                                     else ("unresolved", None, 0.0))
+            if tiny:
+                # мелкий обрывок (шум/короткая вставка) не выносим оператору:
+                # hint применяем как auto, unresolved оставляем без review
+                if verdict == "hint" and profile is not None:
+                    verdict = "auto"
+                elif verdict != "auto":
+                    verdict = "unresolved"
             if operator_locked:
                 locked_labels.add(label)
             for seg in cl:
@@ -106,18 +242,25 @@ def run_speaker(job_id: int) -> None:
                     seg.speaker_name = None
                     seg.speaker_source = "unresolved"
                     seg.needs_review = True
+                if tiny:
+                    seg.needs_review = False
             auto = verdict == "auto" and profile is not None
             if existing is not None:
                 if existing.status == "pending":
-                    if profile is not None:
-                        existing.candidate_profile_id = profile.id
-                    existing.similarity = sim
-                    if auto:
-                        existing.status = "confirmed"
+                    if tiny and not auto:
+                        existing.status = "superseded"
                         existing.answered_by = "voiceprint"
                         existing.answered_ts = datetime.now(timezone.utc)
-                        _bump_auto_confirmed(s, profile)
-            else:
+                    else:
+                        if profile is not None:
+                            existing.candidate_profile_id = profile.id
+                        existing.similarity = sim
+                        if auto:
+                            existing.status = "confirmed"
+                            existing.answered_by = "voiceprint"
+                            existing.answered_ts = datetime.now(timezone.utc)
+                            _bump_auto_confirmed(s, profile)
+            elif not (tiny and not auto):
                 rv = ReviewRequest(job_id=job_id, cluster_label=label,
                                    candidate_profile_id=(profile.id if verdict in ("auto", "hint") and profile else None),
                                    similarity=sim,
@@ -299,6 +442,7 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
     from ..core.diarize import TurnTimeline
 
     keep, match_min = phrase_keep_cos(), phrase_match_cos()
+    min_review_s = speaker_min_review_s()
     min_s = phrase_verify_min_s()
     known_labels = set(centroids)
     job0 = s.get(Job, job_id)
@@ -338,11 +482,13 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
                 return profile.employee_name, "voiceprint"
         return None, "unresolved"
 
-    def ensure_review(label: str) -> None:
+    def ensure_review(label: str, dur: float = 0.0) -> None:
         """Review-request для нового кластера, как для нераспознанных голосов;
         кластеры из main цикла свои уже получили."""
         if label in known_labels:
             return
+        if min_review_s > 0 and dur < min_review_s:
+            return  # мелкий обрывок не выносим оператору
         dup = s.scalars(select(ReviewRequest).where(
             ReviewRequest.job_id == job_id,
             ReviewRequest.cluster_label == label)).first()
@@ -457,12 +603,16 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
         rest = grouped[1:]
         if anchor_lbl != base:
             name, source = name_for(anchor_lbl)
+            anchor_dur = sum(float(p["e"]) - float(p["s"])
+                             for _i, p in anchor_grp)
             seg.speaker_id = anchor_lbl
             seg.diar_label = anchor_lbl
             seg.speaker_name = name
             seg.speaker_source = source
-            seg.needs_review = (source != "voiceprint")
-            ensure_review(anchor_lbl)
+            seg.needs_review = ((source != "voiceprint")
+                                and not (min_review_s > 0
+                                         and anchor_dur < min_review_s))
+            ensure_review(anchor_lbl, anchor_dur)
         elif was_multi and tl is not None:
             # строка была смешанной, но после разбивки якорь стал одноголосым:
             # снимаем flag смешения, если покрытие больше не mixed
@@ -479,9 +629,12 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
         seg.t_end = float(anchor_grp[-1][1]["e"])
         for lbl, grp in rest:
             name, source = name_for(lbl)
+            grp_dur = sum(float(p["e"]) - float(p["s"]) for _i, p in grp)
             s.add(Segment(job_id=job_id, speaker_id=lbl, diar_label=lbl,
                           speaker_name=name, speaker_source=source,
-                          needs_review=(source != "voiceprint"),
+                          needs_review=((source != "voiceprint")
+                                        and not (min_review_s > 0
+                                                 and grp_dur < min_review_s)),
                           t_start=float(grp[0][1]["s"]),
                           t_end=float(grp[-1][1]["e"]),
                           text=join_parts([p for _i, p in grp]),
@@ -489,7 +642,7 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
                           confidence=seg.confidence,
                           asr_json=[p for _i, p in grp]))
             created += 1
-            ensure_review(lbl)
+            ensure_review(lbl, grp_dur)
     if turn_edits:
         # turns — собственность job (шкалы всей записи): печатаем переносы,
         # чтобы стенограмма/протокол (expand_segments) резались по уточнённой

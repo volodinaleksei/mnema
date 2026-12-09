@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import re
 import tempfile
 from pathlib import Path
 
@@ -50,6 +51,19 @@ def speaker_min_review_s() -> float:
         return float(settings.get("SPEAKER_MIN_REVIEW_S", "4") or 4)
     except ValueError:
         return 4.0
+
+
+_SYNTHETIC_LABEL_RE = re.compile(r"-p\d+$")
+
+
+def is_synthetic_label(label: str | None) -> bool:
+    """Метка подкластера, созданного фразовой резкой (`base-p<seg_id>`).
+
+    Такой кластер — отдельный голос, выделенный внутри одной строки, а не
+    мелкий обрывок/шум. Поэтому tiny-skip (SPEAKER_MIN_REVIEW_S) к нему не
+    применяется: даже короткая вставка чужого человека должна попасть в
+    вопрос оператору, иначе второй голос молча получит синтетическую метку."""
+    return bool(label) and _SYNTHETIC_LABEL_RE.search(label) is not None
 
 
 def _find_review(s, job_id: int, label: str):
@@ -203,7 +217,10 @@ def run_speaker(job_id: int) -> None:
             cluster_dur = sum(
                 max(0.0, float(x.t_end or 0) - float(x.t_start or 0))
                 for x in clean)
-            tiny = min_review_s > 0 and cluster_dur < min_review_s
+            # синтетический кластер из фразовой резки — реальный второй голос;
+            # tiny-skip для него не действует (см. is_synthetic_label)
+            tiny = (min_review_s > 0 and cluster_dur < min_review_s
+                    and not is_synthetic_label(label))
             embedding = centroids.get(label)
             verdict, profile, sim = (match_cluster(embedding) if embedding
                                      else ("unresolved", None, 0.0))
@@ -482,12 +499,28 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
                 return profile.employee_name, "voiceprint"
         return None, "unresolved"
 
+    def needs_review_for(label: str, dur: float, source: str) -> bool:
+        """Флаг уточнения для строки кластера.
+
+        Синтетический подкластер (`base-p<id>`) — выделенный при резке второй
+        голос, его нельзя подавлять tiny-skip'ом даже при короткой вставке.
+        Для обычных кластеров действует прежний порог SPEAKER_MIN_REVIEW_S."""
+        if source == "voiceprint":
+            return False
+        return (is_synthetic_label(label)
+                or not (min_review_s > 0 and dur < min_review_s))
+
     def ensure_review(label: str, dur: float = 0.0) -> None:
         """Review-request для нового кластера, как для нераспознанных голосов;
-        кластеры из main цикла свои уже получили."""
+        кластеры из main цикла свои уже получили.
+
+        Синтетические подкластеры фразовой резки (`base-p<id>`) — отдельный
+        голос, а не обрывок: их выносим оператору всегда, независимо от
+        длительности (tiny-skip только для существующих/шумовых кластеров)."""
         if label in known_labels:
             return
-        if min_review_s > 0 and dur < min_review_s:
+        if (min_review_s > 0 and dur < min_review_s
+                and not is_synthetic_label(label)):
             return  # мелкий обрывок не выносим оператору
         dup = s.scalars(select(ReviewRequest).where(
             ReviewRequest.job_id == job_id,
@@ -609,9 +642,7 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
             seg.diar_label = anchor_lbl
             seg.speaker_name = name
             seg.speaker_source = source
-            seg.needs_review = ((source != "voiceprint")
-                                and not (min_review_s > 0
-                                         and anchor_dur < min_review_s))
+            seg.needs_review = needs_review_for(anchor_lbl, anchor_dur, source)
             ensure_review(anchor_lbl, anchor_dur)
         elif was_multi and tl is not None:
             # строка была смешанной, но после разбивки якорь стал одноголосым:
@@ -632,9 +663,7 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
             grp_dur = sum(float(p["e"]) - float(p["s"]) for _i, p in grp)
             s.add(Segment(job_id=job_id, speaker_id=lbl, diar_label=lbl,
                           speaker_name=name, speaker_source=source,
-                          needs_review=((source != "voiceprint")
-                                        and not (min_review_s > 0
-                                                 and grp_dur < min_review_s)),
+                          needs_review=needs_review_for(lbl, grp_dur, source),
                           t_start=float(grp[0][1]["s"]),
                           t_end=float(grp[-1][1]["e"]),
                           text=join_parts([p for _i, p in grp]),

@@ -132,6 +132,57 @@ def test_synthetic_cluster_gets_pending_review(db, monkeypatch):
         assert rv is not None and rv.status == "pending"
 
 
+def test_short_intruder_still_gets_pending_review(db, monkeypatch):
+    """Регресс P1-5: вставка второго голоса короче SPEAKER_MIN_REVIEW_S (4 c)
+    не должна молча уходить в синтетический кластер — оператору нужен вопрос."""
+    _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
+                                     (4.0, 5.0): [0.0, 1.0]})
+    _mk_job(130, [(0.0, 6.0, [{"s": 1.0, "e": 3.0, "t": "moya"},
+                              {"s": 4.0, "e": 5.0, "t": "chuzhaya"}],
+                  "SPEAKER_00")])
+    assert _resort(130, {"SPEAKER_00": [1.0, 0.0]}) == 1
+    segs = _all_segs(130)
+    moved = [s for s in segs if s.text == "chuzhaya"][0]
+    assert moved.speaker_id.startswith("SPEAKER_00-p")
+    assert moved.speaker_name is None
+    assert moved.needs_review is True
+    from mnema.core.db import get_session
+    from mnema.core.models import ReviewRequest
+    with get_session() as s:
+        rv = s.scalars(select(ReviewRequest).where(
+            ReviewRequest.job_id == 130,
+            ReviewRequest.cluster_label == moved.speaker_id)).first()
+        assert rv is not None and rv.status == "pending"
+
+
+def test_short_noise_fragment_of_same_cluster_no_review(db, monkeypatch):
+    """Tiny-skip для своего же кластера сохранён: короткий обрывок той же
+    метки не режется и не получает review (это не второй голос)."""
+    _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
+                                     (4.0, 5.0): [1.0, 0.0]})
+    _mk_job(131, [(0.0, 6.0, [{"s": 1.0, "e": 3.0, "t": "moya"},
+                              {"s": 4.0, "e": 5.0, "t": "shum"}],
+                  "SPEAKER_00")])
+    assert _resort(131, {"SPEAKER_00": [1.0, 0.0]}) == 0
+    from mnema.core.db import get_session
+    from mnema.core.models import ReviewRequest
+    with get_session() as s:
+        rvs = s.scalars(select(ReviewRequest).where(
+            ReviewRequest.job_id == 131)).all()
+        assert rvs == []
+        assert all(not seg.needs_review for seg in _all_segs(131))
+
+
+def test_is_synthetic_label():
+    from mnema.core.speaker_match import is_synthetic_label
+    assert is_synthetic_label("SPEAKER_00-p12") is True
+    assert is_synthetic_label("A-p1") is True
+    assert is_synthetic_label("SPEAKER_00") is False
+    assert is_synthetic_label("SPEAKER_00-x12") is False
+    assert is_synthetic_label(None) is False
+    assert is_synthetic_label("") is False
+
+
 # ---- перенос в известный кластер ---------------------------------------------
 
 def test_phrase_matching_other_cluster_label(db, monkeypatch):

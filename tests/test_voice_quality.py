@@ -280,6 +280,32 @@ def test_run_speaker_tiny_cluster_skips_review(db, monkeypatch):
         assert pend == []
 
 
+def test_run_speaker_synthetic_cluster_not_tiny_skipped(db, monkeypatch):
+    """Регресс P1-5: синтетический подкластер фразовой резки короче порога
+    всё равно идёт на review — это отдельный голос, а не мелкий обрывок."""
+    import mnema.core.models as m
+    from mnema.core.db import get_session
+    with get_session() as s:
+        s.add(m.Job(id=2, topic="T", status="processing", source="upload"))
+        s.add(m.Segment(id=2, job_id=2, diar_label="A-p7", speaker_id="A-p7",
+                        t_start=0.0, t_end=1.0, text="да"))
+        s.commit()
+    monkeypatch.setattr("mnema.core.speaker_match.cluster_embedding",
+                        lambda wav, segs, turns=None: [1.0, 0.0])
+    monkeypatch.setattr("mnema.core.speaker.match_cluster",
+                        lambda emb: ("unresolved", None, 0.0))
+    from mnema.core.speaker_match import run_speaker
+    run_speaker(2)
+    with get_session() as s:
+        seg = s.get(m.Segment, 2)
+        assert seg.needs_review is True
+        pend = s.scalars(select(m.ReviewRequest).where(
+            m.ReviewRequest.job_id == 2,
+            m.ReviewRequest.cluster_label == "A-p7",
+            m.ReviewRequest.status == "pending")).all()
+        assert len(pend) == 1
+
+
 def test_run_speaker_merges_same_voice_clusters(db, monkeypatch):
     import mnema.core.models as m
     from mnema.core.db import get_session

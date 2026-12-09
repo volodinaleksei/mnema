@@ -56,10 +56,15 @@ if [[ "${ans,,}" == "y" ]]; then
   mkdir -p "$MOUNT_POINT"
   mount -a
   TEST_FILE="$MOUNT_POINT/.mnema-write-test.$$"
+  MARKER="$MOUNT_POINT/.mnema-export"
   if command -v setpriv >/dev/null 2>&1; then
     if setpriv --reuid="$SMB_UID" --regid="$SMB_GID" --clear-groups \
         touch "$TEST_FILE" 2>/dev/null; then
       rm -f "$TEST_FILE"
+      # Маркер цели выгрузки: retention удаляет исходники только при его
+      # наличии (в контейнере виден как /export/.mnema-export).
+      setpriv --reuid="$SMB_UID" --regid="$SMB_GID" --clear-groups \
+        touch "$MARKER" 2>/dev/null || echo "не удалось создать $MARKER" >&2
       echo "OK: $MOUNT_POINT доступен на запись от uid $SMB_UID"
     else
       echo "НАСТОРОЖЕННОСТЬ: $MOUNT_POINT НЕ доступен на запись от uid $SMB_UID" >&2
@@ -68,6 +73,7 @@ if [[ "${ans,,}" == "y" ]]; then
     fi
   elif touch "$TEST_FILE" 2>/dev/null; then
     rm -f "$TEST_FILE"
+    touch "$MARKER" 2>/dev/null || echo "не удалось создать $MARKER" >&2
     echo "OK: $MOUNT_POINT доступен на запись (проверено от root; setpriv не найден)" >&2
   else
     echo "НАСТОРОЖЕННОСТЬ: $MOUNT_POINT НЕ доступен на запись" >&2

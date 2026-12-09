@@ -32,6 +32,11 @@ EXPORT_RETRY_STATUSES = ("processing", "awaiting_llm", "awaiting_review", "done"
 MAX_ATTEMPTS = 6
 RETRY_BATCH = 5
 _PROTOCOL_SUFFIXES = {".md": " - протокол.md", ".docx": " - протокол.docx"}
+# Маркер настоящей цели выгрузки: создаётся только при успешной записи в
+# смонтированную шару. Если EXPORT_DIR задан, а каталог перестал быть
+# CIFS-маунтом (точка монтирования — обычный локальный каталог), маркера в нём
+# нет — retention по нему понимает, что выгрузка не подтверждена (fail-closed).
+EXPORT_MARKER = ".mnema-export"
 
 
 def export_dir() -> Path | None:
@@ -70,11 +75,52 @@ def _trim_key() -> str:
 
 
 def export_configured() -> bool:
-    """EXPORT_DIR задан, каталог существует и доступен на запись."""
+    """EXPORT_DIR задан, каталог существует и доступен на запись.
+
+    Решает «запускать ли выгрузку». Не путать с export_target_safe(): здесь
+    недостаточно маркера — при первом запуске его ещё нет, а выгрузку надо
+    выполнить, чтобы маркер появиться смог."""
     d = export_dir()
     if d is None:
         return False
     return d.is_dir() and os.access(str(d), os.W_OK | os.X_OK)
+
+
+def export_marker_path() -> Path | None:
+    d = export_dir()
+    return d / EXPORT_MARKER if d is not None else None
+
+
+def export_target_safe() -> bool:
+    """Безопасна ли цель выгрузки для удаления исходников (fail-closed).
+
+    EXPORT_DIR не задан -> выгрузка выключена, удалять можно (True).
+    Задан, но каталога нет / он не writable -> False (цель недоступна; раньше
+    это молча трактовалось как «выгрузка выключена» и retention удалял job'ы).
+    Задан и writable, но нет маркера EXPORT_MARKER -> False: либо выгрузки ещё
+    не было, либо CIFS-маунт отвалился, а точка монтирования осталась локальным
+    каталогом (туда нельзя молча писать «выгрузку»).
+
+    Маркер кладётся только на настоящую шару при успешной записи
+    (_ensure_export_marker после копирования / scripts/smb-mount.sh)."""
+    d = export_dir()
+    if d is None:
+        return True
+    if not (d.is_dir() and os.access(str(d), os.W_OK | os.X_OK)):
+        return False
+    return (d / EXPORT_MARKER).is_file()
+
+
+def _ensure_export_marker() -> None:
+    """Создать маркер цели после успешной записи (идемпотентно, best-effort)."""
+    marker = export_marker_path()
+    if marker is None:
+        return
+    try:
+        marker.touch(exist_ok=True)
+    except OSError as e:
+        # Выгрузка уже состоялась; отсутствие маркера лишь отложит retention.
+        log.warning("export marker write failed (%s): %s", marker, e)
 
 
 def _sanitize_char(c: str) -> str:
@@ -319,7 +365,11 @@ def export_recording(job_id: int) -> bool:
                 and str(ej.get("trim_key") or "") == trim
                 and (not done_mode or done_mode == mode)):
             # уже выгружено, идемпотентно (источник/trim не менялись); заодно
-            # чистим маркеры, если протоколы тоже уже на шаре
+            # чистим маркеры, если протоколы тоже уже на шаре. Маркер цели
+            # восстанавливаем: файл на шаре найден, значит запись работала
+            # (например, деплой с этой проверкой состоялся после первой
+            # выгрузки — иначе retention заблокировался бы навсегда).
+            _ensure_export_marker()
             _clear_attempts_if_complete(job_id)
             return True
         day_dir = export_day_dir(_day_dt(job))
@@ -341,6 +391,7 @@ def export_recording(job_id: int) -> bool:
                     pass
         _update_export_json(job_id, audio=str(dst), src_size=str(src_size),
                             trim_key=trim, audio_mode=mode)
+        _ensure_export_marker()
         _event(job_id, "audio_exported",
                f"{dst} (тишина по краям обрезана)" if payload else str(dst))
         _clear_attempts_if_complete(job_id)
@@ -389,6 +440,7 @@ def export_protocol_files(job_id: int) -> bool:
             _update_export_json(job_id, **{key: str(dst)})
             exported.append(str(dst))
         if exported:
+            _ensure_export_marker()
             _event(job_id, "export_ok", ", ".join(exported))
         _clear_attempts_if_complete(job_id)
         return True
@@ -449,6 +501,38 @@ def _needs_protocols(job: Job, proto: Protocol | None) -> bool:
 def _export_incomplete(job: Job, proto: Protocol | None) -> bool:
     """Есть ли что выгружать (аудио или протоколы) для этого job'а."""
     return _needs_audio(job) or _needs_protocols(job, proto)
+
+
+def export_complete_for_retention(job: Job, proto: Protocol | None) -> bool:
+    """Подтверждена ли выгрузка ВСЕХ требуемых артефактов job'а.
+
+    Retention вызывает это перед удалением исходников (fail-closed):
+    - аудио: нужно, если есть источник (кроме режима none — дочерние встречи
+      при EXPORT_SPLIT_AUDIO=0), и файл по export_json.audio должен лежать на
+      цели; если источника уже нет и копии нет — сохранять нечего;
+    - протокол: для существующих md/docx-файлов нужны реальные ключи
+      export_json protocol_md/protocol_docx и существующие файлы на шаре.
+      Стенограмма отдельным файлом не выгружается (export_protocol_files
+      копирует только md/docx), поэтому её ключ не требуется — иначе retention
+      не удалял бы ничего никогда.
+
+    Любая неподтверждённая часть -> False."""
+    ej = job.export_json or {}
+    mode = _audio_mode(job)
+    if mode != "none" and _find_source_audio(job.id, mode) is not None:
+        # Источник ещё в /data: без подтверждённой копии на шаре удалять нельзя.
+        audio = str(ej.get("audio") or "")
+        if not audio or not Path(audio).is_file():
+            return False
+    if proto is not None:
+        for key, src in (("protocol_md", proto.md_path),
+                         ("protocol_docx", proto.docx_path)):
+            if not (src and Path(src).is_file()):
+                continue
+            exported = str(ej.get(key) or "")
+            if not exported or not Path(exported).is_file():
+                return False
+    return True
 
 
 def _clear_attempts_if_complete(job_id: int) -> bool:

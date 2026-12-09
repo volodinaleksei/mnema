@@ -252,7 +252,15 @@
 - `retention_purge` удаляет job'ы атомарно: зависимые строки + условный
   `DELETE ... WHERE status IN (done,failed,cancelled) AND created_ts < cutoff`;
   реанимированный `done→processing` job не теряет файлы. Невыгруженный в SMB
-  job (если `EXPORT_DIR` задан) не удаляется.
+  job (если `EXPORT_DIR` задан) не удаляется. Удаление — fail-closed: если
+  `EXPORT_DIR` задан, а цель выгрузки небезопасна (каталог пропал/не writable
+  или в нём нет маркера `.mnema-export`), retention ничего не удаляет
+  (`return 0`, `log.error`, dedup-alert `job_export_failed`). Если цель
+  подтверждена, job удаляется только при выгрузке ВСЕХ артефактов: аудио и
+  существующих протоколов (`export_json.protocol_md/protocol_docx`, файлы
+  проверяются на месте). Маркер создаётся при первой успешной записи в шару
+  и в `scripts/smb-mount.sh` после проверки записи; пропавший маркер означает
+  отвалившийся CIFS-маунт, а не «выгрузка выключена».
 - `EXPORT_TRIM_*` входит в ключ идемпотентности; успешная полная выгрузка
   сбрасывает `attempts`, job'ы вне `EXPORT_RETRY_DAYS` получают
   `export_json.forgotten` и событие `export_forgotten`.
@@ -286,6 +294,11 @@
   каталог root-owned и `export_configured()` тихо выключает выгрузку), иначе имена кириллицей бьются.
 - `.env` на сервере (untracked): `EXPORT_HOST_DIR=/mnt/mnema-export`,
   `EXPORT_DIR=/export`. Без них выгрузка — no-op (`export_configured()=False`).
+- Маркер цели `.mnema-export` (создаётся при первой успешной записи и скриптом
+  `scripts/smb-mount.sh`): `export_target_safe()` отличает живой маунт от
+  локального writable-каталога на точке монтирования. `export_configured()`
+  по-прежнему решает «запускать ли выгрузку» (задан + каталог + writable), а
+  retention удаляет исходники только при наличии маркера.
 - Проверка после деплоя: `docker exec mnema-worker-1 printenv EXPORT_DIR`
   (ожидание `/export`) и запись тестового файла в `/export/` внутри worker.
 - Отказ сети не роняет job: ошибка → SessionEvent `export_error`, ретраи в

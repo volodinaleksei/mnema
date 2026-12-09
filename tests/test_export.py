@@ -597,8 +597,12 @@ def test_retention_keeps_unexported_job(env, monkeypatch, tmp_path):
     from mnema.core.models import Job
     from mnema.core.pipeline import retention_purge
 
-    monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
-    (tmp_path / "share").mkdir()
+    share = tmp_path / "share"
+    share.mkdir()
+    (share / ".mnema-export").write_text("")  # подтверждённая цель выгрузки
+    exported = share / "x.mp3"
+    exported.write_bytes(b"ID3audio")
+    monkeypatch.setenv("EXPORT_DIR", str(share))
     monkeypatch.setenv("RETENTION_DAYS", "1")
     jid = _mkjob(ended_ts=DAY_UTC, status="done")
     _mk_audio(jid)
@@ -608,7 +612,7 @@ def test_retention_keeps_unexported_job(env, monkeypatch, tmp_path):
         s.commit()
     assert retention_purge() == 0
     with get_session() as s:
-        s.get(Job, jid).export_json = {"audio": str(tmp_path / "share" / "x.mp3")}
+        s.get(Job, jid).export_json = {"audio": str(exported)}
         s.commit()
     assert retention_purge() == 1
 

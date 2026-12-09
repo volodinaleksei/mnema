@@ -629,12 +629,50 @@ def _delete_terminal_job(job_id: int, cutoff: dt.datetime) -> bool:
     return True
 
 
+def _notify_retention_export_unsafe(d) -> None:
+    """Alert о небезопасной цели выгрузки (не чаще раза в 6 ч).
+
+    Retention не должен падать из-за уведомления: любые ошибки глотаются
+    (fail-closed уже сработал — job'ы не удалены)."""
+    try:
+        dedup = "retention_export_unsafe"
+        now = dt.datetime.now(dt.timezone.utc)
+        with get_session() as s:
+            prev = s.scalars(select(Notification).where(
+                Notification.dedup_key == dedup).order_by(
+                    Notification.created_ts.desc())).first()
+            if prev is not None and prev.created_ts is not None:
+                ts = prev.created_ts
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=dt.timezone.utc)
+                if (now - ts) < dt.timedelta(hours=6):
+                    return
+        NotifyService().enqueue(
+            kind="job_export_failed",
+            dedup_key=dedup,
+            subject="[Mnema] Retention приостановлен: цель выгрузки небезопасна",
+            body=(f"EXPORT_DIR={d} задан, но цель выгрузки недоступна или не "
+                  "подтверждена маркером .mnema-export.\n"
+                  "Удаление старых записей остановлено, чтобы не потерять "
+                  "невыгруженные аудио и протоколы.\n"
+                  "Проверьте CIFS-маунт самба-шары (/export) и права "
+                  "uid=10001,gid=10001."),
+            data={"message": ("Retention приостановлен: цель выгрузки "
+                              "небезопасна, старые записи не удаляются. "
+                              "Проверьте CIFS-маунт /export.")})
+    except Exception:  # noqa: BLE001 — alert не должен ронять maintenance
+        log.exception("retention: alert о небезопасной цели выгрузки не отправлен")
+
+
 def retention_purge() -> int:
     """P2-6: RETENTION_DAYS — чистка терминальных job'ов старше N дней.
     0 = выключено. Пак 50 за tick. Родители split пропускаются (FK whole).
 
     Файлы удаляются только после успешного атомарного DELETE; job,
-    реанимированный между выборкой и удалением, остаётся целым."""
+    реанимированный между выборкой и удалением, остаётся целым. Если
+    EXPORT_DIR задан, удаление — только когда цель выгрузки подтверждена
+    (export_target_safe) и на ней лежат ВСЕ артефакты job'а; иначе ничего не
+    удаляется (fail-closed, необратимая потеря аудио/протоколов)."""
     import shutil
     from pathlib import Path
     from .models import (AudioFile, ConfirmEndRequest, Notification,
@@ -642,6 +680,15 @@ def retention_purge() -> int:
                          SessionHealth, Upload)
     days = int(settings.get("RETENTION_DAYS", "180") or 0)
     if days <= 0:
+        return 0
+    from .export import export_dir, export_target_safe
+    share = export_dir()
+    if share is not None and not export_target_safe():
+        # EXPORT_DIR задан, но каталог пропал/read-only или маунт подменён
+        # локальным каталогом без маркера: выгрузка не подтверждена.
+        log.error("retention: EXPORT_DIR %s задан, но цель выгрузки "
+                  "небезопасна — удаление старых job'ов отложено", share)
+        _notify_retention_export_unsafe(share)
         return 0
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
     purged = 0
@@ -658,12 +705,17 @@ def retention_purge() -> int:
                 Job.parent_job_id == jid).limit(1)).first()
             if has_child is not None:
                 continue
-            try:
-                from .export import export_configured
-                if export_configured() and not (j.export_json or {}).get("audio"):
+            if share is not None:
+                try:
+                    from .export import export_complete_for_retention
+                    proto = s.scalars(select(Protocol).where(
+                        Protocol.job_id == jid)).first()
+                    if not export_complete_for_retention(j, proto):
+                        continue
+                except Exception as e:  # noqa: BLE001 — fail-closed
+                    log.warning("retention: проверка выгрузки job %s не "
+                                "удалась (%s) — удаление пропущено", jid, e)
                     continue
-            except Exception:  # noqa: BLE001 — проверка экспорта не должна блокировать purge
-                pass
             paths: list[str] = []
             for a in s.scalars(select(AudioFile).where(AudioFile.job_id == jid)):
                 if a.path:

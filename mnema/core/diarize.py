@@ -31,6 +31,63 @@ def _retry_sec() -> float:
         return 600.0
 
 
+def _diar_batch() -> int:
+    """segmentation/embedding batch. GPU-дефолт намеренно небольшой: на
+    A4000/16 ГБ batch 32 с fp32 на 30-мин записи даёт OOM, после чего вся
+    встреча схлопывалась в один кластер SPEAKER_UNKNOWN."""
+    try:
+        return max(1, int(settings.get("DIAR_BATCH_SIZE", "4")))
+    except ValueError:
+        return 4
+
+
+def _set_batch(pipe, batch: int) -> None:
+    """Выставить batch у segmentation и embedding; запомнить его на pipe."""
+    try:
+        pipe._segmentation.batch_size = batch
+        pipe.embedding_batch_size = batch
+    except Exception:  # noqa: BLE001 — у тестовых заглушек атрибутов нет
+        pass
+    try:
+        pipe._mnema_batch = batch
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _is_oom(e: BaseException) -> bool:
+    """Похоже ли на нехватку памяти (CUDA/CPU), а не на другую ошибку."""
+    if isinstance(e, MemoryError):
+        return True
+    txt = str(e).lower()
+    return ("out of memory" in txt or "cuda oom" in txt
+            or ("batch_size" in txt and "too large" in txt))
+
+
+def _run_with_batch_retry(pipe, wav: Path, batch: int):
+    """Запуск диаризации с уменьшением batch при OOM (32→16→…→1).
+
+    Без этого один OOM возвращал всю встречу как один SPEAKER_UNKNOWN, а
+    voiceprint затем приклеивал к нему одно имя (job 65)."""
+    b = max(1, int(batch))
+    while True:
+        _set_batch(pipe, b)
+        try:
+            return _run_pipeline(pipe, wav)
+        except Exception as e:  # noqa: BLE001
+            if b <= 1 or not _is_oom(e):
+                raise
+            nb = max(1, b // 2)
+            log.warning("pyannote OOM at batch=%s (%r) — retry batch=%s",
+                        b, e, nb)
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:  # noqa: BLE001
+                pass
+            b = nb
+
+
 def diarize(wav: Path, vad_segments: list[dict]) -> list[str]:
     labels, _turns, _ratios = diarize_with_turns(wav, vad_segments)
     return labels
@@ -97,14 +154,8 @@ def _get_pyannote():
         # в pyannote 3.x batch-размеры не проходят через from_pretrained:
         # выставляем их после загрузки (segmentation — внутренний Inference,
         # embedding читается в execute() как самостоятельный атрибут).
-        batch = max(1, int(settings.get("DIAR_BATCH_SIZE", "4")))
-        if use_gpu:
-            batch = max(1, int(settings.get("DIAR_BATCH_SIZE", "32")))
-        try:
-            pipe._segmentation.batch_size = batch
-            pipe.embedding_batch_size = batch
-        except Exception:  # noqa: BLE001
-            pass
+        batch = _diar_batch()
+        _set_batch(pipe, batch)
         step = _seg_step()
         if step:
             # chunk segmentation-3.0 фиксирован (10 с), но шаг скольжения можно
@@ -165,7 +216,8 @@ def _run_pipeline(pipe, wav: Path):
 
 def _pyannote_labels(pipe, wav: Path,
                      vad_segments: list[dict]) -> tuple[list[str], list, list]:
-    diar = _run_pipeline(pipe, wav)
+    diar = _run_with_batch_retry(
+        pipe, wav, getattr(pipe, "_mnema_batch", _diar_batch()))
     turns = [[float(t.start), float(t.end), str(spk)]
              for t, _, spk in diar.itertracks(yield_label=True)]
     out: list[str] = []

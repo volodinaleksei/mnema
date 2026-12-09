@@ -192,6 +192,10 @@ def run_speaker_id(job_id: int) -> None:
         except Exception as e:  # noqa: BLE001
             log.warning("diarize failed (%s) — all segments SPEAKER_UNKNOWN", e)
             labels, turns, ratios = ["SPEAKER_UNKNOWN"] * len(segs), None, None
+        # turns is None = диаризация недоступна/сорвалась (OOM, DIARIZER=off).
+        # В этом случае нельзя отдавать всю встречу voiceprint'у: один общий
+        # кластер матчится в одного человека и «схлопывает» все голоса (job 65).
+        diar_failed = turns is None
         with get_session() as s:
             rows = s.scalars(select(Segment).where(Segment.job_id == job_id)
                              .order_by(Segment.t_start, Segment.id)).all()
@@ -210,11 +214,20 @@ def run_speaker_id(job_id: int) -> None:
                     # отсутствует) coverage не известен — не клеим.
                     row.speaker_source = "multi_voice"
                     row.needs_review = True
+                elif diar_failed:
+                    # имена не проставляем и ждём ре-рана диаризации
+                    row.speaker_name = None
+                    row.needs_review = True
             job = s.get(Job, job_id)
             if job is not None:
                 job.diar_turns = turns
             s.add(SessionEvent(job_id=job_id, event="diar_done",
                                detail=f"кластеров: {len(set(labels))}"))
+            if diar_failed:
+                s.add(SessionEvent(
+                    job_id=job_id, event="diar_failed",
+                    detail="диаризация недоступна: имена не проставляем, "
+                           "нужен повторный запуск после починки batch/GPU"))
             s.commit()
         # H3 (известное ограничение): _run_speaker здесь читает seg.asr_json,
         # который коммитит ПАРАЛЛЕЛЬНАЯ asr-ветка; если матчинг старше
@@ -223,7 +236,8 @@ def run_speaker_id(job_id: int) -> None:
         # идёт в join до разрешения кластеров); решение требует ремонта
         # оркестрации. Сходящий вариант: PHRASE_VERIFY=0 и посторонний
         # rerun `_run_speaker` (backfill) после asr_done.
-        _run_speaker(job_id)
+        if not diar_failed:
+            _run_speaker(job_id)
         # Повторная диаризация могла переименовать кластеры: pending-вопросы
         # про метки, которых больше нет, закрываем, иначе job висит до 48 ч.
         with get_session() as s:

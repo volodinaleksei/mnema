@@ -120,3 +120,44 @@ def test_diarizer_off_never_loads(monkeypatch):
 def test_bad_retry_env_falls_back_to_600(monkeypatch):
     monkeypatch.setenv("DIAR_RETRY_SEC", "ne-chislo")
     assert dz._retry_sec() == 600.0
+
+
+# ---- OOM/batch: не терять всю встречу из-за одного MemoryError (job 65) ------
+def test_diar_batch_default_is_safe(monkeypatch):
+    monkeypatch.delenv("DIAR_BATCH_SIZE", raising=False)
+    assert dz._diar_batch() == 4
+
+
+def test_is_oom_detects_pyannote_and_cuda_messages():
+    assert dz._is_oom(MemoryError("x")) is True
+    assert dz._is_oom(RuntimeError("CUDA out of memory")) is True
+    assert dz._is_oom(
+        RuntimeError("batch_size ( 32) is probably too large")) is True
+    assert dz._is_oom(ValueError("bad input")) is False
+
+
+def test_run_with_batch_retry_halves_on_oom(monkeypatch):
+    calls = []
+
+    def fake_run(pipe, wav):
+        calls.append(pipe._mnema_batch)
+        if pipe._mnema_batch > 1:
+            raise MemoryError("batch_size ( 32) is probably too large")
+        return "OK"
+
+    monkeypatch.setattr(dz, "_run_pipeline", fake_run)
+
+    class Pipe:
+        pass
+
+    assert dz._run_with_batch_retry(Pipe(), "x.wav", 4) == "OK"
+    assert calls == [4, 2, 1]
+
+
+def test_run_with_batch_retry_propagates_non_oom(monkeypatch):
+    def fake_run(pipe, wav):
+        raise ValueError("bad input")
+
+    monkeypatch.setattr(dz, "_run_pipeline", fake_run)
+    with pytest.raises(ValueError):
+        dz._run_with_batch_retry(object(), "x.wav", 4)

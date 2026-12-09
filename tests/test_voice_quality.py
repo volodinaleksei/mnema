@@ -170,6 +170,38 @@ def test_run_speaker_id_marks_overlap_multi_voice(db, tmp_path, monkeypatch):
         assert job.diar_turns == [[0.0, 5.0, "A"], [5.0, 10.0, "B"]]
 
 
+def test_run_speaker_id_skips_voiceprint_when_diarization_failed(
+        db, tmp_path, monkeypatch):
+    """OOM/DIARIZER=off (turns=None): не даём voiceprint схлопнуть всю
+    встречу в одного человека; имена очищаем, сегменты — на review (job 65)."""
+    import mnema.core.models as m
+    from mnema.core.db import get_session
+    with get_session() as s:
+        s.add(m.Job(id=1, topic="T", status="processing", source="upload"))
+        s.add(m.Segment(job_id=1, t_start=0.2, t_end=2.0, text="y",
+                        speaker_name="Волков", speaker_source="voiceprint"))
+        s.commit()
+    d = tmp_path / "jobs" / "1"
+    d.mkdir(parents=True, exist_ok=True)
+    _loud_speech_wav(d / "meeting.wav")
+    monkeypatch.setattr("mnema.core.diarize.diarize_with_turns",
+                        lambda wav, vad: (["SPEAKER_UNKNOWN"], None, None))
+    called = []
+    monkeypatch.setattr("mnema.worker.tasks._run_speaker",
+                        lambda job_id: called.append(job_id))
+    from mnema.worker.tasks import run_speaker_id
+    run_speaker_id(1)
+    assert called == []
+    with get_session() as s:
+        seg = s.scalars(select(m.Segment).where(m.Segment.job_id == 1)).first()
+        assert seg.speaker_name is None
+        assert seg.needs_review is True
+        ev = s.scalars(select(m.SessionEvent).where(
+            m.SessionEvent.job_id == 1,
+            m.SessionEvent.event == "diar_failed")).first()
+        assert ev is not None
+
+
 # ---- multi_voice не получает имени при матчинге/оператором ----------------------
 def _speaker_cluster_env(monkeypatch, verdict, profile_id, sim):
     import mnema.core.speaker as sp

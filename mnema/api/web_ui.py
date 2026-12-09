@@ -29,9 +29,46 @@ from .vnc import api_job_vnc
 
 router = APIRouter()
 
+
+def _mail_health(m: dict) -> dict:
+    """Фактический статус почты для бейджа: берём самый свежий сигнал —
+    ручную проверку подключения или последний опрос ящика."""
+    if not m.get("configured"):
+        return {"state": "not_configured", "label": "Не настроено",
+                "detail": None}
+
+    def _dt(value):
+        try:
+            return dt.datetime.fromisoformat(str(value)) if value else None
+        except (TypeError, ValueError):
+            return None
+
+    last_poll = _dt(m.get("last_check_ts"))
+    last_test = _dt(m.get("last_test_ts"))
+    try:
+        test_wins = last_test is not None and (
+            last_poll is None or last_test >= last_poll)
+    except TypeError:  # naive/aware из старого файла — считаем последнюю ручную
+        test_wins = last_test is not None
+    if test_wins:
+        ok, detail = m.get("last_test_ok"), m.get("last_test_detail")
+    elif last_poll is not None:
+        ok, detail = m.get("last_ok"), m.get("last_error")
+    else:
+        ok, detail = None, None
+    if ok is True:
+        return {"state": "done", "label": "Работает", "detail": None}
+    if ok is False:
+        return {"state": "failed", "label": "Не отвечает",
+                "detail": detail or None}
+    return {"state": "pending", "label": "Не проверено", "detail": None}
+
+
 @router.get("/", response_class=HTMLResponse)
 def web_dashboard(request: Request):
     caps = capability_status(probe=False)
+    from ..core.session_health import drain_results
+    drain_results()
     with get_session() as s:
         active = s.scalars(select(Job).where(
             Job.status.in_(("scheduled", "launching", "recording", "processing",
@@ -57,11 +94,12 @@ def web_dashboard(request: Request):
             if t:
                 job_stage[j.id] = t
     from ..core.mail_sync import status as mail_status
+    mail_state = mail_status()
     return templates.TemplateResponse(request, "dashboard.html", {
         "request": request, "caps": caps, "active": active,
         "recent_failed": recent_failed, "zoom_health": h, "queue_ok": queue_ok,
         "vnc_setup": setup, "vnc_jobs": vnc_jobs, "job_stage": job_stage,
-        "mail_state": mail_status(),
+        "mail_state": mail_state, "mail_health": _mail_health(mail_state),
         "job_status_counts": _status_counts()})
 
 

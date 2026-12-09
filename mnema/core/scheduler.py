@@ -304,6 +304,11 @@ def maintenance_job() -> None:
     except Exception:  # noqa: BLE001 — P1-1: sweeper не ронит maintenance
         log.exception("stalled_processing_watch failed")
     try:
+        from .session_health import drain_results
+        drain_results()
+    except Exception:  # noqa: BLE001 — health-check не ронит maintenance
+        log.exception("session health drain failed")
+    try:
         NotifyService().dispatch_pending()
     except Exception:  # noqa: BLE001 — отказ SMTP/рендера не ронит остаток тика
         log.exception("dispatch_pending failed")

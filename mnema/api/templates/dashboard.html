@@ -3,30 +3,47 @@
 {% block content %}
 <h2>Панель управления</h2>
 <div class="card">
-  <h3>Состояние сервисов</h3>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap">
+    <h3>Состояние сервисов</h3>
+    <span><span id="caps-check-status" class="muted"></span>
+      <button type="button" onclick="checkCapabilities(true)">Проверить</button></span>
+  </div>
   <div class="table-wrap">
   <table>
     <tr><th>Языковая модель</th><td>
-      <span class="badge {{ caps.llm.state }}">{{ 'Настроено' if caps.llm.state=='configured' else ('Ошибка настройки' if caps.llm.state=='misconfigured' else 'Не настроено') }}</span>
-      <span class="muted">сервер={{ caps.llm.backend or '—' }}, модель={{ caps.llm.model or '—' }}</span>
-      {% if caps.llm.probe %}<span class="muted"> · проверка: {{ 'в порядке' if caps.llm.probe.ok else caps.llm.probe.detail }}</span>{% endif %}</td></tr>
+      {%- set l = caps.llm %}
+      {%- if l.probe and l.probe.ok %}<span class="badge done" id="cap-llm-badge">Работает</span>
+      {%- elif l.probe %}<span class="badge failed" id="cap-llm-badge">Не отвечает</span>
+      {%- elif l.state == 'not_configured' %}<span class="badge not_configured" id="cap-llm-badge">Не настроено</span>
+      {%- else %}<span class="badge pending" id="cap-llm-badge">Не проверено</span>{% endif %}
+      <span class="muted">сервер={{ l.backend or '—' }}, модель={{ l.model or '—' }}</span>
+      <span class="muted" id="cap-llm-detail">{% if l.probe %} · проверка: {{ 'в порядке' if l.probe.ok else l.probe.detail }}{% endif %}</span></td></tr>
     <tr><th>Распознавание речи</th><td>
-      <span class="badge {{ caps.asr.state }}">{{ 'Настроено' if caps.asr.state=='configured' else ('Ошибка настройки' if caps.asr.state=='misconfigured' else 'Не настроено') }}</span>
-      <span class="muted">сервер={{ caps.asr.backend }}, модель={{ caps.asr.model or '—' }}</span>
-      {% if caps.asr.probe %}<span class="muted"> · проверка: {{ 'в порядке' if caps.asr.probe.ok else caps.asr.probe.detail }}</span>{% endif %}</td></tr>
+      {%- set a = caps.asr %}
+      {%- if a.probe and a.probe.ok %}<span class="badge done" id="cap-asr-badge">Работает</span>
+      {%- elif a.probe %}<span class="badge failed" id="cap-asr-badge">Не отвечает</span>
+      {%- elif a.state == 'not_configured' %}<span class="badge not_configured" id="cap-asr-badge">Не настроено</span>
+      {%- else %}<span class="badge pending" id="cap-asr-badge">Не проверено</span>{% endif %}
+      <span class="muted">сервер={{ a.backend }}, модель={{ a.model or '—' }}</span>
+      <span class="muted" id="cap-asr-detail">{% if a.probe %} · проверка: {{ 'в порядке' if a.probe.ok else a.probe.detail }}{% endif %}</span></td></tr>
     <tr><th>Почта (расписание)</th><td>
       {% set m = caps.mail %}
-      <span class="badge {{ m.state }}">{{ 'Настроено' if m.state=='configured' else 'Не настроено' }}</span>
+      <span class="badge {{ mail_health.state }}" id="mail-badge">{{ mail_health.label }}</span>
       <span class="muted">сервер={{ m.host or '—' }}, ящик={{ m.mailbox or '—' }}</span>
       {% if mail_state.last_check_local %}<span class="muted"> · проверено {{ mail_state.last_check_local }}</span>{% endif %}
-      {% if mail_state.last_error %}<span class="muted"> · {{ mail_state.last_error }}</span>{% endif %}
+      {% if mail_health.detail %}<span class="muted"> · {{ mail_health.detail }}</span>{% endif %}
+      <button type="button" id="mail-check" onclick="checkMail()">Проверить</button>
+      <span id="mail-check-status" class="muted"></span>
       <span class="muted"> · <a href="/mail">настройка и проверка</a></span></td></tr>
     <tr><th>Сессия Zoom</th><td>
       {% if zoom_health %}
-        <span class="badge {{ 'done' if zoom_health.ok else 'failed' }}">{{ 'В порядке' if zoom_health.ok else 'Проблема' }}</span>
+        <span class="badge {{ 'done' if zoom_health.ok else 'failed' }}" id="zoom-badge">{{ 'В порядке' if zoom_health.ok else 'Проблема' }}</span>
         {% if not zoom_health.ok and zoom_health.detail %}<span class="muted">{{ zoom_health.detail }}</span>{% endif %}
         <span class="muted"> · проверено {{ zoom_health.checked_ts|msk }}</span>
-      {% else %}<span class="muted">проверка ещё не выполнялась</span>{% endif %}</td></tr>
+      {% else %}<span class="badge pending" id="zoom-badge">Не проверено</span>
+        <span class="muted">проверка ещё не выполнялась</span>{% endif %}
+      <button type="button" id="zoom-check" onclick="checkZoomSession()">Проверить</button>
+      <span id="zoom-check-status" class="muted"></span></td></tr>
     <tr><th>VNC: экран настройки</th><td>
       {% if vnc_setup and vnc_setup.status in ('ready','running') %}
         <span class="badge done">Активна</span>
@@ -105,6 +122,99 @@
 {% endblock %}
 {% block scripts %}
 <script>
+// Проверки сервисов: зелёный = реально отвечает, а не «задан в env».
+// LLM/ASR опрашиваются фоновым fetch после загрузки (cooldown 30 с на сервере),
+// кнопка «Проверить» форсирует свежую пробу.
+function capTime(iso) {
+  try {
+    return new Date(iso).toLocaleString('ru-RU', {
+      day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'
+    });
+  } catch (e) { return ''; }
+}
+function applyCap(name, info) {
+  const badge = document.getElementById('cap-' + name + '-badge');
+  const detail = document.getElementById('cap-' + name + '-detail');
+  if (!badge) return;
+  let cls, label;
+  if (info.state === 'not_configured') { cls = 'not_configured'; label = 'Не настроено'; }
+  else if (info.probe && info.probe.ok) { cls = 'done'; label = 'Работает'; }
+  else if (info.probe || info.state === 'misconfigured') { cls = 'failed'; label = 'Не отвечает'; }
+  else { cls = 'pending'; label = 'Не проверено'; }
+  badge.className = 'badge ' + cls;
+  badge.textContent = label;
+  if (detail) {
+    detail.textContent = '';
+    if (info.probe) {
+      const t = info.probe.checked_ts ? ' · ' + capTime(info.probe.checked_ts) : '';
+      detail.textContent = ' · проверка: ' +
+        (info.probe.ok ? 'в порядке' : (info.probe.detail || 'ошибка')) + t;
+    }
+  }
+}
+function checkCapabilities(force) {
+  const st = document.getElementById('caps-check-status');
+  if (st) st.textContent = 'проверка…';
+  fetch('/api/capabilities' + (force ? '?force=1' : ''))
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      applyCap('llm', d.llm); applyCap('asr', d.asr);
+      if (st) st.textContent = '';
+    })
+    .catch(function (e) {
+      if (st) st.textContent = 'ошибка проверки: ' + e.message;
+    });
+}
+checkCapabilities(false);
+
+function checkMail() {
+  const btn = document.getElementById('mail-check');
+  const st = document.getElementById('mail-check-status');
+  if (btn) btn.disabled = true;
+  if (st) st.textContent = 'проверка…';
+  fetch('/api/mail/test', { method: 'POST' })
+    .then(function (r) { return r.json(); })
+    .then(function () { location.reload(); })
+    .catch(function (e) {
+      if (btn) btn.disabled = false;
+      if (st) st.textContent = 'ошибка: ' + e.message;
+    });
+}
+
+function checkZoomSession() {
+  const btn = document.getElementById('zoom-check');
+  const st = document.getElementById('zoom-check-status');
+  if (btn) btn.disabled = true;
+  if (st) st.textContent = 'проверка запущена (до 1 мин)…';
+  fetch('/api/session/check', { method: 'POST' })
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (!d.queued) {
+        if (btn) btn.disabled = false;
+        if (st) st.textContent = 'web-bot/redis недоступны';
+        return;
+      }
+      pollZoomResult(d.since, 0, st, btn);
+    })
+    .catch(function (e) {
+      if (btn) btn.disabled = false;
+      if (st) st.textContent = 'ошибка: ' + e.message;
+    });
+}
+function pollZoomResult(since, n, st, btn) {
+  fetch('/api/session/health')
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (d && d.checked_ts && d.checked_ts !== since) { location.reload(); return; }
+      if (n < 30) { setTimeout(function () { pollZoomResult(since, n + 1, st, btn); }, 3000); }
+      else if (st) { st.textContent = 'результат не получен — проверьте web-bot'; if (btn) btn.disabled = false; }
+    })
+    .catch(function () {
+      if (n < 30) { setTimeout(function () { pollZoomResult(since, n + 1, st, btn); }, 3000); }
+      else if (st) { st.textContent = 'ошибка запроса результата'; if (btn) btn.disabled = false; }
+    });
+}
+
 // VNC-сессии панели: живой экран открывается сразу, создание идёт через fetch.
 // Обновление таблиц активных записей — htmx-поллинг блока #dash-live (выше).
 function openVncUrl(data) {

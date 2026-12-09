@@ -65,7 +65,31 @@ def test_api_capabilities_probes_on_demand(web):
     # проба по заведомо мёртвому URL -> misconfigured с деталью ошибки
     assert caps["llm"]["state"] == "misconfigured"
     assert caps["llm"]["probe"]["ok"] is False
+    assert caps["llm"]["probe"]["checked_ts"]  # время проверки для дашборда
     assert caps["asr"]["state"] == "misconfigured"
+
+
+def test_dashboard_shows_probe_result_not_just_configured(web):
+    """Дашборд показывает фактический результат пробы (12.2026): «Не отвечает»
+    вместо зелёного «Настроено» при недоступном сервисе."""
+    web.get("/api/capabilities", params={"force": "1"})  # прогреваем кэш
+    html = web.get("/").text
+    assert 'class="badge failed" id="cap-llm-badge"' in html
+    assert "Не отвечает" in html
+    assert 'id="cap-llm-detail"' in html
+
+
+def test_dashboard_configured_but_unprobed_is_pending(web, monkeypatch):
+    """Заданный URL без единой пробы — не зелёный, а нейтральное «Не проверено»."""
+    monkeypatch.setenv("LLM_BASE_URL", "http://llm.example/v1")
+    from mnema.core import settings as st
+    from mnema.core.capabilities import _cooldowns
+    st.clear_cache()
+    _cooldowns.clear()
+    html = web.get("/").text
+    assert 'class="badge pending" id="cap-llm-badge"' in html
+
+
 
 
 def test_health_shows_last_cached_probe_after_api_call(web):

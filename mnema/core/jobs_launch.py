@@ -318,9 +318,9 @@ def request_stop(job_id: int, reason: str | None = None) -> bool:
     return False
 
 
-def request_session_healthcheck() -> None:
-    _queue_push(HEALTHCHECK_KEY,
-                {"ts": dt.datetime.now(dt.timezone.utc).isoformat()})
+def request_session_healthcheck() -> bool:
+    return _queue_push(HEALTHCHECK_KEY,
+                       {"ts": dt.datetime.now(dt.timezone.utc).isoformat()})
 
 
 def request_salvage(job_id: int, reason: str | None = None) -> bool:

@@ -90,3 +90,30 @@ def api_capabilities(force: bool = False):
     """Свежие capability-пробы LLM/ASR (синхронно, до 2×5 с): ручной вызов
     оператором/мониторингом; /health их не выполняет."""
     return capability_status(force=force)
+
+
+@router.get("/api/session/health")
+def api_session_health():
+    """Последняя проверка Zoom-сессии. Сначала переносит свежий результат
+    web-bot из redis, чтобы дашборд не ждал maintenance-тик."""
+    from ..core.session_health import drain_results, latest, to_iso
+    drain_results()
+    h = latest()
+    if h is None:
+        return {"ok": None, "detail": None, "checked_ts": None}
+    return {"ok": h.ok, "detail": h.detail,
+            "checked_ts": to_iso(h.checked_ts)}
+
+
+@router.post("/api/session/check")
+def api_session_check():
+    """Поставить health-check Zoom-сессии в очередь web-bot (ручная кнопка).
+
+    `queued=false` — web-bot/redis недоступны; `since` — время последней
+    проверки, по нему дашборд отличает новый результат от старого."""
+    from ..core.jobs_launch import request_session_healthcheck
+    from ..core.session_health import latest, to_iso
+    queued = request_session_healthcheck()
+    h = latest()
+    return {"ok": True, "queued": bool(queued),
+            "since": to_iso(h.checked_ts) if h is not None else None}

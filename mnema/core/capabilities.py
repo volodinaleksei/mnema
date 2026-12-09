@@ -6,6 +6,7 @@ probe: GET /models (llm), GET /models или /health (asr) — дёшево.
 """
 from __future__ import annotations
 
+import datetime as dt
 import time
 
 import httpx
@@ -60,7 +61,10 @@ def capability_status(force: bool = False, probe: bool = True) -> dict:
             if probe and (force or last is None
                           or (now - last[0]) > PROBE_COOLDOWN_S):
                 ok, detail = _probe(url, key, probe_path)
-                base["probe"] = {"ok": ok, "detail": detail}
+                base["probe"] = {
+                    "ok": ok, "detail": detail,
+                    "checked_ts": dt.datetime.now(dt.timezone.utc).isoformat(),
+                }
                 base["state"] = "configured" if ok else "misconfigured"
                 _cooldowns[cap] = (now, dict(base))
             out[cap] = base

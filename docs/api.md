@@ -895,7 +895,8 @@ maintenance по истечении `REVIEW_TIMEOUT_HOURS`; `mixed` — все �
 
 Проверяет: доступные возможности (LLM/ASR; почта — `configured`/`not_configured`
 без сетевого probe), состояние Zoom-сессии
-(последняя `SessionHealth`), доступность очереди (Redis ping). DB/Redis-пробы
+(последняя `SessionHealth`, результат health-check забирается из redis), доступность
+очереди (Redis ping). DB/Redis-пробы
 кэшируются на 5 секунд, чтобы частый мониторинг не создавал лишнюю нагрузку;
 деградация Redis видна на следующем тике compose-healthcheck.
 
@@ -918,7 +919,32 @@ Zoom-сессии по `X-API-Key`/Bearer/cookie.
 Свежие probe LLM/ASR (синхронно, до 2×5 с на каждый) — для ручной проверки
 оператором/мониторингом. `?force=1` — проба без учёта cooldown (30 с).
 Ответ — как `capabilities` в `/health`; при недоступности сервиса состояние
-`misconfigured` с деталью ошибки. Под периметром авторизации (как `/api/*`).
+`misconfigured` с деталью ошибки; у выполненной пробы есть `probe.checked_ts`
+(время проверки, ISO). Под периметром авторизации (как `/api/*`).
+
+### `GET /api/session/health`
+
+Последняя проверка Zoom-сессии (`SessionHealth`). Перед ответом api переносит
+накопившийся результат web-bot из redis-списка `mnema:session_health` в БД, так
+что дашборд видит свежую проверку без ожидания maintenance-тика.
+
+```json
+{"ok": true, "detail": null, "checked_ts": "2026-12-09T10:00:00+00:00"}
+```
+
+Если проверка ещё не выполнялась — `{"ok": null, "detail": null,
+"checked_ts": null}`.
+
+### `POST /api/session/check`
+
+Ставит health-check Zoom-сессии в очередь web-bot (ручная кнопка на дашборде).
+`queued=false` — redis/web-bot недоступны. `since` — время последней проверки:
+по нему дашборд отличает новый результат от старого.
+
+```json
+{"ok": true, "queued": true, "since": "2026-12-09T09:00:00+00:00"}
+```
+
 
 ---
 
@@ -930,7 +956,7 @@ Zoom-сессии по `X-API-Key`/Bearer/cookie.
 | Метод и путь | Описание |
 |---|---|
 | `GET /static/*` | Статика (css/js) |
-| `GET /` | Дашборд: активные встречи, ошибки, здоровье очередей/Zoom, VNC |
+| `GET /` | Дашборд: активные встречи, ошибки, здоровье очередей/Zoom, VNC. Сервисы показывают фактический результат проверки (`Работает`/`Не отвечает`/`Не проверено`), а не только «задано в env»; кнопки «Проверить» для LLM/ASR (проба), почты (IMAP-тест) и Zoom-сессии (health-check через web-bot) |
 | `GET /jobs` | Список встреч (`?status=` фильтр) |
 | `POST /jobs/create` | Форма создания встречи (preset_id / meeting_link / pwd / topic / start_at / end_at / start_now); ошибки — redirect `?error=link|date|preset|end_before_start` |
 | `POST /jobs/{jid}/cancel` | Отмена встречи |

@@ -890,6 +890,32 @@ def test_dashboard_shows_mail_row(client, monkeypatch):
     assert 'class="empty compact"' not in r.text
 
 
+def test_mail_health_reflects_latest_check():
+    """Бейдж почты — по факту проверки, а не по «configured» (12.2026)."""
+    from mnema.api.web_ui import _mail_health
+    assert _mail_health({"configured": False})["state"] == "not_configured"
+    assert _mail_health({"configured": True})["state"] == "pending"
+    assert _mail_health({
+        "configured": True, "last_check_ts": "2026-01-01T10:00:00+00:00",
+        "last_ok": True})["state"] == "done"
+    failed = _mail_health({
+        "configured": True, "last_check_ts": "2026-01-01T10:00:00+00:00",
+        "last_ok": False, "last_error": "IMAP timeout"})
+    assert failed["state"] == "failed"
+    assert failed["detail"] == "IMAP timeout"
+
+
+def test_mail_health_manual_test_wins_when_newer():
+    from mnema.api.web_ui import _mail_health
+    status = {
+        "configured": True,
+        "last_check_ts": "2026-01-01T10:00:00+00:00", "last_ok": False,
+        "last_error": "old poll error",
+        "last_test_ts": "2026-01-01T11:00:00+00:00", "last_test_ok": True,
+    }
+    assert _mail_health(status)["state"] == "done"
+
+
 def test_transient_error_does_not_lose_message(db, conn, monkeypatch):
     """last_uid двигается только после успешной обработки: сбой БД не съедает invite."""
     from mnema.core import mail_sync

@@ -161,6 +161,28 @@ def test_web_job_cancel(web):
     assert web.post("/jobs/999999/cancel").status_code == 404
 
 
+@pytest.mark.parametrize("status", ["processing", "uploading"])
+def test_web_job_delete_busy_rejected(web, status):
+    """P1-3: удаление во время обработки — гонка с воркером (409), встреча
+    остаётся; оператор должен сначала её отменить."""
+    jid = _mk_job(status=status)
+    r = web.post(f"/jobs/{jid}/delete", follow_redirects=False)
+    assert r.status_code == 409
+    assert web.get(f"/api/jobs/{jid}").status_code == 200
+
+
+def test_web_job_delete_removes_job_dir(web):
+    """P1-3: удаление из web-UI чистит и рабочий каталог встречи."""
+    jid = _mk_job(status="done")
+    from mnema.core.paths import job_dir
+    d = job_dir(jid)
+    d.mkdir(parents=True)
+    (d / "meeting-full.wav").write_bytes(b"RIFF")
+    r = web.post(f"/jobs/{jid}/delete", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/jobs"
+    assert not d.exists()
+
+
 def test_jobs_action_buttons_share_one_line(web):
     """Отмена и выход в списке встреч стоят в строку, а не друг под другом."""
     _mk_job(status="recording", topic="Кнопки в строку")

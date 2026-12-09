@@ -23,6 +23,10 @@ def _utcnow() -> dt.datetime:
 
 class Job(Base):
     __tablename__ = "jobs"
+    # P1-3: SQLite без AUTOINCREMENT переиспользует освободившийся максимальный
+    # id (новая встреча получала каталог/аудио удалённой). Postgres ключевое
+    # слово игнорирует — у него id выдаёт последовательность (не переиспользует).
+    __table_args__ = {"sqlite_autoincrement": True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     zoom_meeting_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)

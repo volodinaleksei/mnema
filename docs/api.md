@@ -962,7 +962,7 @@ Zoom-сессии по `X-API-Key`/Bearer/cookie.
 | `POST /jobs/{jid}/cancel` | Отмена встречи |
 | `POST /jobs/{jid}/rename` | Переименовать (поле `topic`) |
 | `POST /jobs/{jid}/update` | Редактирование ещё не начатой встречи (`meeting_link`/`pwd`/`topic`/`start_at`/`end_at`); пустой `end_at` в форме — очистить (`update_job` различает `None` = очистить и «не присылалось» = не трогать); `end_at <= start_at` → `422` |
-| `POST /jobs/{jid}/delete` | Удаление (для `launching/recording` — `409`) |
+| `POST /jobs/{jid}/delete` | Удаление (для `launching/recording` — `409`; для `processing/uploading` — `409`, сначала отмените встречу: удаление гоняется с воркером); рабочий каталог `data/jobs/<id>` удаляется целиком |
 | `POST /jobs/{jid}/leave` | Выход из созвона (как `POST /api/jobs/{jid}/leave`) |
 | `POST /jobs/{jid}/vnc` | Экран встречи (как `POST /api/jobs/{jid}/vnc`) |
 | `POST /jobs/{jid}/rerun-llm` | Перезапуск LLM-анализа (только `done`/`awaiting_llm`, иначе `409`); повторный rerun не копит дубликаты в очереди — ждущая попытка переиспользуется |

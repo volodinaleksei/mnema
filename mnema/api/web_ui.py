@@ -11,7 +11,8 @@ from sqlalchemy import and_, func, or_, select
 
 from ..core.capabilities import capability_status
 from ..core.db import get_session
-from ..core.jobs_api import cancel_job, create_job, delete_job, rename_job, update_job
+from ..core.jobs_api import (JobBusy, cancel_job, create_job, delete_job,
+                             rename_job, update_job)
 from ..core.models import (AudioFile, Job, Notification, PresetLink, Protocol,
                            ReviewRequest, Segment, SessionEvent, SessionHealth,
                            Upload, VoiceProfile)
@@ -274,7 +275,12 @@ def web_job_delete(jid: int):
             raise HTTPException(404)
         if job.status in ("launching", "recording"):
             raise HTTPException(409, "Остановите встречу перед удалением")
-    delete_job(jid)
+    try:
+        delete_job(jid)
+    except JobBusy as e:
+        # processing/uploading — гонка с воркером: удалять нельзя, только
+        # отменять (P1-3)
+        raise HTTPException(409, str(e))
     return RedirectResponse("/jobs", status_code=303)
 
 

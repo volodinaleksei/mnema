@@ -650,6 +650,12 @@ def test_delete_parent_deletes_children(env, monkeypatch):
     _stub_detect(monkeypatch, [{"t": 1800.0, "confidence": 0.95,
                                 "topic_after": ""}])
     kids = sp.split_job(jid)
+    # P1-3: удаление processing-встречи запрещено (гонка с воркером), поэтому
+    # эмулируем терминальное состояние, в котором оператор жмёт «удалить».
+    with get_session() as s:
+        for tid in [jid, *kids]:
+            s.get(Job, tid).status = "done"
+        s.commit()
     assert delete_job(jid) is True
     with get_session() as s:
         assert s.get(Job, jid) is None

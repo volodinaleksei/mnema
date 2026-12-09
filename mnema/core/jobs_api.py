@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import shutil
 from pathlib import Path
 
 from sqlalchemy import select
 
 from .db import get_session
 from .models import Job, Protocol, ReviewRequest, SessionEvent
+from .paths import job_dir, jobs_root
 from .secrets_store import delete_pwd, store_pwd
 from .zoom_link import extract_meeting_id, normalize_join_link
 
@@ -205,22 +207,65 @@ def update_job(job_id: int, *, meeting_link: str = "", pwd: str = "",
     return job
 
 
+class JobBusy(Exception):
+    """Встречу нельзя удалить: воркер ещё пишет/обрабатывает её данные.
+
+    Удаление во время processing/uploading — гонка с воркером: он продолжает
+    писать в data/jobs/<id> после rmtree, а SQLite/Postgres могут отдать
+    освободившийся id новой встрече (P1-3).
+    """
+
+
+DELETE_BUSY_STATUSES = ("processing", "uploading")
+
+
 def delete_job(job_id: int) -> bool:
     """Полное удаление встречи: БД-записи + файлы на диске + secret.
 
     Возврат True ЕСЛИ встреча существовала и удалена, False если нет.
     Потомки разделения (parent_job_id) удаляются вместе с родителем,
-    иначе FK-потомки осиротеют и дальнейшее удаление невозможно."""
-    targets = [job_id]
+    иначе FK-потомки осиротеют и дальнейшее удаление невозможно.
+
+    Встречи в processing/uploading не удаляются (JobBusy): сначала их надо
+    отменить, иначе воркер продолжит писать в уже удалённый каталог."""
     with get_session() as s:
-        if s.get(Job, job_id) is None:
+        job = s.get(Job, job_id)
+        if job is None:
             return False
+        targets = [job_id]
         kids = s.scalars(select(Job.id).where(Job.parent_job_id == job_id)).all()
-    targets = list(kids) + [job_id]  # детей чистим раньше родителя (FK)
+        targets = list(kids) + targets  # детей чистим раньше родителя (FK)
+        statuses = dict(s.execute(
+            select(Job.id, Job.status).where(Job.id.in_(targets))).all())
+        busy = [tid for tid in targets
+                if statuses.get(tid) in DELETE_BUSY_STATUSES]
+    if busy:
+        raise JobBusy(
+            "Нельзя удалить встречу во время обработки — сначала отмените её")
     for tid in targets:
         _purge_job(tid)
         _remove_launch_jobs(tid)
+        _remove_job_dir(tid)
     return True
+
+
+def _remove_job_dir(job_id: int) -> None:
+    """Удалить рабочий каталог data/jobs/<id> целиком (P1-3).
+
+    _purge_job удаляет только пути, зарегистрированные в БД; meeting-full.wav/
+    mp3, непринятые raw-чанки и прочие остатки оставались на диске. rmtree
+    вызывается ПОСЛЕ unlink файлов из БД (порядок из _purge_job): протоколы и
+    аудио могут лежать внутри этого же каталога.
+
+    Удаляем только если путь — ровно jobs_root()/<целое id>: опечатка/id-строкой
+    с «..» не должна снести соседний каталог или весь jobs_root.
+    """
+    if not isinstance(job_id, int) or job_id <= 0:
+        return
+    d = job_dir(job_id)
+    if d.name != str(job_id) or d.parent != jobs_root():
+        return
+    shutil.rmtree(d, ignore_errors=True)
 
 
 def _purge_job(job_id: int) -> None:

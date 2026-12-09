@@ -409,9 +409,19 @@ def web_reviews(request: Request, job_id: int | None = None):
                 grouped[(seg.job_id, seg.speaker_id)].append(seg)
         refsegs = {r.id: grouped.get((r.job_id, r.cluster_label), [])
                    for r in pending}
+        # кандидат voiceprint (r.candidate в шаблоне — не поле модели): без
+        # этой карты страница показывала «голос не опознан» даже при hint.
+        cand_ids = {r.candidate_profile_id for r in pending
+                    if r.candidate_profile_id}
+        cand_profiles = ({v.id: v for v in s.scalars(
+            select(VoiceProfile).where(VoiceProfile.id.in_(cand_ids))).all()}
+            if cand_ids else {})
+        candidates = {r.id: cand_profiles.get(r.candidate_profile_id)
+                      for r in pending}
     return templates.TemplateResponse(request, "reviews.html", {
         "request": request, "pending": pending, "profiles": profiles,
-        "jobs": jobs, "refsegs": refsegs, "job_id": job_id})
+        "jobs": jobs, "refsegs": refsegs, "job_id": job_id,
+        "candidates": candidates})
 
 
 @router.get("/mail", response_class=HTMLResponse)

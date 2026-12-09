@@ -700,6 +700,41 @@ def test_reviews_page_with_pending(client):
     assert api and api[0]["cluster_label"] == "SPEAKER_UNKNOWN"
 
 
+def test_reviews_page_shows_voiceprint_candidate(client):
+    """Страница уточнений показывает вероятного кандидата и сходство.
+
+    `r.candidate` — не поле модели, поэтому route передаёт карту кандидатов;
+    без неё все кластеры выглядели как «голос не опознан»."""
+    from mnema.core.db import get_session
+    from mnema.core.models import ReviewRequest, VoiceProfile
+    jid = client.post("/api/jobs", json={"meeting_id": "810810811"}).json()["id"]
+    with get_session() as s:
+        v = VoiceProfile(employee_name="Волков Игорь Алексеевич",
+                         embedding=[1.0, 0.0])
+        s.add(v)
+        s.flush()
+        s.add(ReviewRequest(job_id=jid, cluster_label="SPEAKER_08",
+                            candidate_profile_id=v.id, similarity=0.512))
+        s.commit()
+    html = client.get("/reviews").text
+    assert "Возможно, это" in html
+    assert "Волков Игорь Алексеевич" in html
+    assert "51%" in html
+
+
+def test_reviews_page_shows_best_similarity_without_candidate(client):
+    """Ниже порога hint кандидата нет, но лучшее сходство показываем."""
+    from mnema.core.db import get_session
+    from mnema.core.models import ReviewRequest
+    jid = client.post("/api/jobs", json={"meeting_id": "810810812"}).json()["id"]
+    with get_session() as s:
+        s.add(ReviewRequest(job_id=jid, cluster_label="SPEAKER_05",
+                            similarity=0.38))
+        s.commit()
+    html = client.get("/reviews").text
+    assert "лучшее сходство 38%" in html
+
+
 def test_reviews_page_filtered_by_job(client):
     """Ссылка из встречи ведёт на уточнения только этой встречи."""
     from mnema.core.db import get_session

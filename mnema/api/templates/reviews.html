@@ -3,23 +3,25 @@
 {% block content %}
 <div class="page-head"><h2>Очередь уточнений</h2></div>
 {% for r in pending %}
+{% set cand = candidates.get(r.id) %}
+{% set sim_pct = '%.0f'|format((r.similarity or 0)*100) %}
 <div class="card callout-warn">
   <h3 class="card-head">
-    <span>Встреча №{{ r.job_id }} ({{ jobs[r.job_id].topic if r.job_id in jobs else '' }}) — голосовой кластер «{{ r.cluster_label }}»</span>
+    <span>Встреча №{{ r.job_id }} ({{ jobs[r.job_id].topic if r.job_id in jobs else '' }}) — голосовой кластер «{{ r.cluster_label }}»{% if cand %} — {% if (r.similarity or 0) >= 0.65 %}похоже на{% else %}возможно,{% endif %} <b>{{ cand.employee_name }}</b> ({{ sim_pct }}%){% endif %}</span>
     <button type="button" class="flex-none" onclick="toggleCluster({{ r.id }})" id="toggle_{{ r.id }}">Свернуть</button>
   </h3>
   <div id="cluster_body_{{ r.id }}">
-  {% if r.candidate %}
-    <p>Похоже на <b>{{ r.candidate }}</b> ({{ '%.0f'|format((r.similarity or 0)*100) }}%). Это он?</p>
-    <form onsubmit="answer({{ r.id }}, {{ r.candidate_id }}, null);return false;">
-      <button type="submit">Да, это {{ r.candidate }}</button>
+  {% if cand %}
+    <p>{% if (r.similarity or 0) >= 0.65 %}Похоже на{% else %}Возможно, это{% endif %} <b>{{ cand.employee_name }}</b> ({{ sim_pct }}%). Это он?</p>
+    <form onsubmit="answer({{ r.id }}, {{ cand.id }}, null);return false;">
+      <button type="submit">Да, это {{ cand.employee_name }}</button>
     </form>
     <form class="mt-md" onsubmit="return createFor({{ r.id }})">
       Нет — создать новый профиль: <input placeholder="ФИО" id="name_{{ r.id }}" required>
       <button type="submit">Создать</button>
     </form>
   {% else %}
-    <p>Голос не опознан. Выберите сотрудника или создайте профиль:</p>
+    <p>Голос не опознан{% if r.similarity %}, лучшее сходство {{ sim_pct }}% (ниже порога){% endif %}. Выберите сотрудника или создайте профиль:</p>
     <form onsubmit="return createFor({{ r.id }})">
       <select id="sel_{{ r.id }}">
         <option value="">— создать нового: </option>

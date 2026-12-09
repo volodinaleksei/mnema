@@ -99,6 +99,22 @@ def test_create_job_from_preset_uses_preset_pwd_when_link_prefilled(client):
     assert info["join_link"] == "https://us06web.zoom.us/my/corp.vip"
 
 
+def test_join_info_uses_saved_preset_when_job_has_no_pwd(client, monkeypatch):
+    """job без пароля (импорт письма): join-info подбирает сохранённый
+    PMN-пресет по числовому meeting_id и отдаёт его ссылку+пароль (job 65)."""
+    client.post("/presets/add", data={
+        "title": "VIP",
+        "meeting_link": "https://us06web.zoom.us/my/corp.vip?pwd=vippw"})
+    jid = client.post("/api/jobs", json={
+        "meeting_id": "9662572906", "topic": "АХД"}).json()["id"]
+    from mnema.core import preset_match
+    monkeypatch.setattr(preset_match, "resolve_pmn_meeting_id",
+                        lambda link, **kw: "9662572906")
+    info = client.get(f"/api/jobs/{jid}/join-info").json()
+    assert info["pwd"] == "vippw"
+    assert info["join_link"] == "https://us06web.zoom.us/my/corp.vip"
+
+
 def test_create_job_with_unknown_preset_redirects_with_error(client):
     r = client.post("/jobs/create", data={"preset_id": "999"}, follow_redirects=False)
     assert r.status_code == 303

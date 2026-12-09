@@ -114,13 +114,27 @@ def api_job(jid: int):
 @router.get("/api/jobs/{jid}/join-info")
 def api_join_info(jid: int):
     """Внутренний endpoint для web-bot: meeting_id + pwd (из secrets store).
-    В сетевом периметре (HT-3); pwd туда не пишется в public API."""
+    В сетевом периметре (HT-3); pwd туда не пишется в public API.
+
+    Если у job нет своего пароля, пробуем сохранённый пресет по самой встрече
+    (число/ссылка/PMN ``/my/<name>``): возвращаем подготовленную ссылку
+    пресета вместе с паролем, чтобы бот не упирался в экран кода доступа.
+    job при этом не меняется."""
     with get_session() as s:
         job = s.get(Job, jid)
         if job is None:
             raise HTTPException(404)
-        return {"meeting_id": job.zoom_meeting_id, "pwd": get_pwd(job.pwd_ref),
-                "join_link": job.join_link, "end_at": job.end_at}
+        meeting_id = job.zoom_meeting_id
+        join_link = job.join_link
+        pwd = get_pwd(job.pwd_ref)
+        end_at = job.end_at
+    if not pwd:
+        from ..core.preset_match import preset_join_for_meeting
+        matched = preset_join_for_meeting(meeting_id, join_link)
+        if matched is not None:
+            join_link, pwd, _title = matched
+    return {"meeting_id": meeting_id, "pwd": pwd, "join_link": join_link,
+            "end_at": end_at}
 
 
 # внутренние события от web-bot (FT-9 event-log + статусы)

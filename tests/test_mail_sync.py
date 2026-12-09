@@ -635,6 +635,26 @@ def test_room_preset_link_used_when_ics_url_has_no_pwd_and_differs(db, conn):
     assert get_pwd(job.pwd_ref) == "vippw"
 
 
+def test_preset_matched_by_meeting_when_room_unknown(db, conn, monkeypatch):
+    """LOCATION не сопоставлена, но встреча совпадает с PMN-пресетом:
+    берём подготовленную ссылку пресета с паролем (job 65)."""
+    from mnema.core.presets_api import add_preset
+    add_preset(title="VIP",
+               meeting_link="https://us06web.zoom.us/my/corp.vip?pwd=vippw")
+    from mnema.core import preset_match
+    monkeypatch.setattr(preset_match, "resolve_pmn_meeting_id",
+                        lambda link, **kw: "9662572906")
+    conn.messages[2] = make_email(make_ics(
+        url="https://us06web.zoom.us/j/9662572906", location="VIP ConfRoom"))
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 1
+    job = _jobs()[0]
+    assert job.join_link == "https://us06web.zoom.us/my/corp.vip"
+    from mnema.core.secrets_store import get_pwd
+    assert get_pwd(job.pwd_ref) == "vippw"
+
+
 def test_ics_pwd_wins_over_room_preset(db, conn):
     """Пароль из приглашения приоритетнее пресета комнаты."""
     from mnema.core.presets_api import add_preset

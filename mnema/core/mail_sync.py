@@ -658,6 +658,19 @@ def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
                 link, pwd = room_link, room_pwd or preset_pwd
                 mid = preset_mid or mid
 
+    if not pwd and mid:
+        # Комната не сопоставлена (или у пресета нет пароля): пробуем найти
+        # сохранённую встречу по самой ссылке/номеру, в т.ч. PMN /my/<name>
+        # резолвим в числовой id. Иначе бот упрётся в экран кода доступа.
+        from .preset_match import preset_join_for_meeting
+        matched = preset_join_for_meeting(mid, link)
+        if matched is not None:
+            link, pwd, _title = matched
+            try:
+                mid = extract_meeting_id(link)[0]
+            except ValueError:
+                pass
+
     start = _as_utc(ev.get("start_at"))
     if start is None:
         return "skipped", "нет DTSTART"

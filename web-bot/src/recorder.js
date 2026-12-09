@@ -194,6 +194,7 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
       lastNavTs: Date.now(), chunksSaved: 0, vnc, endAtMs: null,
       jobId, confirmAskedTs: null, silenceAlerted: false, browserTotal: {},
       wrongPasswordSeen: false,
+      passcodeSeen: false, passcodeResolveTried: false, passcodeAlerted: false,
     };
     holder.requestStop = (reason) => {
       state.stopRequested = true;
@@ -584,11 +585,46 @@ async function joinMeeting(page, cfg, state, onEvent, jobId) {
     if (verdict === "meeting_ended") {
       return { ok: false, reason: "not_started", error: "встреча уже завершилась" };
     }
-    if (verdict === "prejoin" || verdict === "wrong_password") {
+    if (verdict === "passcode_required" && !state.pwd) {
+      // Zoom просит пароль встречи, которого у нас нет. Пробуем один раз
+      // дозапросить join-info: api мог подобрать сохранённый пресет по самой
+      // встрече (число/PMN) и вернуть его ссылку+пароль (job 65).
+      if (!state.passcodeSeen) {
+        state.passcodeSeen = true;
+        onEvent("join_passcode_required", "Zoom просит пароль встречи");
+      }
+      if (!state.passcodeResolveTried) {
+        state.passcodeResolveTried = true;
+        const meta2 = await fetchJobMeta(jobId);
+        const nextUrl = meta2 ? joinUrlFromMeta(cfg, meta2) : null;
+        if (meta2 && meta2.pwd) state.pwd = meta2.pwd;
+        if (nextUrl && nextUrl !== joinUrl) {
+          onEvent("join_passcode_required",
+            "найдена сохранённая ссылка с паролем — повторный вход");
+          joinUrl = nextUrl;
+          navigated = false;
+          continue;
+        }
+      }
+      // Пароля нет: заполняем имя (Join с пустым паролем не жмём) и просим
+      // человека ввести passcode через живой noVNC-экран.
+      await fillNameOnly(page, cfg, onEvent);
+      await requestPasscodeHelp(cfg, state.vnc, jobId, onEvent, state);
+      if (await waitForLeaveOrCaptcha(page, deadlineMs, cfg, onEvent,
+                                      state.vnc, jobId, state)) {
+        onEvent(EVENT.JOINED, "с экрана пароля после помощи оператора");
+        return { ok: true };
+      }
+      continue;
+    }
+    if (verdict === "prejoin" || verdict === "wrong_password" ||
+        (verdict === "passcode_required" && state.pwd)) {
       if (verdict === "wrong_password") state.wrongPasswordSeen = true;
       onEvent(EVENT.PREJOIN, verdict === "wrong_password"
         ? "Zoom: неверный пароль — жду оператора"
-        : "имя + Join");
+        : verdict === "passcode_required"
+          ? "поле пароля — ввожу сохранённый код"
+          : "имя + Join");
       await fillNameAndJoin(page, cfg, onEvent, state);
       // reCAPTCHA/неверный пароль: решает только человек (§12). Ждём
       // ручной проход через noVNC (MAX CAPTCHA_WAIT_MIN), без автоматики.
@@ -699,6 +735,9 @@ export async function classifyPage(page) {
           "input[type='password'], input[name*='passcode' i], " +
           "input[id*='passcode' i], input[aria-label*='passcode' i], " +
           "input[placeholder*='passcode' i], input[name*='pwd' i], input[id*='pwd' i]");
+        const passVisible = !!passInput && (
+          passInput.offsetParent !== null
+          || passInput.getBoundingClientRect().width > 0);
         const dlgSel = ".cbk_dialog, [role=dialog], [role=alertdialog], .modal, [class*='cbk_modal'], [id*='removed']";
         // textContent (не innerText): у скрытого тулбара innerText = ""
         const labelOf = (el) => (
@@ -723,6 +762,8 @@ export async function classifyPage(page) {
                        has("waiting for the host"),
           ended: has("the meeting has ended") || has("this meeting has ended"),
           badPassword: !!passInput && new RegExp(badPassRe, "i").test(txt),
+          // Видимое поле passcode = Zoom просит пароль встречи (job 65).
+          passcodePrompt: passVisible,
           // Модаль "This meeting has been ended by host" (job 17): вариант "has
           // BEEN ended" обычного матчера не подпадает, а тулбар с Leave
           // ещё в DOM — ищем диалог в отдельных коротких узлах,
@@ -760,6 +801,7 @@ export async function classifyPage(page) {
       waitingRoom: !!info.waitingRoom, joinBrowser: !!info.joinBrowser,
       join: !!info.join, micJoin: !!info.micJoin, endedDialog: !!info.endedDialog,
       removedDialog: !!info.removedDialog, badPassword: !!info.badPassword,
+      passcodePrompt: !!info.passcodePrompt,
     });
   } catch (e) {
     return "pending";
@@ -952,6 +994,47 @@ async function fillNameAndJoin(page, cfg, onEvent, state = {}) {
     }
   } catch (e) {
     onEvent(EVENT.ERROR, `fillNameAndJoin: ${redactText(e.message)}`);
+  }
+}
+
+// Заполняет только имя на экране с паролем: Join не жмём, пока passcode не
+// введён человеком (иначе Zoom ругается «Incorrect Password» и спамит Join).
+async function fillNameOnly(page, cfg, onEvent) {
+  try {
+    await clickAnyFrame(page, /accept cookies/i, 1500);
+    if (await clickAnyFrame(page, /join from browser|войти из браузера/i, 2000)) {
+      onEvent(EVENT.PREJOIN, "нажат «Join from browser»");
+      await page.waitForTimeout(1500);
+    }
+    if (!(await fillJoinField(page, "name", cfg.botName, 2000))) {
+      await fillFirstPlainField(page, cfg.botName, 2000);
+    }
+  } catch (e) {
+    onEvent(EVENT.ERROR, `fillNameOnly: ${redactText(e.message)}`);
+  }
+}
+
+// Экран кода доступа, а сохранённого пароля нет: сигналим оператору один раз
+// и даём ему ввести passcode через живой noVNC (бот продолжит сам).
+async function requestPasscodeHelp(cfg, vnc, jobId, onEvent, state) {
+  if (state?.passcodeAlerted) return;
+  if (state) state.passcodeAlerted = true;
+  if (vnc) {
+    const portHint = String(publicVncPort(cfg, vnc.slot));
+    onEvent("join_passcode_required",
+      `Zoom просит код доступа — введите пароль через noVNC :${portHint}`);
+    alertOperator("Требуется пароль встречи Zoom",
+      `Встреча ${jobId ?? "?"}: Zoom просит код доступа, сохранённого пароля нет. ` +
+      `Откройте noVNC :${portHint}, введите пароль и нажмите Join — ` +
+      "бот продолжит запись автоматически.",
+      "passcode_required", jobId ?? null);
+  } else {
+    onEvent("join_passcode_required",
+      "Zoom просит код доступа, свободного VNC-экрана нет");
+    alertOperator("Требуется пароль встречи, VNC-экрана нет",
+      `Встреча ${jobId ?? "?"}: Zoom просит код доступа, сохранённого пароля нет ` +
+      "и свободного VNC-слота нет — укажите пароль в задаче и перезапустите запись.",
+      "passcode_required", jobId ?? null);
   }
 }
 

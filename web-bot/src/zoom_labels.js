@@ -147,6 +147,15 @@ export function passwordErrorInText(text) {
   return re(WRONG_PASSWORD_SRC).test(String(text || ""));
 }
 
+// --- экран запроса пароля встречи без известного пароля ----------------------
+// Zoom показывает поле passcode на pre-join, если встреча защищена паролем, а
+// в ссылке его нет. Без отдельного сигнала бот жал Join с пустым полем до
+// дедлайна и падал как not_started, не позвав оператора. Сигнал вычисляется
+// по видимому полю passcode (а не по тексту ошибки, как wrong_password).
+export function passcodePromptFromInput(hasVisiblePassInput) {
+  return !!hasVisiblePassInput;
+}
+
 // Кнопка в диалоге удаления.
 export const EXIT_DIALOG_SRCS = ["^exit$", "^выйти$", "^выход$"];
 
@@ -166,6 +175,7 @@ export function verdictFromSignals(s) {
   if (s.botWall && !s.captcha) return "bot_wall";
   if (s.ended) return "meeting_ended";
   if (s.badPassword) return "wrong_password";
+  if (s.passcodePrompt) return "passcode_required";
   if (s.captcha) return "captcha";
   if (s.waitingRoom) return "waiting_room";
   if (s.joinBrowser || s.join || s.micJoin) return "prejoin";

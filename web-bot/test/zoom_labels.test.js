@@ -74,11 +74,12 @@ test("признак зала (joined): Leave или End", () => {
 
 // --- verdict классификатора (встреча 40: скрытый туслияр) --------------------
 import { verdictFromSignals, JOINED_DOM_SEL, NO_AUDIO_SEL,
-         passwordErrorInText } from "../src/zoom_labels.js";
+         passwordErrorInText, passcodePromptFromInput } from "../src/zoom_labels.js";
 
 const base = { signRequired: false, botWall: false, ended: false, leaveBtn: false,
                captcha: false, waitingRoom: false, joinBrowser: false,
-               join: false, micJoin: false, badPassword: false };
+               join: false, micJoin: false, badPassword: false,
+               passcodePrompt: false };
 
 test("verdict: приоритеты страниц прежние", () => {
   assert.equal(verdictFromSignals({ ...base, signRequired: true }), "login_required");
@@ -116,6 +117,22 @@ test("verdict: wrong_password важнее prejoin, но не важнее joine
   assert.equal(verdictFromSignals({ ...base, badPassword: true, leaveBtn: true }),
                "joined");
   assert.equal(verdictFromSignals({ ...base, badPassword: true }), "wrong_password");
+});
+
+// --- экран запроса пароля встречи без известного пароля (job 65) --------------
+test("passcodePromptFromInput: только видимое поле даёт сигнал", () => {
+  assert.equal(passcodePromptFromInput(true), true);
+  assert.equal(passcodePromptFromInput(false), false);
+  assert.equal(passcodePromptFromInput(undefined), false);
+});
+
+test("verdict: passcode_required важнее prejoin, но не joined/ошибки", () => {
+  assert.equal(verdictFromSignals({ ...base, passcodePrompt: true, join: true }),
+               "passcode_required");
+  assert.equal(verdictFromSignals({ ...base, passcodePrompt: true, leaveBtn: true }),
+               "joined");
+  assert.equal(verdictFromSignals({ ...base, passcodePrompt: true, badPassword: true }),
+               "wrong_password");
 });
 
 // --- dialog "ended by host" (job 17) -------------------------------------------

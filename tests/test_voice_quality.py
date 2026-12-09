@@ -173,7 +173,11 @@ def test_run_speaker_id_marks_overlap_multi_voice(db, tmp_path, monkeypatch):
 def test_run_speaker_id_skips_voiceprint_when_diarization_failed(
         db, tmp_path, monkeypatch):
     """OOM/DIARIZER=off (turns=None): не даём voiceprint схлопнуть всю
-    встречу в одного человека; имена очищаем, сегменты — на review (job 65)."""
+    встречу в одного человека; имена очищаем, сегменты — на review (job 65).
+
+    P1-4: без pending review-request run_join не уходит в awaiting_review и
+    публикует «Голос SPEAKER_UNKNOWN», поэтому заявка для кластера обязана
+    появиться. Повторный прогон не должен плодить дубли."""
     import mnema.core.models as m
     from mnema.core.db import get_session
     with get_session() as s:
@@ -200,6 +204,20 @@ def test_run_speaker_id_skips_voiceprint_when_diarization_failed(
             m.SessionEvent.job_id == 1,
             m.SessionEvent.event == "diar_failed")).first()
         assert ev is not None
+        rr = s.scalars(select(m.ReviewRequest).where(
+            m.ReviewRequest.job_id == 1)).all()
+        assert len(rr) == 1, "ожидалась одна review-заявка на кластер"
+        assert rr[0].cluster_label == "SPEAKER_UNKNOWN"
+        assert rr[0].status == "pending"
+        assert rr[0].candidate_profile_id is None
+        assert rr[0].answered_by is None
+    # идемпотентность: повторный запуск после сбоя не создаёт дубль
+    run_speaker_id(1)
+    with get_session() as s:
+        rr = s.scalars(select(m.ReviewRequest).where(
+            m.ReviewRequest.job_id == 1)).all()
+        assert len(rr) == 1, "повторный запуск создал дубль review-request"
+        assert called == []
 
 
 def test_merge_similar_clusters_merges_and_relabels(db):

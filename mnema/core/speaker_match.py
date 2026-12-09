@@ -322,6 +322,39 @@ def _bump_auto_confirmed(s, profile) -> None:
     attached.match_stats = stats
 
 
+def ensure_diar_failed_reviews(s, job_id: int) -> int:
+    """Pending review-request на каждый кластер, оставшийся без имени.
+
+    Вызывается, когда диаризация недоступна/сорвалась (turns=None): voiceprint
+    в этом случае не запускается (один общий кластер схлопнул бы все голоса),
+    поэтому единственный путь к именам — вопрос оператору. Без заявки
+    run_join видит «pending review нет» и публикует «Голос SPEAKER_UNKNOWN».
+
+    Идемпотентно: заявка по (job_id, cluster_label) любого статуса — не дубль
+    (повторный прогон после сбоя не плодит вопросы). voice_mix оператора не
+    трогаем: он уже решён человеком."""
+    labels: set[str] = set()
+    for seg in s.scalars(select(Segment).where(
+            Segment.job_id == job_id,
+            Segment.needs_review.is_(True))).all():
+        if seg.speaker_source == "voice_mix":
+            continue
+        label = seg.diar_label or seg.speaker_id
+        if label:
+            labels.add(label)
+    created = 0
+    for label in sorted(labels):
+        dup = s.scalars(select(ReviewRequest.id).where(
+            ReviewRequest.job_id == job_id,
+            ReviewRequest.cluster_label == label)).first()
+        if dup is not None:
+            continue
+        s.add(ReviewRequest(job_id=job_id, cluster_label=label,
+                            status="pending"))
+        created += 1
+    return created
+
+
 def supersede_empty_reviews(s, job_id: int, all_labels: bool = False) -> int:
     """Закрывает pending review-request кластеров без сегментов (после resort).
 

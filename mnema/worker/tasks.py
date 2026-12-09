@@ -224,10 +224,16 @@ def run_speaker_id(job_id: int) -> None:
             s.add(SessionEvent(job_id=job_id, event="diar_done",
                                detail=f"кластеров: {len(set(labels))}"))
             if diar_failed:
+                # Без voiceprint'а имена взять негде: выносим кластеры
+                # (обычно один SPEAKER_UNKNOWN) оператору, иначе run_join не
+                # увидит pending review и опубликует «Голос SPEAKER_UNKNOWN».
+                from ..core.speaker_match import ensure_diar_failed_reviews
+                n_reviews = ensure_diar_failed_reviews(s, job_id)
                 s.add(SessionEvent(
                     job_id=job_id, event="diar_failed",
                     detail="диаризация недоступна: имена не проставляем, "
-                           "нужен повторный запуск после починки batch/GPU"))
+                           "нужен повторный запуск после починки batch/GPU; "
+                           f"review-заявок: {n_reviews}"))
             s.commit()
         # H3 (известное ограничение): _run_speaker здесь читает seg.asr_json,
         # который коммитит ПАРАЛЛЕЛЬНАЯ asr-ветка; если матчинг старше

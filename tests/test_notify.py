@@ -10,7 +10,8 @@ from mnema.core.db import Base, set_engine_for_test
 from mnema.core import notify
 from mnema.core.notify import (NotifyService, build_job_failed_body,
                                job_failed_subject, parse_notify_events,
-                               safe_screenshot_path, should_notify)
+                               safe_screenshot_path, sanitize_subject,
+                               should_notify)
 
 
 @pytest.fixture()
@@ -623,3 +624,91 @@ def test_job_failed_body_mentions_wrong_password():
         fail_reason="wrong_password", attempts=1,
         job_url="http://mnema.example/jobs/63")
     assert "Zoom отклонил пароль" in body
+
+
+# ------------------------------------- P1-2: санитизация темы письма
+
+
+def test_sanitize_subject_replaces_line_breaks():
+    assert sanitize_subject("Line one\nLine two") == "Line one Line two"
+    assert sanitize_subject("Line one\r\nLine two") == "Line one Line two"
+    assert "\n" not in sanitize_subject("a\rb\nc")
+
+
+def test_sanitize_subject_strips_control_chars_and_whitespace():
+    assert sanitize_subject("  a\t\tb\x07c\x00  ") == "a b c"
+    assert sanitize_subject("\n\r\t ") == ""
+    assert sanitize_subject(None) == ""
+
+
+def test_sanitize_subject_multiline_ics_summary():
+    """SUMMARY из ICS приходит с реальным переводом строки (escaped \\n)."""
+    summary = "Планёрка по бюджету\nна IV квартал 2026"
+    cleaned = sanitize_subject(f"[Mnema] Протокол готов: {summary}")
+    assert cleaned == "[Mnema] Протокол готов: Планёрка по бюджету на IV квартал 2026"
+
+
+def test_build_message_subject_with_newline_does_not_raise(env_base, session):
+    from mnema.core.models import Notification
+    with session() as s:
+        n = Notification(kind="alert",
+                         subject="[Mnema] Line one\nLine two",
+                         body="текст", to_addr="ops@example.ru",
+                         status="pending")
+        s.add(n)
+        s.commit()
+        n_id = n.id
+    ns = NotifyService(sender=lambda m: None)
+    sent: list[EmailMessage] = []
+    ns._sender = lambda m: sent.append(m)
+    assert ns.dispatch_pending() == 1
+    subject = sent[0]["Subject"]
+    assert "\n" not in subject and "\r" not in subject
+    assert "Line one Line two" in subject
+    with session() as s:
+        assert s.get(Notification, n_id).status == "sent"
+
+
+def test_dispatch_bad_pending_row_does_not_block_others(env_base, session,
+                                                        monkeypatch):
+    """Одна битая pending-строка уходит в error, остальные отправляются."""
+    from mnema.core.models import Notification
+    ns = NotifyService(sender=lambda m: None)
+    sent: list[EmailMessage] = []
+    ns._sender = lambda m: sent.append(m)
+    ns.enqueue("protocol_ready", "[Mnema] BAD\nsubject", "битая",
+               dedup_key="bad:1")
+    ns.enqueue("protocol_ready", "[Mnema] GOOD subject", "нормальная",
+               dedup_key="good:1")
+
+    orig = ns.build_message
+
+    def fake_build(n):
+        if n.dedup_key == "bad:1":
+            raise ValueError("newline in header")
+        return orig(n)
+
+    monkeypatch.setattr(ns, "build_message", fake_build)
+    ns._sender = lambda m: sent.append(m)
+    assert ns.dispatch_pending() == 1
+    assert len(sent) == 1 and "GOOD subject" in sent[0]["Subject"]
+    with session() as s:
+        bad = s.query(Notification).filter_by(dedup_key="bad:1").one()
+        good = s.query(Notification).filter_by(dedup_key="good:1").one()
+        assert bad.status == "error"
+        assert bad.attempts == 1 and "build_message" in bad.last_error
+        assert good.status == "sent"
+
+
+def test_long_cyrillic_subject_fits_column_and_smtp_header(env_base, session):
+    ns = NotifyService(sender=lambda m: None)
+    topic = "Очень длинная тема совещания " * 100
+    n = ns.enqueue_job_failed(job_id=1, topic=topic, meeting_id="111",
+                              fail_reason="timeout", attempts=1)
+    assert len(n.subject) <= 512
+    assert len(n.subject.encode("utf-8")) <= 900
+    assert n.subject.endswith("…")
+    msg = ns.build_message(n)  # EmailMessage не должен падать
+    assert msg["Subject"].endswith("…")
+    assert len(msg["Subject"].encode("utf-8")) <= 900
+

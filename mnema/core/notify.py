@@ -17,6 +17,7 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 import smtplib
 import threading
 import ssl
@@ -77,6 +78,47 @@ def parse_notify_events(spec: str | None = None) -> dict[str, str]:
 
 def should_notify(kind: str) -> bool:
     return parse_notify_events().get(kind) == "email"
+
+
+#: Ограничения темы письма. Notification.subject — String(512), поэтому
+#: 200 символов гарантированно влезают в колонку даже с префиксом; байтовый
+#: лимит страхует SMTP-заголовок RFC 5322 (рекомендуемые 78, жёсткие 998 байт).
+SUBJECT_MAX_CHARS = 200
+SUBJECT_MAX_BYTES = 900
+_SUBJECT_ELLIPSIS = "…"
+
+
+def sanitize_subject(value: str | None, *, max_chars: int = SUBJECT_MAX_CHARS,
+                     max_bytes: int = SUBJECT_MAX_BYTES) -> str:
+    """Безопасная тема письма: одна строка, без управляющих символов, с лимитом.
+
+    ``EmailMessage()["Subject"]`` бросает ``ValueError`` на ``\\n``/``\\r``
+    (P1-2), поэтому переводы строк из ``job.topic`` (escaped ICS SUMMARY, портал
+    планёрок, веб-формы, rename) заменяются пробелом ещё до постановки в очередь.
+    Управляющие/непечатаемые символы схлопываются, тема обрезается по числу
+    символов (лимит колонки) и байтам UTF-8 (лимит SMTP-заголовка) с многоточием.
+    """
+    if not value:
+        return ""
+    cleaned = "".join(ch if (ch.isprintable() or ch == " ") else " "
+                      for ch in str(value))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) > max_chars:
+        cleaned = cleaned[:max(0, max_chars - 1)].rstrip() + _SUBJECT_ELLIPSIS
+    if len(cleaned.encode("utf-8")) > max_bytes:
+        budget = max(0, max_bytes - len(_SUBJECT_ELLIPSIS.encode("utf-8")))
+        out: list[str] = []
+        used = 0
+        for ch in cleaned:
+            size = len(ch.encode("utf-8"))
+            if used + size > budget:
+                break
+            out.append(ch)
+            used += size
+        cleaned = "".join(out).rstrip() + _SUBJECT_ELLIPSIS
+    return cleaned
 
 
 def job_failed_subject(topic: str) -> str:
@@ -161,7 +203,8 @@ class NotifyService:
                 if since_last < cooldown_min:
                     n = Notification(
                         kind="job_failed", dedup_key=dedup,
-                        subject=f"[repeat] {job_failed_subject(topic)}",
+                        subject=sanitize_subject(
+                            f"[repeat] {job_failed_subject(topic)}"),
                         body="повтор сбоя в пределах cooldown — отнесён в digest",
                         data_json=json.dumps(data, ensure_ascii=False),
                         screenshot_path=shot,
@@ -177,7 +220,7 @@ class NotifyService:
             crit = fail_reason == "auth_session_missing"  # FT-35g
             n = Notification(
                 kind="job_failed", dedup_key=dedup,
-                subject=job_failed_subject(topic), body=body,
+                subject=sanitize_subject(job_failed_subject(topic)), body=body,
                 data_json=json.dumps(data, ensure_ascii=False),
                 screenshot_path=shot,
                 to_addr=env("NOTIFY_EMAIL_TO"),
@@ -199,7 +242,8 @@ class NotifyService:
                     Notification.dedup_key == dedup_key,
                     Notification.status.in_(("pending", "digest")))).first():
                 return None
-            n = Notification(kind=kind, dedup_key=dedup_key, subject=subject,
+            n = Notification(kind=kind, dedup_key=dedup_key,
+                             subject=sanitize_subject(subject),
                              body=body,
                              data_json=(json.dumps(data, ensure_ascii=False)
                                         if data else None),
@@ -221,7 +265,9 @@ class NotifyService:
         существующий скриншот -> related(alternative, image/png cid:failure_screenshot)."""
         subject, html, text = render_email(n)
         msg = EmailMessage()
-        msg["Subject"] = subject
+        # последний рубеж: старые/битые pending-строки могли попасть в БД
+        # с переводом строки в subject (см. P1-2)
+        msg["Subject"] = sanitize_subject(subject) or "Уведомление Mnema"
         msg["From"] = env("NOTIFY_FROM", "Mnema <mnema@localhost>")
         msg["To"] = n.to_addr
         if n.cc_addr:
@@ -272,7 +318,21 @@ class NotifyService:
             rows = s.scalars(select(Notification).where(
                 Notification.status == "pending").limit(limit)).all()
         for n in rows:
-            msg = self.build_message(n)
+            try:
+                msg = self.build_message(n)
+            except Exception as e:  # noqa: BLE001
+                # одна «отравленная» строка не должна блокировать очередь:
+                # build_message вне per-row try оставлял её pending навсегда и
+                # каждый maintenance-тик падал до отправки остальных (P1-2)
+                log.warning("notification %s: cannot build message (%s) — "
+                            "moved to error", n.id, e)
+                with get_session() as s:
+                    row = s.get(Notification, n.id)
+                    row.attempts += 1
+                    row.last_error = f"build_message: {e}"[:2000]
+                    row.status = "error"
+                    s.commit()
+                continue
             try:
                 self.sender()(msg)
             except Exception as e:  # noqa: BLE001

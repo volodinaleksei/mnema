@@ -990,7 +990,7 @@ Zoom-сессии по `X-API-Key`/Bearer/cookie.
 | `POST /jobs/{jid}/leave` | Выход из созвона (как `POST /api/jobs/{jid}/leave`) |
 | `POST /jobs/{jid}/vnc` | Экран встречи (как `POST /api/jobs/{jid}/vnc`) |
 | `POST /jobs/{jid}/rerun-llm` | Перезапуск LLM-анализа (только `done`/`awaiting_llm`, иначе `409`); повторный rerun не копит дубликаты в очереди — ждущая попытка переиспользуется |
-| `POST /jobs/import-ics` | Импорт встреч из ICS-файла (multipart `file`) → `{"imported": N}`; файл больше 64 МБ → `413`; события с UID, уже присутствующим в БД (`jobs.ics_uid`), пропускаются — повторный импорт того же календаря не создаёт дублей |
+| `POST /jobs/import-ics` | Импорт встреч из ICS-файла (multipart `file`) → `{"imported": N}`; файл больше 64 МБ → `413`; события с UID, уже присутствующим в БД (`jobs.ics_uid`), пропускаются — повторный импорт того же календаря не создаёт дублей; `METHOD:CANCEL`/`STATUS:CANCELLED` встречу не создаёт, а отменяет ранее импортированную по тому же UID (только `created_by=ics` и только из `scheduled/launching/recording/uploading`; остальные статусы не трогаются) |
 | `GET /jobs/upload` | Страница загрузки архива (`?job_id=`) |
 | `GET /jobs/{jid}` | Карточка встречи (стадии, события, протокол, reviews) |
 | `GET /jobs/{jid}/log` | Лог событий встречи |

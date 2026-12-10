@@ -318,7 +318,11 @@ async def web_import_ics(file: UploadFile = File(...)):
     # чтобы не блокировать event loop на все htmx-опросы
     from ..core.scheduler import import_ics, parse_ics
     try:
-        events = await run_in_threadpool(parse_ics, text)
+        # require_link=False: CANCEL со STATUS:CANCELLED обычно приходит без
+        # Zoom-ссылки/DTSTART, но должен дойти до import_ics и отменить
+        # ранее импортированную встречу (P2-9). События без ссылки/времени
+        # import_ics отбрасывает сам — как раньше делал require_link=True.
+        events = await run_in_threadpool(parse_ics, text, require_link=False)
     except Exception:  # noqa: BLE001 — битый календарь = 400, а не 500
         raise HTTPException(400, "Некорректный файл .ics") from None
     n = await run_in_threadpool(import_ics, text, events)

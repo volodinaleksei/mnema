@@ -332,13 +332,58 @@ def maintenance_job() -> None:
         log.exception("retry_pending_exports failed")
 
 
+# статусы, из которых CANCEL .ics ещё имеет смысл (совпадает с mail_sync и
+# planer_sync): done/failed/cancelled уже не «запланированы»
+ICS_CANCEL_STATUSES = ("scheduled", "launching", "recording", "uploading")
+
+
+def _cancel_ics_job(uid: str) -> int | None:
+    """Отменить ранее импортированную по UID встречу (P2-9).
+
+    Повторяет политику mail-sync: отменяем только встречи, созданные этим же
+    источником (`created_by=ics`), только из отменяемых статусов и допустимым
+    переходом через `cancel_job` (recording/launching получают stop-команду,
+    processing/done не трогаем). Возвращает id отменённой встречи или None.
+    """
+    from .jobs_api import cancel_job
+    with get_session() as s:
+        job = s.scalars(select(Job).where(Job.ics_uid == uid).limit(1)).first()
+        if job is None:
+            return None
+        job_id, status, created_by = job.id, job.status, job.created_by
+    if created_by != "ics":
+        log.info("ics: CANCEL для UID %s принадлежит встрече #%s (%s), "
+                 "не трогаем", uid, job_id, created_by)
+        return None
+    if status not in ICS_CANCEL_STATUSES:
+        log.info("ics: CANCEL для #%s в статусе %s — пропуск",
+                 job_id, status)
+        return None
+    if cancel_job(job_id) is None:
+        return None
+    try:
+        with get_session() as s:
+            s.add(SessionEvent(job_id=job_id, event="ics_cancelled",
+                               detail=f"ICS CANCEL: {uid}"[:1000]))
+            s.commit()
+    except Exception as e:  # noqa: BLE001 — журнал не должен ронять импорт
+        log.warning("ics: failed to record cancel event for #%s: %s",
+                    job_id, e)
+    return job_id
+
+
 def import_ics(text: str, events: list[dict] | None = None) -> int:
     """Import VEVENT'ов в Job'ы. P3-17: события с UID, который уже в БД,
     пропускаются (dedup) — повесь один календарь два раза и не получи
     дублей. Без UID (редкий generators) — как раньше, создаётся.
 
-    events — уже разобранный parse_ics(text) (роут валидирует файл заранее
-    и не парсит его второй раз)."""
+    P2-9: METHOD:CANCEL / STATUS:CANCELLED не создаёт встречу, а отменяет
+    ранее импортированную по тому же UID (как mail-sync делает для писем).
+
+    events — уже разобранный parse_ics(text, require_link=False) (роут
+    валидирует файл заранее и не парсит его второй раз). События без
+    Zoom-ссылки/времени отбрасываются здесь — тот же фильтр, что у
+    parse_ics(require_link=True)."""
     from .jobs_api import create_job
     from sqlalchemy import select as _select
     from .models import Job
@@ -347,8 +392,26 @@ def import_ics(text: str, events: list[dict] | None = None) -> int:
             _select(Job.ics_uid).where(Job.ics_uid.is_not(None)))}
     count = 0
     skipped = 0
-    for ev in (parse_ics(text) if events is None else events):
+    cancelled = 0
+    src = parse_ics(text, require_link=False) if events is None else events
+    for ev in src:
         uid = (ev.get("uid") or "").strip() or None
+        method = (ev.get("method") or "REQUEST").upper()
+        if method == "CANCEL":
+            # отмена не создаёт встречу: гасим уже запланированную по UID
+            if uid and _cancel_ics_job(uid) is not None:
+                cancelled += 1
+            else:
+                skipped += 1
+            continue
+        if method not in ("REQUEST", "PUBLISH", ""):
+            # REPLY (PARTSTAT участника) встречу не создаёт
+            skipped += 1
+            continue
+        if not ev.get("meeting_id") or ev.get("start_at") is None:
+            # аналог require_link=True у parse_ics
+            skipped += 1
+            continue
         if uid and uid in known_uids:
             skipped += 1
             continue
@@ -365,6 +428,8 @@ def import_ics(text: str, events: list[dict] | None = None) -> int:
             log.warning("ics: skipped event %r (%s): %s",
                         ev.get("topic"), ev.get("uid"), e)
             continue
+    if cancelled:
+        log.info("ics: cancelled by UID: %s", cancelled)
     if skipped:
-        log.info("ics: skipped duplicates by UID: %s", skipped)
+        log.info("ics: skipped events: %s", skipped)
     return count

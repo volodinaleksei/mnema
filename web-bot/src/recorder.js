@@ -23,6 +23,7 @@ import {
   ENDED_MEETING_SRC, REMOVED_SRC, WRONG_PASSWORD_SRC,
 } from "./zoom_labels.js";
 import { freshProfileCopy, profilesRoot, publicVncPort } from "./vnc_manager.js";
+import { chromiumEnv } from "./chromium_env.js";
 
 const log = createLogger("recorder");
 const API_TIMEOUT = apiTimeoutMs();
@@ -55,6 +56,8 @@ export async function healthCheckSession(cfg) {
     freshProfileCopy(cfg.zoomProfileDir, tmpDir);
     ctx = await chromium.launchPersistentContext(tmpDir, {
       headless: true,
+      // P2-13: браузеру не нужны секреты web-bot (API_TOKEN, REDIS_URL, ...)
+      env: chromiumEnv(),
       args: ["--use-fake-device-for-media-stream", "--no-sandbox"],
     });
     const page = await ctx.newPage();
@@ -168,7 +171,9 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
   try {
     ctx = await chromium.launchPersistentContext(profileDir, {
       headless: !(vnc || cfg.headful),
-      env: vnc ? { ...process.env, DISPLAY: vnc.display } : process.env,
+      // P2-13: в процесс Chromium попадает только allowlist-окружение;
+      // DISPLAY сессии нужен для headful-запуска под Xvfb.
+      env: chromiumEnv({ display: vnc ? vnc.display : undefined }),
       args: [
         ...fakeArgs,
         "--use-fake-ui-for-media-stream",

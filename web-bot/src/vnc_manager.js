@@ -28,6 +28,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createLogger } from "./log.js";
 import { vncExposureWarning } from "./config.js";
+import { chromiumEnv } from "./chromium_env.js";
 import { shouldRemoveProfile, shouldRemoveScreenshot } from "./artifact_gc.js";
 import { jobMaxLifeMs } from "./vnc_guard.js";
 
@@ -259,7 +260,9 @@ function launchSetupBrowser(sess) {
     "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
     "--autoplay-policy=no-user-gesture-required",
     ZOOM_HOME,
-  ], { env: { ...process.env, DISPLAY: sess.display } });
+  // P2-13: Chromium setup-сессии получает минимальное env + DISPLAY, без
+  // секретов web-bot (API_TOKEN, INTERNAL_API_TOKEN, REDIS_URL, SMTP_*, ...).
+  ], { env: chromiumEnv({ display: sess.display }) });
   if (!pid) throw new Error("не удалось запустить Chrome setup-сессии");
   sess.browserPid = pid;
 }

@@ -407,6 +407,29 @@
   `mail` в `/health` (без сетевого probe). Тесты — `tests/test_mail_sync.py`
   (фейковый IMAP, create/update/cancel, UID-окно, фильтры, API/веб).
 
+## Окружение Chromium в web-bot и остаточный риск (P2-13)
+
+- Chromium запускается только через `web-bot/src/chromium_env.js`
+  (`chromiumEnv()`): в процесс попадает allowlist (`DISPLAY`, `HOME`, `PATH`,
+  `TMPDIR`/`TMP`/`TEMP`, `XDG_*`, `LANG`/`LC_*`/`TZ`, `FONTCONFIG_*`,
+  `PLAYWRIGHT_BROWSERS_PATH`, proxy-переменные, `SSL_CERT_*`). Секреты
+  web-bot (`API_TOKEN`, `INTERNAL_API_TOKEN`, `REDIS_URL`, `SMTP_*`,
+  `VNC_PASSWORD`, `*_TOKEN`/`*_PASSWORD`/`*_KEY`) отфильтровываются второй
+  проверкой `isSecretEnvKey`, даже если allowlist расширят.
+- Точки запуска: основной рекордер (`recorder.js: launchAndRecord`),
+  health-check Zoom-сессии (`recorder.js: healthCheckSession`) и setup-браузер
+  (`vnc_manager.js: launchSetupBrowser`). `DISPLAY` для headful-сессий
+  передаётся явно (`:99+slot`), поэтому работа под Xvfb не меняется.
+- Остаточный риск (сознательно, не исправлено): `--no-sandbox` — контейнер
+  запускается от непривилегированного mnema без setuid-sandbox, иначе
+  Chromium в docker не стартует; web-bot смонтирован с read/write доступом ко
+  всему `/data/jobs` (аудио всех встреч), а не только к каталогу своей задачи.
+  Компрометация браузера (зловредная страница/расширение) всё ещё даёт доступ
+  к файлам встреч процесса; секреты API/redis/почты из окружения — уже нет.
+- `Xvfb`/`x11vnc`/`websockify` по-прежнему наследуют `process.env` (в них нет
+  секретов Chromium, но `VNC_PASSWORD` передаётся x11vnc файлом `-rfbauth`,
+  не переменной); при ужесточении периметра их тоже перевести на allowlist.
+
 ## Документация API
 
 - `docs/api.md` — описание REST API (маршруты, ответы, переходы статусов,

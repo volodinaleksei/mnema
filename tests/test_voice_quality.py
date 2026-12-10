@@ -590,6 +590,52 @@ def test_upload_sample_without_backend_defers_to_worker(db, monkeypatch):
         assert len(v.sample_paths) == 1
 
 
+# ---- P3-10: два эталона в одну секунду не затирают друг друга -----------------
+def test_two_sample_uploads_same_second_keep_both_files(db, monkeypatch):
+    """Имя эталона раньше строилось по секунде: второй upload в ту же секунду
+    перезаписывал файл первого, и профиль ссылался на одну запись дважды."""
+    monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: None)
+    monkeypatch.setattr("mnema.core.speaker.quality_gate", lambda p: (True, ""))
+    monkeypatch.setattr("mnema.core.queue.enqueue_job", lambda *a, **k: None)
+    monkeypatch.setattr("mnema.api.voices._sample_stamp",
+                        lambda: "20240101_120000")
+    vid = _mkprofile("Sekunda S.S.")
+    from fastapi.testclient import TestClient
+    from mnema.api.main import app
+    with TestClient(app) as client:
+        for payload in (b"first-sample", b"second-sample"):
+            r = client.post(f"/api/voice-profiles/{vid}/sample",
+                            files={"file": ("s.webm", payload, "audio/webm")})
+            assert r.status_code == 200 and r.json()["ok"] is True
+    from mnema.core.db import get_session
+    from mnema.core.models import VoiceProfile
+    with get_session() as s:
+        paths = list(s.get(VoiceProfile, vid).sample_paths)
+    assert len(paths) == 2 and len(set(paths)) == 2
+    assert all(Path(p).is_file() for p in paths)
+    assert {Path(p).read_bytes() for p in paths} == {b"first-sample",
+                                                    b"second-sample"}
+    d = Path(os.environ["DATA_DIR"]) / "voice_samples" / str(vid)
+    assert len(list(d.glob("sample_20240101_120000_*.webm"))) == 2
+
+
+def test_unique_sample_path_retries_without_overwriting(db, monkeypatch):
+    """Коллизия имени (тот же случайный суффикс) не перезаписывает эталон:
+    O_EXCL-резервирование уходит на новое имя."""
+    from mnema.api import voices
+    d = Path(os.environ["DATA_DIR"]) / "voice_samples" / "1"
+    d.mkdir(parents=True)
+    monkeypatch.setattr(voices, "_sample_stamp", lambda: "20240101_120000")
+    tokens = iter(["deadbeef", "deadbeef", "cafebabe"])
+    monkeypatch.setattr(voices.secrets, "token_hex", lambda n: next(tokens))
+    first = voices._unique_sample_path(d)
+    first.write_bytes(b"keep")
+    second = voices._unique_sample_path(d)
+    assert first != second
+    assert first.read_bytes() == b"keep"
+    assert second.is_file()
+
+
 def test_upload_sample_dead_mic_rejected(db, monkeypatch):
     monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: None)
     monkeypatch.setattr("mnema.core.queue.enqueue_job", lambda *a, **k: None)

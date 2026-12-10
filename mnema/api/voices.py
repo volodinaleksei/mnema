@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import os
+import secrets
 from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
@@ -112,6 +114,33 @@ def sample_max_bytes() -> int:
     return int(settings.get_float("SAMPLE_MAX_MB", 64) * 1024 * 1024)
 
 
+def _sample_stamp() -> str:
+    """База имени эталона: время UTC с точностью до секунды (как раньше)."""
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d_%H%M%S")
+
+
+def _unique_sample_path(dest_dir: Path) -> Path:
+    """P3-10: уникальный путь эталона, даже если записи идут в одну секунду.
+
+    Старый формат `sample_<секунда>.webm` давал двум upload'ам один и тот же
+    файл: второй затирал первый, а профиль дважды ссылался на одну запись.
+    База имени сохранена (старые файлы читаются через sample_paths как прежде,
+    без разбора имени), уникальность даёт случайный суффикс. Файл резервируется
+    атомарно через O_EXCL: при коллизии имя перегенерируется, а не перезаписывает
+    чужой эталон.
+    """
+    stamp = _sample_stamp()
+    for _ in range(100):
+        cand = dest_dir / f"sample_{stamp}_{secrets.token_hex(4)}.webm"
+        try:
+            fd = os.open(cand, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            continue
+        os.close(fd)
+        return cand
+    raise HTTPException(500, "не удалось выделить имя файла эталона")
+
+
 @router.post("/api/voice-profiles/{vid}/sample")
 async def api_upload_sample(vid: int, file: UploadFile = File(...)):
     """FT-29a: запись с микрофона (MediaRecorder webm). Embedding считает
@@ -129,7 +158,7 @@ async def api_upload_sample(vid: int, file: UploadFile = File(...)):
     from ..core.paths import voice_samples_dir
     dest_dir = voice_samples_dir(vid)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / f"sample_{dt.datetime.now(dt.timezone.utc):%Y%m%d_%H%M%S}.webm"
+    dest = _unique_sample_path(dest_dir)
     try:
         await run_in_threadpool(_stream_upload_to, file, dest, sample_max_bytes())
     except Exception:

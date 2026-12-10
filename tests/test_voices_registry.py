@@ -81,6 +81,18 @@ def test_samples_list_shape_and_url(client):
     assert out[0]["url"] == f"/api/voice-profiles/{vid}/samples/0"
 
 
+def test_legacy_sample_filename_still_served(client):
+    """P3-10: новые имена эталонов содержат случайный суффикс, но старые
+    файлы `sample_<секунда>.webm` читаются по sample_paths без разбора имени."""
+    vid = _mk_profile(client)
+    _mk_sample_file(client, vid, name="sample_20240101_120000.webm")
+    out = client.get(f"/api/voice-profiles/{vid}/samples").json()
+    assert out[0]["exists"] is True
+    r = client.get(f"/api/voice-profiles/{vid}/samples/0")
+    assert r.status_code == 200
+    assert r.content == b"webm-fake-audio-bytes"
+
+
 def test_samples_list_missing_file_marked(client):
     vid = _mk_profile(client)
     p = _mk_sample_file(client, vid)

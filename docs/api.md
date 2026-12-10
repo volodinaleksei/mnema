@@ -204,7 +204,12 @@ job переходит в `awaiting_llm` (этап LLM показывается 
 
 ### `DELETE /api/jobs/{jid}`
 
-Отмена встречи → `{"id", "status"}`.
+Не удаление, а **отмена** встречи (метод `DELETE` выбран как «снять запись»):
+`{"id", "status"}`. Для `launching`/`recording` дополнительно ставится stop
+web-bot, для `uploading` незавершённые загрузки переводятся в `failed` и их
+временные файлы удаляются. Полное удаление данных — только в web-UI
+(`POST /jobs/{jid}/delete`, см. раздел WEB UI); в `processing`/`uploading`
+оно запрещено (`409`), чтобы не гоняться с воркером за рабочий каталог.
 
 ### `GET /api/jobs/{jid}/join-info`
 
@@ -795,7 +800,9 @@ maintenance по истечении `REVIEW_TIMEOUT_HOURS`; `mixed` — все �
 
 Правка ФИО/ID/должности. Переименование говорящего в сегментах
 подтверждённых встреч + обновление выгруженных протоколов.
-Пустое `employee_name` → `400`. Ответ: `{"ok": true, "employee_name": "..."}`
+Пустое `employee_name` → `400`; длинные строки обрезаются до длин колонок
+(`employee_name`/`position` — 255, `employee_id` — 64). Ответ:
+`{"ok": true, "employee_name": "..."}`
 
 ### `DELETE /api/voice-profiles/{vid}`
 
@@ -807,6 +814,8 @@ maintenance по истечении `REVIEW_TIMEOUT_HOURS`; `mixed` — все �
 Проходит quality gate (ffmpeg); embedding считает worker (pyannote/GPU).
 Файл принимается потоково с лимитом `SAMPLE_MAX_MB` (по умолчанию 64 МБ) —
 превышение → `413`, временный файл удаляется.
+Имя эталона уникально (`sample_<время>_<случайный суффикс>.webm`): две загрузки
+в одну секунду не перезаписывают друг друга.
 
 Ответ (inline, если API собран с ASR): `{"ok": true}`
 Ответ (удалённый режим): `{"ok": true, "pending_embedding": true, "worker_queued": bool}`
@@ -1012,7 +1021,7 @@ writable либо маркера нет — retention fail-closed приоста
 | `POST /jobs/{jid}/cancel` | Отмена встречи |
 | `POST /jobs/{jid}/rename` | Переименовать (поле `topic`) |
 | `POST /jobs/{jid}/update` | Редактирование ещё не начатой встречи (`meeting_link`/`pwd`/`topic`/`start_at`/`end_at`); пустой `end_at` в форме — очистить (`update_job` различает `None` = очистить и «не присылалось» = не трогать); `end_at <= start_at` → `422` |
-| `POST /jobs/{jid}/delete` | Удаление (для `launching/recording` — `409`; для `processing/uploading` — `409`, сначала отмените встречу: удаление гоняется с воркером); рабочий каталог `data/jobs/<id>` удаляется целиком |
+| `POST /jobs/{jid}/delete` | Полное удаление (для `launching/recording` — `409`; для `processing/uploading` — `409`, сначала отмените встречу: удаление гоняется с воркером). Вместе с родителем удаляются потомки разделения, связанные уведомления (`Notification`, привязка по `dedup_key`/`data_json`, без колонки `job_id`) и их скриншоты; рабочий каталог `data/jobs/<id>` удаляется целиком |
 | `POST /jobs/{jid}/leave` | Выход из созвона (как `POST /api/jobs/{jid}/leave`) |
 | `POST /jobs/{jid}/vnc` | Экран встречи (как `POST /api/jobs/{jid}/vnc`) |
 | `POST /jobs/{jid}/rerun-llm` | Перезапуск LLM-анализа (только `done`/`awaiting_llm`, иначе `409`); повторный rerun не копит дубликаты в очереди — ждущая попытка переиспользуется |

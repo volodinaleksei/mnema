@@ -186,3 +186,54 @@ def test_health_caches_redis_and_db_for_short_ttl(web, monkeypatch):
     assert web.get("/health").status_code == 200
     assert web.get("/health").status_code == 200
     assert calls["ping"] == 1
+
+
+# --- P2-2: ссылки в письмах должны быть доступны извне ----------------------
+
+@pytest.mark.parametrize("url", ["", "http://localhost:8000",
+                                 "http://127.0.0.1:8000", "http://[::1]:8000"])
+def test_public_links_misconfigured_for_local_url(monkeypatch, url):
+    """SMTP настроен, а ссылка ведёт на localhost — оператор снаружи её не
+    откроет; дефект должен быть виден в capabilities (P2-2)."""
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.ru")
+    monkeypatch.setenv("MNEMA_PUBLIC_URL", url)
+    from mnema.core.capabilities import public_links_state
+    out = public_links_state()
+    assert out["state"] == "misconfigured"
+    assert "MNEMA_PUBLIC_URL" in out["detail"]
+
+
+def test_public_links_configured_with_external_url(monkeypatch):
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.ru")
+    monkeypatch.setenv("MNEMA_PUBLIC_URL", "https://mnema.example.ru")
+    from mnema.core.capabilities import public_links_state
+    out = public_links_state()
+    assert out["state"] == "configured"
+    assert out["detail"] is None
+
+
+def test_public_links_not_configured_without_smtp(monkeypatch):
+    from mnema.core.capabilities import public_links_state
+    out = public_links_state(public_url="http://localhost:8000", smtp_host="")
+    assert out["state"] == "not_configured"
+
+
+def test_api_capabilities_reports_local_public_url(web, monkeypatch):
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.ru")
+    monkeypatch.delenv("MNEMA_PUBLIC_URL", raising=False)
+    links = web.get("/api/capabilities").json()["links"]
+    assert links["state"] == "misconfigured"
+    assert links["url"] == "http://localhost:8000"
+
+
+def test_api_capabilities_accepts_external_public_url(web, monkeypatch):
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.ru")
+    monkeypatch.setenv("MNEMA_PUBLIC_URL", "https://mnema.example.ru")
+    links = web.get("/api/capabilities").json()["links"]
+    assert links["state"] == "configured"
+
+
+def test_health_includes_links_capability(web, monkeypatch):
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    payload = web.get("/health").json()
+    assert "links" in payload["capabilities"]

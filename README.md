@@ -222,6 +222,11 @@ Capabilities (деградация без внешних сервисов):
   при включении — `MAIL_IMAP_USER`/`MAIL_IMAP_PASSWORD` и обязательный
   allowlist `MAIL_IMAP_SENDERS` (адреса или `@домены`); пусто — письма
   не импортируются; хост по умолчанию — `SMTP_HOST`.
+- `SMTP_HOST` задан, а `MNEMA_PUBLIC_URL` пуст/дефолтный `localhost`/`127.0.0.1` →
+  `links: misconfigured` в `/api/capabilities` (и в `/health`) плюс warning на
+  старте api: ссылки `confirm-end` и на протоколы в письмах откроются только на
+  сервере. Для писем наружу задайте внешний адрес, например
+  `MNEMA_PUBLIC_URL=https://mnema.example.ru`; запись при этом не прерывается.
 
 ## Загрузка архивных записей
 

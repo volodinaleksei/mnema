@@ -887,7 +887,9 @@ maintenance по истечении `REVIEW_TIMEOUT_HOURS`; `mixed` — все �
 ```json
 {
   "status": "ok",
-  "capabilities": {"llm": {...}, "asr": {...}, "mail": {...}},
+  "capabilities": {"llm": {...}, "asr": {...}, "mail": {...},
+                   "links": {"state": "configured", "url": "...",
+                             "host": "...", "detail": null}},
   "zoom_session": {"ok": true, "detail": "...", "checked_ts": "..."} | null,
   "queue": true
 }
@@ -920,7 +922,10 @@ Zoom-сессии по `X-API-Key`/Bearer/cookie.
 оператором/мониторингом. `?force=1` — проба без учёта cooldown (30 с).
 Ответ — как `capabilities` в `/health`; при недоступности сервиса состояние
 `misconfigured` с деталью ошибки; у выполненной пробы есть `probe.checked_ts`
-(время проверки, ISO). Под периметром авторизации (как `/api/*`).
+(время проверки, ISO). Дополнительно `links` — доступность ссылок в письмах:
+`configured` (внешний `MNEMA_PUBLIC_URL`), `not_configured` (SMTP не задан) или
+`misconfigured` (SMTP задан, но URL пуст/локальный: `confirm-end` и протоколы
+снаружи не откроются). Под периметром авторизации (как `/api/*`).
 
 ### `GET /api/session/health`
 

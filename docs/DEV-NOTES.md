@@ -340,6 +340,23 @@
   (lifespan проверяет `missing_room_presets()` по карте комнат); при нём — завести
   пресеты (`POST /presets/add`) для недостающих комнат.
 
+## Публичный адрес в письмах (`MNEMA_PUBLIC_URL`)
+
+- Ссылки `confirm-end` и на протоколы в письмах собираются из
+  `MNEMA_PUBLIC_URL` (`notify.NotifyService.base_url`,
+  `mnema/api/confirm_end.py`). Дефолт — `http://localhost:8000`: он годится для
+  локальной разработки, но письмо наружу с такой ссылкой оператор не откроет,
+  хотя запись и рассылка продолжаются.
+- Диагностика (P2-2): при заданном `SMTP_HOST` и пустом/локальном
+  (`localhost`, `127.0.0.1`, `::1`, `0.0.0.0`) `MNEMA_PUBLIC_URL` —
+  `links: misconfigured` в `/api/capabilities` и `/health`
+  (`capabilities.public_links_state`) плюс warning `mail links: ...` на старте
+  api. Сам дефолт не меняется, чтобы не ломать локальный запуск.
+- Для внешнего SMTP задайте реальный адрес, например
+  `MNEMA_PUBLIC_URL=https://mnema.example.ru` (ключ меняется и из
+  `/settings`, hot-reload). При `SMTP_HOST` пустом состояние
+  `links: not_configured` — письма не отправляются.
+
 ## Почта: расписание из IMAP (`mnema/core/mail_sync.py`)
 
 - Опциональная интеграция: `MAIL_SCAN=1` включает опрос ящика. Сервер по

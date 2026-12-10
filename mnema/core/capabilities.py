@@ -3,6 +3,9 @@
 not_configured: URL пуст; configured: URL задан;
 misconfigured: URL задан, но probe не отвечает.
 probe: GET /models (llm), GET /models или /health (asr) — дёшево.
+
+P2-2: links — доступность ссылок в письмах (confirm-end/протоколы); дефолтный
+localhost при настроенном SMTP даёт misconfigured (дефолт не меняем).
 """
 from __future__ import annotations
 
@@ -16,6 +19,51 @@ from .registry import state_for
 
 _cooldowns: dict[str, tuple[float, dict]] = {}
 PROBE_COOLDOWN_S = 30
+
+# P2-2: адреса, которые откроются только на самом сервере.
+_LOCAL_URL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1", "::"}
+PUBLIC_URL_MISCONFIGURED_DETAIL = (
+    "MNEMA_PUBLIC_URL указывает на локальный адрес — ссылки confirm-end и на "
+    "протоколы в письмах откроются только на сервере; задайте внешний URL")
+
+
+def _url_host(url: str) -> str | None:
+    from urllib.parse import urlsplit
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return None
+    return (host or "").lower() or None
+
+
+def public_links_state(public_url: str | None = None,
+                       smtp_host: str | None = None) -> dict:
+    """P2-2: состояние ссылок в письмах (confirm-end, протоколы).
+
+    SMTP не настроен -> письма не уходят, состояние not_configured.
+    SMTP настроен, а MNEMA_PUBLIC_URL пуст/дефолтный localhost (или иной
+    loopback) -> misconfigured: оператор снаружи не откроет ссылку, хотя
+    запись и письмо продолжаются — дефект иначе невидим.
+    Дефолт MNEMA_PUBLIC_URL не меняем: локальная разработка работает как
+    раньше, это только диагностика.
+    """
+    url = (settings.get("MNEMA_PUBLIC_URL", "") if public_url is None
+           else public_url).strip()
+    smtp = (settings.get("SMTP_HOST", "") if smtp_host is None
+            else smtp_host).strip()
+    effective_url = url or "http://localhost:8000"
+    host = _url_host(effective_url)
+    out = {"state": "not_configured", "url": effective_url, "host": host,
+           "detail": "SMTP не настроен — письма не отправляются"}
+    if not smtp:
+        return out
+    if host is None or host in _LOCAL_URL_HOSTS:
+        out["state"] = "misconfigured"
+        out["detail"] = PUBLIC_URL_MISCONFIGURED_DETAIL
+        return out
+    out["state"] = "configured"
+    out["detail"] = None
+    return out
 
 
 def _probe(base_url: str, api_key: str | None, probe_path: str = "/models") -> tuple[bool, str]:
@@ -70,4 +118,5 @@ def capability_status(force: bool = False, probe: bool = True) -> dict:
             out[cap] = base
             continue
         out[cap] = base
+    out["links"] = public_links_state()
     return out

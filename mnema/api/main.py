@@ -99,6 +99,16 @@ async def _lifespan(_app: FastAPI):
                         "POST /api/planer/meetings will return 409 for them", ", ".join(absent))
     except Exception as e:  # noqa: BLE001
         log.error("planer presets check failed: %s", e)
+    try:
+        from ..core.capabilities import public_links_state
+        links = public_links_state()
+        if links["state"] == "misconfigured":
+            # P2-2: SMTP есть, а ссылки в письмах ведут на localhost — оператор
+            # снаружи не откроет confirm-end/протокол; запись при этом идёт.
+            log.warning("mail links: %s (MNEMA_PUBLIC_URL=%s)",
+                        links["detail"], links["url"])
+    except Exception as e:  # noqa: BLE001
+        log.error("public url check failed: %s", e)
     yield
 
 

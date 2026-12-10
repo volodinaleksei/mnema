@@ -71,7 +71,7 @@ def health(request: Request):
     payload = {
         "status": "degraded" if degraded else "ok",
         "capabilities": {
-            "llm": llm, "asr": asr, "mail": mail,
+            "llm": llm, "asr": asr, "mail": mail, "links": caps["links"],
         },
         "zoom_session": session_ok,
         "queue": queue_ok,

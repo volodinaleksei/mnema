@@ -531,6 +531,8 @@ def _run_split_and_structure(job_id: int) -> None:
     всё равно получают run_structure (иначе зависнут в processing). Падение
     потомка не трогает родителя."""
     from ..core import split as split_core
+    if _structure_stopped(job_id, "до split"):
+        return
     apply_failed = False
     try:
         child_ids = split_core.split_job(job_id)
@@ -566,6 +568,28 @@ def _run_split_and_structure(job_id: int) -> None:
 def _log_event(job_id: int, event: str, detail: str) -> None:
     from ..core.events import log_event
     log_event(job_id, event, detail)
+
+
+def _structure_stopped(job_id: int, when: str) -> bool:
+    """True, если job отменён или удалён — протокол строить нельзя (P2-8).
+
+    Отмена из API может прийти, пока worker уже в processing (LLM-вызов идёт
+    минутами). Писать md/docx/json отменённой встречи и переводить её обратно
+    в done/awaiting_llm нельзя: статус cancelled терминальный."""
+    with get_session() as s:
+        job = s.get(Job, job_id)
+        if job is None:
+            reason = "deleted"
+        elif job.status == "cancelled":
+            reason = "cancelled"
+        else:
+            return False
+    if reason == "cancelled":
+        _log_event(job_id, "llm_cancelled",
+                   f"{when}: встреча отменена — протокол не построен")
+    log.info("structure job %s: %s — job %s, протокол не строится",
+             job_id, when, "удалён" if reason == "deleted" else "отменён")
+    return True
 
 
 def run_voice_enroll(job_id: int, cluster_label: str) -> None:
@@ -781,6 +805,8 @@ def _run_structure(job_id: int) -> None:
     """FT-17: LLM protocol. При llm=not_configured/misconfigured -> awaiting_llm."""
     from ..core.capabilities import capability_status
     from ..core.pipeline import transition
+    if _structure_stopped(job_id, "до структурирования"):
+        return
     p = _job_paths(job_id)
     steno = p["steno"] if p["steno"].exists() else _write_steno(job_id, p)
     caps = capability_status()
@@ -802,6 +828,8 @@ def _run_structure(job_id: int) -> None:
         # LLM вернул невалидный JSON / ответ не дошёл: стенограмма уже на
         # диске — не топим job, а досылаем в awaiting_llm (донастраиваемый shut).
         from ..core.llm_client import LLMError
+        if _structure_stopped(job_id, "во время LLM"):
+            return  # отменённая встреча не должна получить даже transcript-only
         if not isinstance(e, LLMError):
             transition(job_id, "failed", fail_reason="llm_invalid_json",
                        error=str(e)[:1000], event="structure_error")
@@ -907,6 +935,8 @@ def _build_protocol(job_id: int) -> None:
     from ..core.protocol_md import assemble_protocol
     from ..core.pipeline import transition
     from ..core.models import VoiceProfile
+    if _structure_stopped(job_id, "до LLM"):
+        return
     p = _job_paths(job_id)
     with get_session() as s:
         segs = s.scalars(select(Segment).where(
@@ -936,6 +966,11 @@ def _build_protocol(job_id: int) -> None:
     real_dur = _real_duration(list(segs))
     if real_dur:
         data["duration"] = real_dur
+    # Отмена могла прийти, пока worker ждал LLM: проверяем статус повторно
+    # непосредственно перед записью — иначе протокол отменённой встречи лёг
+    # бы на диск, а статус вернулся бы в done/awaiting_*.
+    if _structure_stopped(job_id, "во время LLM"):
+        return
     out = _protocol_out_dir(job)
     md, docx = assemble_protocol(job, data, segs, out)
     with get_session() as s:

@@ -399,22 +399,48 @@ class NotifyService:
             return digest
 
 
+def _env_flag(name: str, default: str = "0") -> bool:
+    return env(name, default).lower() in ("1", "true", "yes", "on")
+
+
 def _smtp_send(msg: EmailMessage) -> None:
+    """Отправка через relay: implicit TLS (SMTPS) или STARTTLS.
+
+    P3-1: порт 465 (или SMTP_SSL=1) — SMTP_SSL, шифрование с первого байта
+    (RFC 8314); иначе — SMTP + STARTTLS. Креды никогда не уходят открытым
+    текстом: если relay не предлагает STARTTLS, а SMTP_USER/SMTP_PASSWORD
+    заданы, отправка отменяется (fail-closed). Осознанный обход —
+    SMTP_ALLOW_PLAINTEXT=1."""
     host = env("SMTP_HOST")
     if not host:
         raise RuntimeError("SMTP_HOST не задан")
     port = int(env("SMTP_PORT", "587") or 587)
     user = env("SMTP_USER")
     password = _smtp_password()
-    require_tls = env("SMTP_REQUIRE_TLS", "0").lower() in ("1", "true", "yes", "on")
+    require_tls = _env_flag("SMTP_REQUIRE_TLS")
+    allow_plaintext = _env_flag("SMTP_ALLOW_PLAINTEXT")
+    use_ssl = _env_flag("SMTP_SSL") or port == 465
+    context = ssl.create_default_context()
+    if use_ssl:
+        with smtplib.SMTP_SSL(host, port, timeout=30, context=context) as c:
+            if user and password:
+                c.login(user, password)
+            c.send_message(msg)
+        return
     with smtplib.SMTP(host, port, timeout=30) as c:
         try:
-            c.starttls(context=ssl.create_default_context())
+            c.starttls(context=context)
         except smtplib.SMTPNotSupportedError:
             if require_tls:
                 raise RuntimeError(
                     f"SMTP {host}:{port} не поддерживает STARTTLS "
                     "(SMTP_REQUIRE_TLS=1) — отправка запрещена")
+            if user and password and not allow_plaintext:
+                raise RuntimeError(
+                    f"SMTP {host}:{port} не поддерживает STARTTLS, а заданы "
+                    "SMTP_USER/SMTP_PASSWORD: AUTH открытым текстом запрещён — "
+                    "включите TLS на relay, используйте SMTP_SSL=1 или "
+                    "явно разрешите SMTP_ALLOW_PLAINTEXT=1")
             log.warning("SMTP %s:%s without STARTTLS: message and credentials are sent in "
                         "clear text; enable TLS on the relay or set SMTP_REQUIRE_TLS=1",
                         host, port)

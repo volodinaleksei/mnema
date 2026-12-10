@@ -545,7 +545,7 @@ class _FakeSMTP:
         self.host, self.port = host, port
         self.tls = False
         self.sent = False
-        _FakeSMTP.instances.append(self)
+        type(self).instances.append(self)
 
     def __enter__(self):
         return self
@@ -566,13 +566,30 @@ class _FakeSMTP:
         self.sent = True
 
 
+class _FakeSMTPSSL(_FakeSMTP):
+    """smtplib.SMTP_SSL-заглушка: implicit TLS, STARTTLS не нужен."""
+    instances: list = []
+
+    def __init__(self, host, port, timeout=None, context=None):
+        super().__init__(host, port, timeout)
+        self.context = context
+        self.tls = True  # канал зашифрован конструктором
+
+    def starttls(self, context=None):
+        raise AssertionError("starttls must not be called on SMTP_SSL")
+
+
 def _smtp_env(monkeypatch):
     monkeypatch.setenv("SMTP_HOST", "relay.test")
+    monkeypatch.setenv("SMTP_PORT", "587")
     monkeypatch.setenv("SMTP_USER", "u")
     monkeypatch.setenv("SMTP_PASSWORD", "p")
-    monkeypatch.delenv("SMTP_REQUIRE_TLS", raising=False)
+    for name in ("SMTP_REQUIRE_TLS", "SMTP_SSL", "SMTP_ALLOW_PLAINTEXT"):
+        monkeypatch.delenv(name, raising=False)
     _FakeSMTP.instances = []
+    _FakeSMTPSSL.instances = []
     monkeypatch.setattr(notify.smtplib, "SMTP", _FakeSMTP)
+    monkeypatch.setattr(notify.smtplib, "SMTP_SSL", _FakeSMTPSSL)
 
 
 def test_smtp_starttls_used_when_supported(monkeypatch):
@@ -581,16 +598,60 @@ def test_smtp_starttls_used_when_supported(monkeypatch):
     notify._smtp_send(EmailMessage())
     assert _FakeSMTP.instances[0].tls is True
     assert _FakeSMTP.instances[0].sent is True
+    assert _FakeSMTPSSL.instances == []
 
 
-def test_smtp_plaintext_fallback_warns(monkeypatch, caplog):
+def test_smtp_port_465_uses_implicit_tls(monkeypatch):
     _smtp_env(monkeypatch)
+    monkeypatch.setenv("SMTP_PORT", "465")
+    _FakeSMTP.supports_tls = False
+    notify._smtp_send(EmailMessage())
+    assert _FakeSMTP.instances == []
+    assert _FakeSMTPSSL.instances[0].port == 465
+    assert _FakeSMTPSSL.instances[0].sent is True
+    assert _FakeSMTPSSL.instances[0].logged_in is True
+
+
+def test_smtp_ssl_flag_forces_implicit_tls(monkeypatch):
+    _smtp_env(monkeypatch)
+    monkeypatch.setenv("SMTP_SSL", "1")
+    _FakeSMTP.supports_tls = False
+    notify._smtp_send(EmailMessage())
+    assert _FakeSMTP.instances == []
+    assert _FakeSMTPSSL.instances[0].sent is True
+    assert _FakeSMTPSSL.instances[0].context is not None
+
+
+def test_smtp_plaintext_fallback_warns_with_opt_in(monkeypatch, caplog):
+    _smtp_env(monkeypatch)
+    monkeypatch.setenv("SMTP_ALLOW_PLAINTEXT", "1")
     _FakeSMTP.supports_tls = False
     import logging
     with caplog.at_level(logging.WARNING, logger="mnema.notify"):
         notify._smtp_send(EmailMessage())
     assert _FakeSMTP.instances[0].sent is True
     assert any("clear text" in r.message for r in caplog.records)
+
+
+def test_smtp_plaintext_without_credentials_warns(monkeypatch, caplog):
+    _smtp_env(monkeypatch)
+    monkeypatch.delenv("SMTP_USER", raising=False)
+    monkeypatch.delenv("SMTP_PASSWORD", raising=False)
+    _FakeSMTP.supports_tls = False
+    import logging
+    with caplog.at_level(logging.WARNING, logger="mnema.notify"):
+        notify._smtp_send(EmailMessage())
+    assert _FakeSMTP.instances[0].sent is True
+    assert any("clear text" in r.message for r in caplog.records)
+
+
+def test_smtp_credentials_without_tls_fail_closed(monkeypatch):
+    _smtp_env(monkeypatch)
+    _FakeSMTP.supports_tls = False
+    with pytest.raises(RuntimeError, match="SMTP_ALLOW_PLAINTEXT"):
+        notify._smtp_send(EmailMessage())
+    assert _FakeSMTP.instances[0].sent is False
+    assert not getattr(_FakeSMTP.instances[0], "logged_in", False)
 
 
 def test_smtp_require_tls_rejects_plaintext(monkeypatch):

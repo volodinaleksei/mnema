@@ -295,11 +295,21 @@ REGISTRY: tuple[Block, ...] = (
             readers="notifier", when="всегда",
             if_empty="=> сервис не стартует"),
         Key("SMTP_PORT", DEFAULTED, "587",
-            readers="notifier", when="всегда", if_empty="587 STARTTLS"),
+            readers="notifier", when="всегда",
+            if_empty="587 STARTTLS; 465 — implicit TLS (SMTP_SSL)"),
         Key("SMTP_REQUIRE_TLS", DEFAULTED, "0",
             readers="notifier", when="relay обязан поддерживать STARTTLS",
             if_empty="0: без STARTTLS письмо/login идут открытым текстом "
                      "(warning в лог); 1: ошибка отправки без TLS"),
+        Key("SMTP_SSL", DEFAULTED, "0",
+            readers="notifier", when="relay с implicit TLS (SMTPS, порт 465)",
+            if_empty="0: STARTTLS; 1: smtplib.SMTP_SSL (шифрование с первого "
+                     "байта); порт 465 включает его и без флага"),
+        Key("SMTP_ALLOW_PLAINTEXT", DEFAULTED, "0",
+            readers="notifier", when="relay без TLS, но с SMTP_USER/SMTP_PASSWORD",
+            if_empty="0: при заданных кредах и отсутствии STARTTLS письмо не "
+                     "отправляется (fail-closed); 1: разрешить AUTH открытым "
+                     "текстом"),
         Key("SMTP_USER", DEFAULTED, "", secret=False,
             readers="notifier", when="relay с авторизацией",
             if_empty="без авторизации"),

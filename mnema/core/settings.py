@@ -93,6 +93,11 @@ SPECS: tuple[Spec, ...] = (
     _s("SMTP_HOST", "notify", label="SMTP-сервер"),
     _s("SMTP_PORT", "notify", "int", label="Порт SMTP", minimum=1, maximum=65535),
     _s("SMTP_REQUIRE_TLS", "notify", "bool", label="Требовать STARTTLS"),
+    _s("SMTP_SSL", "notify", "bool", label="Implicit TLS (SMTPS)",
+       help="Шифрование с первого байта; порт 465 включает его автоматически"),
+    _s("SMTP_ALLOW_PLAINTEXT", "notify", "bool", label="Разрешить AUTH без TLS",
+       help="0 — при заданных SMTP_USER/SMTP_PASSWORD и отсутствии STARTTLS "
+            "письмо не отправляется"),
     _s("SMTP_USER", "notify", label="Учётка SMTP"),
     _s("SMTP_PASSWORD", "notify", secret=True, label="Пароль SMTP"),
     _s("NOTIFY_EMAIL_TO", "notify", label="Получатели уведомлений",

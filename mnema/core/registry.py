@@ -102,6 +102,15 @@ REGISTRY: tuple[Block, ...] = (
             "endpoint'ов (join-info/status/finished/events/alert/confirm-end)",
             if_empty="используется общий API_TOKEN",
             comment="если задан, UI-токен не даёт доступ к внутренним ручкам"),
+        Key("AUTH_LOGIN_MAX_ATTEMPTS", DEFAULTED, "10",
+            readers="api (auth)", when="P3-2: неудачных POST /auth/login с "
+            "одного IP за окно",
+            if_empty="10 (0 = лимит выключен)",
+            comment="in-memory на процесс api; за reverse-proxy IP клиента "
+                    "совпадает с адресом прокси, т.е. лимит общий"),
+        Key("AUTH_LOGIN_WINDOW_S", DEFAULTED, "300",
+            readers="api (auth)", when="P3-2: окно подсчёта неудачных входов",
+            if_empty="300 s (<=0 трактуется как 300)"),
         Key("QUEUE_CACHE_TTL_S", DEFAULTED, "30",
             readers="api/worker (queue)", when="P2-13: переоценка rq/direct режима",
             if_empty="30 s (0 = кеш навсегда, как раньше)"),

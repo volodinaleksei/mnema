@@ -76,7 +76,10 @@ REST API сервиса `api` (FastAPI). Маршруты разнесены п�
 бы в access-логи/историю/Referer). `POST` с полем `token` проверяет токен,
 ставит cookie `mnema_token` и редиректит на `/`. Неверный/пустой токен →
 `401` с формой ввода. При пустом `API_TOKEN` — редирект на `/` без действий.
-Ответы входа отдаются с `Cache-Control: no-store` и
+Неудачные попытки ограничены по IP: после `AUTH_LOGIN_MAX_ATTEMPTS` (default
+`10`) за `AUTH_LOGIN_WINDOW_S` секунд (default `300`) вход отвечает `429`
+с `Retry-After` (без деталей; `0` попыток — лимит выключен). Успешный вход
+сбрасывает счётчик этого IP. Ответы входа отдаются с `Cache-Control: no-store` и
 `Referrer-Policy: no-referrer`. Защищённые эндпоинты, которые теперь требуют
 ключ при заданном `API_TOKEN`: в т.ч. `GET /api/jobs/{jid}/join-info` и
 `POST /api/alert` (web-bot и deploy guard передают `X-API-Key`).

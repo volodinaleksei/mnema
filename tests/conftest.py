@@ -56,6 +56,16 @@ def settings_cache_isolation():
 
 
 @pytest.fixture(autouse=True)
+def login_rate_limit_isolation():
+    """Лимитер входов (P3-2) — состояние процесса: неудачные попытки из
+    одного теста не должны блокировать вход в следующем."""
+    from mnema.api import auth
+    auth.reset_login_rate_limit()
+    yield
+    auth.reset_login_rate_limit()
+
+
+@pytest.fixture(autouse=True)
 def llm_env_clean():
     saved = {k: os.environ.get(k) for k in
              ("LLM_BASE_URL", "LLM_MODEL", "ASR_BASE_URL", "ASR_MODEL")}

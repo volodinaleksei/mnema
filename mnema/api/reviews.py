@@ -47,8 +47,12 @@ def api_answer_review(rid: int, body: ReviewAnswer):
             raise HTTPException(404)
         job_id = r.job_id
         cluster = r.cluster_label
-    name = apply_review_answer(rid, body.employee_id, body.employee_name,
-                               body.create_new, body.answered_by or "web")
+    try:
+        name = apply_review_answer(rid, body.employee_id, body.employee_name,
+                                   body.create_new, body.answered_by or "web")
+    except ValueError as e:
+        # Пустое ФИО (P3-9): 400, а не 500 и не безымянный профиль.
+        raise HTTPException(400, str(e)) from e
     _enqueue_voice_enroll(job_id, cluster)
     from ..core.pipeline import resume_after_reviews
     done_now = resume_after_reviews(job_id)

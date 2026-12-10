@@ -421,6 +421,31 @@ def test_voice_mix_segment_stays_unnamed_on_auto(db, monkeypatch):
         assert seg.speaker_name is None and seg.needs_review is False
 
 
+def test_apply_review_answer_empty_name_raises_value_error(db):
+    """Ядро не обходится CLI/порталом: пустое ФИО — ValueError до записи (P3-9)."""
+    import pytest
+    from sqlalchemy import select
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, ReviewRequest, Segment, VoiceProfile
+    from mnema.core.speaker import apply_review_answer
+    with get_session() as s:
+        s.add(Job(id=31, topic="t", status="awaiting_review", source="upload"))
+        rv = ReviewRequest(job_id=31, cluster_label="S0", status="pending")
+        s.add(rv)
+        s.add(Segment(job_id=31, speaker_id="S0", diar_label="S0", t_start=0,
+                      t_end=5, text="x", speaker_source="unresolved",
+                      needs_review=True))
+        s.commit()
+        rid = rv.id
+    with pytest.raises(ValueError):
+        apply_review_answer(rid, None, "   ", True, "cli")
+    with get_session() as s:
+        assert s.get(ReviewRequest, rid).status == "pending"
+        assert s.scalars(select(VoiceProfile)).first() is None
+        assert s.scalars(select(Segment).where(Segment.job_id == 31)).first() \
+            .speaker_name is None
+
+
 def test_voice_mix_stays_unnamed_when_answer_is_mixed(db):
     """Ответ оператора на кластер с voice_mix: имя не присваивается миксу,
     но другие фрагменты кластера его получают."""

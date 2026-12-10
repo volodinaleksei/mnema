@@ -15,7 +15,7 @@ from ..core import settings
 from ..core.db import get_session
 from ..core.models import AudioFile, Job, Protocol, ReviewRequest, Segment, VoiceProfile
 from ..core.validation import (EMPLOYEE_ID_MAX, EMPLOYEE_NAME_MAX,
-                               POSITION_MAX, clip_str)
+                               POSITION_MAX, clip_str, normalize_name)
 from ..core import uploads as uploads_svc  # noqa: F401
 from .common import log
 from .media import SAMPLE_MIME, path_in_data_dir, serve_path as _serve_path
@@ -50,10 +50,11 @@ def api_create_profile(body: ProfileIn):
         raise HTTPException(400, "GT-31: без согласия профиль не создаётся")
     # employee_name — обязательное поле: пустое после trim отклоняем (как в
     # PATCH), длинное режем до VARCHAR(255) (P2-1, Postgres иначе даёт 500).
-    name = clip_str(body.employee_name.strip(), EMPLOYEE_NAME_MAX,
-                    field="voice_profile.employee_name")
-    if not name:
-        raise HTTPException(400, "ФИО не может быть пустым")
+    try:
+        name = normalize_name(body.employee_name, EMPLOYEE_NAME_MAX,
+                              field="voice_profile.employee_name")
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
     with get_session() as s:
         v = VoiceProfile(employee_name=name,
                          employee_id=clip_str(body.employee_id, EMPLOYEE_ID_MAX,
@@ -276,11 +277,13 @@ class ProfilePatch(BaseModel):
 def api_patch_profile(vid: int, body: ProfilePatch):
     """Правка реестра: ФИО/должность; переименование резоня в сегментах
     подтверждённых кластеров + освежение выгрузных протоколов."""
-    if body.employee_name is not None and not body.employee_name.strip():
-        raise HTTPException(400, "ФИО не может быть пустым")
-    new_name = (clip_str(body.employee_name.strip(), EMPLOYEE_NAME_MAX,
-                         field="voice_profile.employee_name")
-                if body.employee_name is not None else None)
+    new_name = None
+    if body.employee_name is not None:
+        try:
+            new_name = normalize_name(body.employee_name, EMPLOYEE_NAME_MAX,
+                                      field="voice_profile.employee_name")
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
     touched_protocol_ids: list[int] = []
     with get_session() as s:
         v = s.get(VoiceProfile, vid)

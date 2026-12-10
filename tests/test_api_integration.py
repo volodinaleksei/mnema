@@ -964,6 +964,40 @@ def test_review_create_new_embeds_cluster(client):
         assert v.embedding, "embedding кластера не вычислен"
 
 
+def test_review_create_new_empty_name_rejected(client):
+    """P3-9: ответ 'создать нового' с пустым ФИО — 400, без профиля и без 500."""
+    from sqlalchemy import select
+    from mnema.core.db import get_session
+    from mnema.core.models import ReviewRequest, Segment, VoiceProfile
+    jid, rid = _make_review_fixture(client)
+    for bad in ("", "   ", "\t\n"):
+        r = client.post(f"/api/reviews/{rid}",
+                        json={"employee_name": bad, "create_new": True})
+        assert r.status_code == 400
+    assert client.get("/api/voice-profiles").json() == []
+    with get_session() as s:
+        rev = s.get(ReviewRequest, rid)
+        assert rev.status == "pending" and rev.candidate_profile_id is None
+        seg = s.scalars(select(Segment).where(Segment.job_id == jid)).first()
+        assert seg.speaker_name is None and seg.needs_review is True
+        assert s.scalars(select(VoiceProfile)).first() is None
+
+
+def test_review_name_only_empty_name_rejected(client):
+    """P3-9: имя без профиля (create_new=False) тоже не может быть пустым."""
+    from sqlalchemy import select
+    from mnema.core.db import get_session
+    from mnema.core.models import ReviewRequest, Segment, VoiceProfile
+    jid, rid = _make_review_fixture(client)
+    r = client.post(f"/api/reviews/{rid}", json={"employee_name": "   "})
+    assert r.status_code == 400
+    with get_session() as s:
+        assert s.get(ReviewRequest, rid).status == "pending"
+        seg = s.scalars(select(Segment).where(Segment.job_id == jid)).first()
+        assert seg.speaker_name is None and seg.needs_review is True
+        assert s.scalars(select(VoiceProfile)).first() is None
+
+
 def test_review_name_only_without_create_new_makes_no_profile(client):
     """Старое поведение: без create_new именует сегменты, но профиль в реестр не попадает."""
     from mnema.core.db import get_session

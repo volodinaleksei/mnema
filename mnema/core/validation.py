@@ -48,3 +48,16 @@ def clip_str(value: str | None, max_len: int, *, field: str) -> str | None:
     clipped = value[:max(0, max_len)]
     log.warning("clipped %s to %s chars (was %s)", field, max_len, len(value))
     return clipped
+
+
+def normalize_name(value: str | None, max_len: int = EMPLOYEE_NAME_MAX, *,
+                   field: str = "employee_name") -> str:
+    """Trim + clip имени человека; пустое после trim — ``ValueError`` (P3-9).
+
+    Безымянный профиль попадал в реестр голосов и протокол как «человек без
+    ФИО», поэтому вызывающий обязан отклонить такой ввод до записи в БД.
+    """
+    name = clip_str((value or "").strip(), max_len, field=field)
+    if not name:
+        raise ValueError("ФИО не может быть пустым")
+    return name

@@ -16,7 +16,8 @@ from sqlalchemy import select
 from . import settings
 from .db import get_session
 from .models import ReviewRequest, Segment, VoiceProfile
-from .validation import EMPLOYEE_NAME_MAX, SPEAKER_NAME_MAX, clip_str
+from .validation import (EMPLOYEE_NAME_MAX, SPEAKER_NAME_MAX, clip_str,
+                        normalize_name)
 
 log = logging.getLogger("mnema.speaker")
 
@@ -212,10 +213,16 @@ def _cluster_embedding_for(s, job_id: int, cluster_label: str) -> list[float] | 
 def apply_review_answer(rid: int, employee_id: int | None, employee_name: str | None,
                         create_new: bool, answered_by: str) -> str | None:
     """FT-28/FT-32: ответ применяется ко всему кластеру + доклеивает профиль."""
-    # Имя из ответа оператора: пустое после trim = не задано, длинное режем
-    # до VARCHAR(255) профиля/сегмента (P2-1).
-    employee_name = clip_str((employee_name or "").strip(), EMPLOYEE_NAME_MAX,
-                             field="voice_profile.employee_name") or None
+    # Имя из ответа оператора: trim, длинное режем до VARCHAR(255)
+    # профиля/сегмента (P2-1). Пустое имя недопустимо, когда профиль создаётся
+    # или подбирается по имени (P3-9): иначе в реестре и стенограмме появлялся
+    # человек без ФИО. Когда профиль выбран по id, имя необязательно.
+    if create_new or not employee_id:
+        employee_name = normalize_name(employee_name, EMPLOYEE_NAME_MAX,
+                                       field="voice_profile.employee_name")
+    else:
+        employee_name = clip_str((employee_name or "").strip(), EMPLOYEE_NAME_MAX,
+                                 field="voice_profile.employee_name") or None
     with get_session() as s:
         r = s.get(ReviewRequest, rid)
         if r is None:

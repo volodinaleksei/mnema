@@ -211,9 +211,11 @@ def test_patch_rename_updates_segments(client):
 
 
 def test_patch_empty_name_rejected(client):
-    vid = _mk_profile(client)
+    vid = _mk_profile(client, "Sokhranen S.S.")
     assert client.patch(f"/api/voice-profiles/{vid}",
                         json={"employee_name": "   "}).status_code == 400
+    p = next(x for x in client.get("/api/voice-profiles").json() if x["id"] == vid)
+    assert p["employee_name"] == "Sokhranen S.S."  # существующее имя не затёрто
 
 
 def test_patch_404_unknown_profile(client):
@@ -230,6 +232,25 @@ def test_create_profile_with_position(client):
     lst = client.get("/api/voice-profiles").json()
     p = next(x for x in lst if x["id"] == r.json()["id"])
     assert p["position"] == "Nachal'nik otdela"
+
+
+def test_create_profile_empty_name_rejected(client):
+    """P3-9: пустое/пробельное ФИО не создаёт безымянный профиль в реестре."""
+    for bad in ("", "   ", "\t\n"):
+        r = client.post("/api/voice-profiles",
+                        json={"employee_name": bad, "consent": True})
+        assert r.status_code == 400
+    assert client.get("/api/voice-profiles").json() == []
+
+
+def test_create_profile_trims_name(client):
+    """Имя нормального профиля сохраняется без обрамляющих пробелов."""
+    r = client.post("/api/voice-profiles",
+                    json={"employee_name": "  Petrov P.P.  ", "consent": True})
+    assert r.status_code == 200
+    p = next(x for x in client.get("/api/voice-profiles").json()
+             if x["id"] == r.json()["id"])
+    assert p["employee_name"] == "Petrov P.P."
 
 
 def test_patch_profile_sets_and_clears_position(client):

@@ -111,6 +111,23 @@ def test_env_example_no_battle_placeholders():
         assert bad not in text
 
 
+def test_no_declared_but_unread_keys():
+    """P2-12: реестр не обещает настроек, которые код нигде не читает.
+
+    RELOGIN_DUE_DAYS/DND_CRON/SMTP_PASSWORD_REF попадали в .env.example, но
+    ни один модуль их не читал, а README обещал relogin-напоминания. Проверка
+    держит реестр и документацию синхронными с кодом.
+    """
+    names = {k.name for b in registry.REGISTRY for k in b.keys}
+    assert names.isdisjoint({"RELOGIN_DUE_DAYS", "DND_CRON",
+                             "SMTP_PASSWORD_REF"})
+    # рабочий аналог остаётся: ежедневный health-check Zoom-сессии
+    assert "SESSION_HEALTHCRON" in names
+    # мёртвый вид уведомления не должен быть дефолтом NOTIFY_EVENTS
+    assert "session_relogin_due" not in registry.KEY_INDEX[
+        "NOTIFY_EVENTS"].default
+
+
 def test_preflight_exclude_skips_foreign_key():
     errs = registry.preflight(env={}, exclude=("ZOOM_PROFILE_DIR",))
     assert len(errs) == 3

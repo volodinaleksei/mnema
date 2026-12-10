@@ -231,13 +231,8 @@ REGISTRY: tuple[Block, ...] = (
             comment="это НЕ ограничение host-publish: для доступа снаружи "
                     "используйте VNC_PUBLISH_BIND; 127.0.0.1 здесь сделает "
                     "опубликованный порт недоступным"),
-        Key("RELOGIN_DUE_DAYS", DEFAULTED, "12",
-            readers="scheduler", when="FT-24", if_empty="12"),
         Key("SESSION_HEALTHCRON", DEFAULTED, "0 9 * * *",
             readers="scheduler", when="FT-24", if_empty="09:00 ежедневно"),
-        Key("DND_CRON", DEFAULTED, "",
-            readers="scheduler", when="не запускать по расписанию",
-            if_empty="нет DND"),
         Key("ANNOUNCE_ENABLED", DEFAULTED, "1",
             readers="web-bot", when="анонс при входе в созвон (FT-10)",
             if_empty="включён",
@@ -308,12 +303,8 @@ REGISTRY: tuple[Block, ...] = (
         Key("SMTP_USER", DEFAULTED, "", secret=False,
             readers="notifier", when="relay с авторизацией",
             if_empty="без авторизации"),
-        Key("SMTP_PASSWORD_REF", DEFAULTED, "", secret=False,
-            readers="notifier", when="relay с авторизацией",
-            if_empty="без пароля",
-            comment="ссылка на vault: //secret-store (FT-38), не пароль"),
         Key("SMTP_PASSWORD", DEFAULTED, "", secret=True,
-            readers="notifier", when="если SMTP_PASSWORD_REF пуст и relay требует",
+            readers="notifier", when="relay с авторизацией",
             if_empty="без пароля"),
         Key("NOTIFY_EMAIL_TO", REQUIRED,
             readers="notifier", when="всегда",
@@ -327,7 +318,7 @@ REGISTRY: tuple[Block, ...] = (
         Key("ALERT_DIGEST_CRON", DEFAULTED, "0 9 * * *",
             readers="scheduler", when="FT-35v", if_empty="09:00"),
         Key("NOTIFY_EVENTS", DEFAULTED,
-            "job_failed=email,session_relogin_due=email,protocol_ready=email,"
+            "job_failed=email,protocol_ready=email,"
             "awaiting_llm=email,job_export_failed=email,confirm_end=email,"
             "alert=email",
             readers="notifier", when="FT-36; при отказе выгрузки в самбу; "

@@ -189,8 +189,8 @@ processing` разрешён как fallback для `/finished`, если ста
   оператора (`/settings`: почта, SMTP, LLM/ASR, пороги, retention, экспорт).
 - **REST**: полное описание — `docs/api.md`; Swagger — `GET /docs`.
 - **Уведомления** — HTML‑письма: failure + скриншот, `protocol_ready`,
-  `awaiting_llm`, `confirm_end`, relogin‑напоминания, `job_export_failed`;
-  cooldown и дайджест настраиваются.
+  `awaiting_llm`, `confirm_end`, `job_export_failed`; cooldown и дайджест
+  настраиваются.
 
 ## Конфигурация
 
@@ -280,8 +280,9 @@ HEAD и только потом выполняет `reset --hard`; compose за�
 завершается с ошибкой. Подробности эксплуатации — `docs/DEV-NOTES.md`.
 
 Персистентное (не в git): `db.sqlite`, `/data/archive`, `/data/zoom-profile`.
-Регламент перелогина Zoom‑сессии — `RELOGIN_DUE_DAYS` (напоминание +
-ежедневный health‑check). `mkvmerge`, `ffmpeg` — в образе.
+Проверка Zoom‑сессии по расписанию — `SESSION_HEALTHCRON` (ежедневно по
+умолчанию); результат виден в `/health` и на дашборде. `mkvmerge`, `ffmpeg` —
+в образе.
 
 ## Приватность и безопасность
 

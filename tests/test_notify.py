@@ -33,8 +33,8 @@ def env_base(monkeypatch):
     monkeypatch.setenv("ALERT_COOLDOWN_MIN", "60")
     monkeypatch.setenv("DATA_DIR", "/tmp/mnema-test-data")
     monkeypatch.setenv("NOTIFY_EVENTS",
-                       "job_failed=email,session_relogin_due=email,"
-                       "protocol_ready=email,awaiting_llm=email")
+                       "job_failed=email,protocol_ready=email,"
+                       "awaiting_llm=email")
 
 
 def _walk(msg, content_type: str) -> list:

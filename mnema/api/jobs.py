@@ -13,6 +13,7 @@ from ..core.models import AudioFile, Job, SessionEvent
 from ..core.notify import NotifyService, safe_screenshot_path
 from ..core.pipeline import transition
 from ..core.secrets_store import get_pwd
+from ..core.validation import EVENT_DETAIL_MAX, EVENT_NAME_MAX, clip_str
 from ..core import vnc as vnc_svc
 from .common import externalize_vnc_url as _externalize_vnc_url
 from .common import vnc_payload as _vnc_payload
@@ -156,10 +157,18 @@ class StatusIn(BaseModel):
 
 @router.post("/api/jobs/{jid}/events")
 def api_job_event(jid: int, body: EventIn):
+    # web-bot шлёт произвольный текст в detail: обрезаем на входе, иначе клиент
+    # заливает мегабайты в журнал/SQLite и раздувает ответы карточки встречи.
+    event = clip_str((body.event or "").strip(), EVENT_NAME_MAX,
+                     field="session_event.event")
+    if not event:
+        raise HTTPException(400, "event is required")
+    detail = clip_str(body.detail, EVENT_DETAIL_MAX,
+                      field="session_event.detail")
     with get_session() as s:
         if s.get(Job, jid) is None:
             raise HTTPException(404)
-        s.add(SessionEvent(job_id=jid, event=body.event, detail=body.detail))
+        s.add(SessionEvent(job_id=jid, event=event, detail=detail))
         s.commit()
     return {"ok": True}
 

@@ -47,6 +47,7 @@ from .models import Job, SessionEvent
 from .scheduler import parse_ics
 from .secrets_store import get_pwd
 from .tz import fmt_local
+from .validation import EVENT_DETAIL_MAX, clip_str
 from .zoom_link import extract_meeting_id, link_valid, normalize_join_link
 
 log = logging.getLogger("mnema.mail")
@@ -594,8 +595,10 @@ def _find_by_uid(uid: str) -> Job | None:
 def _add_event(job_id: int, event: str, detail: str) -> None:
     try:
         with get_session() as s:
-            s.add(SessionEvent(job_id=job_id, event=event,
-                               detail=detail[:1000]))
+            s.add(SessionEvent(
+                job_id=job_id, event=event,
+                detail=clip_str(detail, EVENT_DETAIL_MAX,
+                                field="session_event.detail")))
             s.commit()
     except Exception as e:  # noqa: BLE001 — журнал не должен ронять импорт
         log.warning("mail: failed to record event %s for #%s: %s",

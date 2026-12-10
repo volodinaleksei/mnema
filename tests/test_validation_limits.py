@@ -52,6 +52,8 @@ def test_limits_match_model_columns():
             == models.VoiceProfile.__table__.c.employee_id.type.length)
     assert (validation.POSITION_MAX
             == models.VoiceProfile.__table__.c.position.type.length)
+    assert (validation.EVENT_NAME_MAX
+            == models.SessionEvent.__table__.c.event.type.length)
 
 
 def test_clip_str_keeps_none_and_short_values():
@@ -170,3 +172,65 @@ def test_protocol_segment_name_clipped(client):
         name = s.get(Segment, sid).speaker_name
     assert len(name) == 255
     assert name == "S" * 255
+
+
+# ---- SessionEvent.event / detail (POST /api/jobs/{id}/events) --------------
+def _events_for(jid, event):
+    from sqlalchemy import select
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+    with get_session() as s:
+        return s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == jid,
+            SessionEvent.event == event)).all()
+
+
+def test_job_event_clips_long_detail(client):
+    jid = client.post("/api/jobs", json={"meeting_id": "111222340"}).json()["id"]
+    r = client.post(f"/api/jobs/{jid}/events",
+                    json={"event": "joined", "detail": "D" * 5000})
+    assert r.status_code == 200
+    evs = _events_for(jid, "joined")
+    assert len(evs) == 1
+    assert evs[0].detail == "D" * 1000
+    card = client.get(f"/api/jobs/{jid}").json()["events"]
+    joined = [e for e in card if e["event"] == "joined"]
+    assert joined and len(joined[0]["detail"]) == 1000
+
+
+def test_job_event_clips_long_event_name(client):
+    jid = client.post("/api/jobs", json={"meeting_id": "111222341"}).json()["id"]
+    r = client.post(f"/api/jobs/{jid}/events",
+                    json={"event": "E" * 200, "detail": "x"})
+    assert r.status_code == 200
+    evs = _events_for(jid, "E" * 64)
+    assert len(evs) == 1
+    assert evs[0].event == "E" * 64
+
+
+def test_job_event_rejects_blank_event(client):
+    jid = client.post("/api/jobs", json={"meeting_id": "111222342"}).json()["id"]
+    from sqlalchemy import func, select
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+    with get_session() as s:
+        before = s.scalar(select(func.count()).select_from(SessionEvent)
+                          .where(SessionEvent.job_id == jid))
+    for bad in ("", "   "):
+        r = client.post(f"/api/jobs/{jid}/events",
+                        json={"event": bad, "detail": "x"})
+        assert r.status_code == 400
+    with get_session() as s:
+        after = s.scalar(select(func.count()).select_from(SessionEvent)
+                          .where(SessionEvent.job_id == jid))
+    assert after == before
+
+
+def test_job_event_keeps_normal_event_intact(client):
+    jid = client.post("/api/jobs", json={"meeting_id": "111222343"}).json()["id"]
+    assert client.post(f"/api/jobs/{jid}/events",
+                       json={"event": "joined", "detail": "ok"}).status_code == 200
+    assert client.post(f"/api/jobs/{jid}/events",
+                       json={"event": "left"}).status_code == 200
+    assert _events_for(jid, "joined")[0].detail == "ok"
+    assert _events_for(jid, "left")[0].detail is None

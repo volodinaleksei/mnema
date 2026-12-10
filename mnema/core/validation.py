@@ -27,6 +27,11 @@ EMPLOYEE_NAME_MAX = 255
 POSITION_MAX = 255
 # VoiceProfile.employee_id
 EMPLOYEE_ID_MAX = 64
+# SessionEvent.event
+EVENT_NAME_MAX = 64
+# SessionEvent.detail (колонка Text, но журнал держим коротким: клиент/web-bot
+# не должен раздувать строки событий и ответы карточки встречи)
+EVENT_DETAIL_MAX = 1000
 
 
 def clip_str(value: str | None, max_len: int, *, field: str) -> str | None:

@@ -127,14 +127,17 @@ def api_join_info(jid: int):
         meeting_id = job.zoom_meeting_id
         join_link = job.join_link
         pwd = get_pwd(job.pwd_ref)
+        start_at = job.start_at
         end_at = job.end_at
+        duration_max_min = job.duration_max_min
     if not pwd:
         from ..core.preset_match import preset_join_for_meeting
         matched = preset_join_for_meeting(meeting_id, join_link)
         if matched is not None:
             join_link, pwd, _title = matched
     return {"meeting_id": meeting_id, "pwd": pwd, "join_link": join_link,
-            "end_at": end_at}
+            "start_at": start_at, "end_at": end_at,
+            "duration_max_min": duration_max_min}
 
 
 # внутренние события от web-bot (FT-9 event-log + статусы)

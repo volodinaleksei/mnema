@@ -137,6 +137,9 @@ web-bot (`/api/jobs/{id}/join-info|events|status|finished|confirm-end`,
 
 Все поля опциональны (минимум — `meeting_link` или `meeting_id`).
 `start_at = null` — немедленный запуск (внешние встречи).
+`duration_max_min` — жёсткий лимит длительности записи от `start_at`
+(`null`/`0` — без лимита); web-bot получает его через `join-info` и
+останавливает запись не позже этого срока (более ранний `end_at` приоритетнее).
 
 Ответ: `{"id": 1, "status": "scheduled"}`
 
@@ -196,12 +199,18 @@ job переходит в `awaiting_llm` (этап LLM показывается 
 ### `GET /api/jobs/{jid}/join-info`
 
 Служебный эндпоинт для web-bot: возвращает `{meeting_id, pwd, join_link,
-end_at}`; пароль берётся из secrets store. Если у встречи нет своего пароля,
+start_at, end_at, duration_max_min}`; пароль берётся из secrets store. Если у
+встречи нет своего пароля,
 эндпоинт подбирает сохранённый пресет по самой встрече — совпадение ссылки или
 `meeting_id`, а для PMN-ссылок `/my/<name>` числовой id получается через
 редирект Zoom `/my/<name> → /j/<id>` (с кэшем) — и возвращает ссылку пресета
 вместе с её паролем. Сам job при этом не изменяется. При заданном `API_TOKEN`
 требует ключ (`X-API-Key`, web-bot его передаёт); без ключа — `401`.
+
+`duration_max_min` — жёсткий лимит длительности записи: web-bot останавливается
+не позже `start_at + duration_max_min` минут (если задан `end_at` и он раньше —
+по `end_at`). `null`/`0` — без лимита (действуют только `end_at` как мягкое
+окончание по тишине и глобальный `BOT_MAX_DURATION_MIN`).
 
 ### `POST /api/jobs/{jid}/events`
 

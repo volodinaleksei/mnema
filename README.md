@@ -154,6 +154,9 @@ processing` разрешён как fallback для `/finished`, если ста
 - ранний алерт о тишине: если уровень звука ниже порога держится
   `SILENCE_ALERT_MIN` минут, оператор получает письмо с noVNC, не дожидаясь
   автовыхода по `end_at`;
+- лимит длительности встречи `duration_max_min` (ICS/API): web‑бот завершает
+  запись не позже `start_at + duration_max_min`, более ранний `end_at`
+  приоритетнее; `0`/не задано — без лимита;
 - **salvage**: web‑бот дособирает сырые сегменты с диска (в т. ч. orphan'ы
   после краха) в финальные файлы и досылает через `POST .../finished`;
   watchdog `stalled_recording_watch` поднимает зависшие в `recording`;
@@ -253,7 +256,7 @@ CIFS‑маунт (`scripts/smb-mount.sh`, обязателен `iocharset=utf8`
 ```bash
 python -m venv venv && ./venv/bin/pip install -r requirements.txt && ./venv/bin/pip install -r requirements-dev.txt
 ./venv/bin/python -m pytest    # 1254 теста (7 skip), unit + api-integration + offline pipeline smoke (без сети/Zoom/GPU, ~3 мин)
-node --test web-bot/test/      # 225 тестов web-bot: ack-drain, record guard, salvage, склейка webm, детектор тишины
+node --test web-bot/test/      # 252 теста web-bot: ack-drain, record guard, salvage, склейка webm, детектор тишины, лимит длительности
 ```
 
 Postgres-smoke (миграции, Job CRUD, sequence) запускается только при

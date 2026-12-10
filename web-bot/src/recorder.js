@@ -9,6 +9,7 @@ import { apiHeaders, apiTimeoutMs, metaRetryDelayMs } from "./config.js";
 import { joinUrlFromMeta, classifyTextInput } from "./join_form.js";
 import { createLogger } from "./log.js";
 import { decideSilence, shouldAskConfirmEnd, shouldAlertSilence } from "./silence.js";
+import { durationDeadlineMs } from "./deadline.js";
 import { segKey, MIN_SEGMENT_BYTES } from "./seg_key.js";
 import { finalize } from "./salvage.js";
 import { chunkWritePlan, shouldAbortWait, writeAllSync } from "./record_guard.js";
@@ -197,6 +198,7 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
       stopRequested: false, stopReason: null, reloads: 0, joinedAt: null,
       lastChunksTs: Date.now(), lastSoundTs: Date.now(),
       lastNavTs: Date.now(), chunksSaved: 0, vnc, endAtMs: null,
+      startAtMs: null, durationMaxMin: null, hardEndMs: null,
       jobId, confirmAskedTs: null, silenceAlerted: false, browserTotal: {},
       wrongPasswordSeen: false,
       passcodeSeen: false, passcodeResolveTried: false, passcodeAlerted: false,
@@ -472,6 +474,19 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     recording = true;
     state.lastChunksTs = Date.now();
     state.lastSoundTs = Date.now();
+    // Жёсткий лимит job.duration_max_min (P2-10): стоп не позже
+    // start_at + duration, а если end_at раньше — по end_at. 0/пусто —
+    // лимита нет (end_at остаётся мягким: выход по тишине после окончания).
+    state.hardEndMs = durationDeadlineMs({
+      startMs: state.startAtMs ?? state.joinedAt,
+      durationMaxMin: state.durationMaxMin,
+      endAtMs: state.endAtMs,
+    });
+    if (state.hardEndMs !== null) {
+      onEvent("duration_limit_armed",
+        `лимит длительности ${state.durationMaxMin} мин: запись завершится ` +
+        `не позже ${new Date(state.hardEndMs).toISOString()}`);
+    }
 
     // узел конца встречи / тишины / hard-limit (FT-4)
     let end;
@@ -484,7 +499,8 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     }
 
     // Штатная остановка MediaRecorder на ВСЕХ путях завершения
-    // (meeting_ended, max_duration, removed_by_host, drain, page_closed...):
+    // (meeting_ended, max_duration, duration_limit, removed_by_host, drain,
+    // page_closed...):
     // rec.stop() сбрасывает последний таймслайн (до 4 с хвоста), и teardown
     // контекста не идёт под живым рекордером — тот самый SIGSEGV job 41/44.
     // manual_leave/silent_leave уже остановили внутри waitForEnd — повтор
@@ -533,6 +549,22 @@ async function pollClassify(page, timeoutMs, intervalMs = 2000) {
   return last;
 }
 
+// naive-ISO из SQLite без оффсета всегда UTC: Date.parse без Z прочитал
+// бы как локальное время. Пустое/битое значение — null.
+function metaTsMs(value) {
+  if (!value) return null;
+  const iso = /Z|[+-]\d{2}:?\d{2}$/.test(value) ? value : value + "Z";
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? t : null;
+}
+
+// duration_max_min приходит из job (ICS/API) как целое; 0/пусто/мусор —
+// без лимита (см. deadline.js).
+function positiveIntOrNull(value) {
+  const n = parseInt(value, 10);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 async function joinMeeting(page, cfg, state, onEvent, jobId) {
   const deadlineMs = Date.now() + (cfg.joinDeadlineMin * 60 - cfg.prejoinSeconds) * 1000;
   let joinUrl = process.env.MNEMA_JOIN_URL; // для тестов: локальная фикстура
@@ -540,13 +572,9 @@ async function joinMeeting(page, cfg, state, onEvent, jobId) {
     const meta = await fetchJobMeta(jobId);
     if (!meta) return { ok: false, reason: "timeout", error: "нет меты встречи" };
     state.pwd = meta.pwd || null;
-    if (meta.end_at) {
-      // naive-ISO из SQLite без оффсета всегда UTC: Date.parse без Z прочитал
-      // бы как локальное время
-      const iso = /Z|[+-]\d{2}:?\d{2}$/.test(meta.end_at) ? meta.end_at : meta.end_at + "Z";
-      const t = Date.parse(iso);
-      if (Number.isFinite(t)) state.endAtMs = t;
-    }
+    state.startAtMs = metaTsMs(meta.start_at);
+    state.endAtMs = metaTsMs(meta.end_at);
+    state.durationMaxMin = positiveIntOrNull(meta.duration_max_min);
     joinUrl = joinUrlFromMeta(cfg, meta);
   }
   onEvent(EVENT.NAVIGATING, "переход по ссылке входа");
@@ -1458,6 +1486,13 @@ async function waitForEnd(page, cfg, state, onEvent) {
     if (Date.now() - state.joinedAt > hardMs) {
       onEvent(EVENT.ENDED, "максимальная длительность");
       return { reason: "max_duration" };
+    }
+    // лимит длительности встречи из job.duration_max_min (P2-10): жёсткий
+    // стоп, иначе указанный оператором/календарём лимит не соблюдался
+    if (state.hardEndMs !== null && Date.now() >= state.hardEndMs) {
+      onEvent(EVENT.ENDED,
+        `лимит длительности встречи ${state.durationMaxMin} мин — завершаю запись`);
+      return { reason: "duration_limit" };
     }
     if (state.stopRequested) break;
     const v = await classifyPage(page);

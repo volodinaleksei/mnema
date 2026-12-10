@@ -120,6 +120,26 @@ def test_create_job_from_invite_link(client):
     assert ji["meeting_id"] == "9814832357" and ji["pwd"] == "abc"
 
 
+def test_join_info_reports_duration_limit_for_webbot(client):
+    """P2-10: лимит длительности из job должен доходить до web-bot."""
+    r = client.post("/api/jobs", json={
+        "meeting_id": "9814832358",
+        "start_at": "2030-01-01T10:00:00Z",
+        "duration_max_min": 45,
+    })
+    assert r.status_code == 200
+    jid = r.json()["id"]
+    ji = client.get(f"/api/jobs/{jid}/join-info").json()
+    assert ji["duration_max_min"] == 45
+    assert ji["start_at"] is not None
+
+
+def test_join_info_without_duration_limit(client):
+    """0/не задано — лимита длительности нет (web-bot не ограничивает запись)."""
+    jid = client.post("/api/jobs", json={"meeting_id": "9814832359"}).json()["id"]
+    assert client.get(f"/api/jobs/{jid}/join-info").json()["duration_max_min"] is None
+
+
 def test_finished_from_launching_recovers_to_processing(client):
     """Статус recording мог не дойти: /finished обязан вытащить job из launching."""
     jid = client.post("/api/jobs", json={"meeting_id": "9814832999"}).json()["id"]

@@ -22,7 +22,7 @@
     <tr><th>Шифрование</th><td>{{ mail.security }}</td></tr>
     <tr><th>Учётка</th><td>{{ mail.user or '—' }} <span class="muted">(пароль {{ 'задан' if mail.has_password else 'не задан' }})</span></td></tr>
     <tr><th>Папка</th><td>{{ mail.mailbox }}</td></tr>
-    <tr><th>Фильтр отправителей</th><td>{% if mail.senders %}{{ mail.senders|join(', ') }}{% else %}<span class="muted">любой отправитель</span>{% endif %}</td></tr>
+    <tr><th>Фильтр отправителей</th><td>{% if mail.senders %}{{ mail.senders|join(', ') }}{% else %}<span class="muted">не задан — письма не импортируются</span>{% endif %}</td></tr>
     <tr><th>Интервал опроса</th><td>{{ mail.poll_min }} мин <span class="muted">(проверка — раз в минуту)</span></td></tr>
     <tr><th>Первый скан</th><td>{{ mail.initial_days }} дн. назад</td></tr>
     <tr><th>Прошедшие встречи</th><td>не импортировать старше {{ mail.past_grace_min }} мин</td></tr>

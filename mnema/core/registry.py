@@ -346,8 +346,9 @@ REGISTRY: tuple[Block, ...] = (
             readers="api (mail_sync)", when="папка для опроса",
             if_empty="INBOX"),
         Key("MAIL_IMAP_SENDERS", DEFAULTED, "",
-            readers="api (mail_sync)", when="фильтр отправителей",
-            if_empty="любой отправитель; через запятую — подстроки адресов"),
+            readers="api (mail_sync)", when="allowlist отправителей",
+            if_empty="никому не доверять (письма пропускаются); через "
+                     "запятую — адреса целиком или домены вида @example.ru"),
         Key("MAIL_POLL_MIN", DEFAULTED, "5",
             readers="api (mail_sync)", when="интервал опроса ящика",
             if_empty="5 min (тик планировщика — 1 min)"),

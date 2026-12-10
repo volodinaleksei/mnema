@@ -6,6 +6,7 @@
 import contextlib
 import datetime as dt
 import email.message
+import logging
 import os
 import ssl
 from zoneinfo import ZoneInfo
@@ -51,7 +52,7 @@ def mail_env(monkeypatch):
     monkeypatch.setenv("MAIL_IMAP_USER", "schedule@example.ru")
     monkeypatch.setenv("MAIL_IMAP_PASSWORD", "s3cret")
     monkeypatch.setenv("MAIL_IMAP_MAILBOX", "INBOX")
-    monkeypatch.setenv("MAIL_IMAP_SENDERS", "")
+    monkeypatch.setenv("MAIL_IMAP_SENDERS", "portal@example.ru")
     monkeypatch.setenv("MAIL_POLL_MIN", "5")
     monkeypatch.setenv("MAIL_INITIAL_DAYS", "7")
     monkeypatch.setenv("MAIL_MAX_PER_POLL", "50")
@@ -956,6 +957,75 @@ def test_sender_filter_does_not_match_substring_spoof(db, conn, monkeypatch):
     result = poll_once(force=True)
     assert result["imported"] == 1
     assert _jobs()[0].ics_uid == "u2"
+
+
+def test_empty_sender_allowlist_trusts_nobody(db, conn, monkeypatch):
+    monkeypatch.setenv("MAIL_IMAP_SENDERS", "")
+    conn.messages[2] = make_email(make_ics())
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 0
+    assert _jobs() == []
+
+
+def test_empty_sender_allowlist_logs_warning(db, conn, monkeypatch, caplog):
+    monkeypatch.setenv("MAIL_IMAP_SENDERS", "")
+    conn.messages[2] = make_email(make_ics())
+    from mnema.core.mail_sync import poll_once
+    with caplog.at_level(logging.WARNING):
+        poll_once(force=True)
+    assert any("MAIL_IMAP_SENDERS" in rec.getMessage()
+               for rec in caplog.records)
+
+
+def test_sender_exact_match_ignores_case_and_display_name(db, conn,
+                                                          monkeypatch):
+    monkeypatch.setenv("MAIL_IMAP_SENDERS", "Portal@Example.RU")
+    conn.messages[2] = make_email(make_ics(), sender="Portal Bot <PORTAL@example.ru>")
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 1
+
+
+def test_sender_domain_allows_only_its_domain(db, conn, monkeypatch):
+    monkeypatch.setenv("MAIL_IMAP_SENDERS", "@example.ru")
+    conn.messages[1] = make_email(make_ics(uid="u1"), sender="boss@example.ru")
+    conn.messages[2] = make_email(make_ics(uid="u2"), sender="spam@other.ru")
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 1
+    assert _jobs()[0].ics_uid == "u1"
+
+
+def test_sender_domain_rejects_lookalike_domains(db, conn, monkeypatch):
+    monkeypatch.setenv("MAIL_IMAP_SENDERS", "@example.ru")
+    conn.messages[1] = make_email(
+        make_ics(uid="u1"), sender="evil@example.ru.attacker.com")
+    conn.messages[2] = make_email(make_ics(uid="u2"), sender="spam@notexample.ru")
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 0
+
+
+def test_sender_rejects_address_hidden_in_display_name(db, conn, monkeypatch):
+    monkeypatch.setenv("MAIL_IMAP_SENDERS", "portal@example.ru")
+    conn.messages[1] = make_email(
+        make_ics(uid="u1"),
+        sender='"portal@example.ru" <evil@attacker.example>')
+    conn.messages[2] = make_email(make_ics(uid="u2"),
+                                  sender="spam@attacker.example")
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 0
+
+
+def test_bare_substring_sender_entry_is_ignored(db, conn, monkeypatch):
+    monkeypatch.setenv("MAIL_IMAP_SENDERS", "example.ru")
+    conn.messages[2] = make_email(make_ics(), sender="portal@example.ru")
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 0
+    assert _jobs() == []
 
 
 def test_parse_ts_tolerates_bad_state():

@@ -427,7 +427,7 @@ web-bot и отменой незавершённых загрузок (как ca
 | `MAIL_IMAP_SECURITY` | `ssl` | `ssl` \| `starttls` \| `none` |
 | `MAIL_IMAP_USER` / `MAIL_IMAP_PASSWORD` | пусто | учётка (пароль — secret) |
 | `MAIL_IMAP_MAILBOX` | `INBOX` | папка опроса |
-| `MAIL_IMAP_SENDERS` | пусто | подстроки адресов через запятую; пусто — любой |
+| `MAIL_IMAP_SENDERS` | пусто | allowlist: адреса целиком или домены `@example.ru` через запятую; пусто — никому не доверять |
 | `MAIL_POLL_MIN` | `5` | интервал опроса; тик планировщика — 1 мин |
 | `MAIL_INITIAL_DAYS` | `7` | глубина первого скана (пока нет `last_uid`) |
 | `MAIL_MAX_PER_POLL` | `50` | писем за один опрос; остальные — следующим тиком |

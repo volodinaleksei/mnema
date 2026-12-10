@@ -126,16 +126,49 @@ def _security() -> str:
     return value
 
 
+_ADDR_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+$")
+_DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$")
+_warned_bad_senders: set[str] = set()
+
+
+def _normalize_senders(raw: str) -> tuple[str, ...]:
+    """Разобрать allowlist: адреса целиком и домены вида ``@example.ru``.
+
+    Всё, что не является адресом или доменом (голые подстроки вроде
+    ``example.ru``), отбрасывается: подстрочный матч по заголовку позволял
+    подделать отправителя (P2-4).
+    """
+    out: list[str] = []
+    bad: list[str] = []
+    for part in re.split(r"[,;]", raw or ""):
+        item = part.strip().lower()
+        if not item:
+            continue
+        if item.startswith("@"):
+            if _DOMAIN_RE.match(item[1:]):
+                out.append(item)
+                continue
+        elif _ADDR_RE.match(item):
+            out.append(item)
+            continue
+        bad.append(item)
+    if bad:
+        unknown = [item for item in bad if item not in _warned_bad_senders]
+        _warned_bad_senders.update(bad)
+        if unknown:
+            log.warning(
+                "mail: MAIL_IMAP_SENDERS entries ignored (need an email "
+                "address or @domain): %s", ", ".join(unknown))
+    return tuple(dict.fromkeys(out))
+
+
 def load_config() -> MailConfig:
     security = _security()
     host = (settings.get("MAIL_IMAP_HOST", "").strip()
             or settings.get("SMTP_HOST", "").strip())
     default_port = 993 if security == "ssl" else 143
     port = _env_int("MAIL_IMAP_PORT", default_port, minimum=1)
-    senders = tuple(
-        part.strip().lower()
-        for part in re.split(r"[,;]", settings.get("MAIL_IMAP_SENDERS", ""))
-        if part.strip())
+    senders = _normalize_senders(settings.get("MAIL_IMAP_SENDERS", ""))
     return MailConfig(
         enabled=_truthy("MAIL_SCAN") and bool(host),
         host=host,
@@ -487,16 +520,34 @@ def _same_dt(a: dt.datetime | None, b: dt.datetime | None,
     return abs((a - b).total_seconds()) <= tolerance_s
 
 
+def _header_address(from_header: str) -> str | None:
+    """Единственный адрес из заголовка From (display-name отбрасывается)."""
+    try:
+        pairs = email.utils.getaddresses([from_header or ""])
+    except Exception:  # noqa: BLE001 — битый заголовок не должен принимать почту
+        return None
+    addrs = [addr.strip().lower() for _, addr in pairs if addr and addr.strip()]
+    if len(addrs) != 1:
+        return None
+    addr = addrs[0]
+    return addr if _ADDR_RE.match(addr) else None
+
+
 def _sender_allowed(cfg: MailConfig, from_header: str) -> bool:
+    """Allowlist: пустой список — не доверять никому (fail closed)."""
     if not cfg.senders:
-        return True
-    low = (from_header or "").lower()
-    addr = email.utils.parseaddr(from_header or "")[1].lower()
+        return False
+    addr = _header_address(from_header)
+    if addr is None:
+        return False
+    _, _, domain = addr.rpartition("@")
     for sender in cfg.senders:
-        if "@" in sender:
-            if addr == sender:
+        if sender.startswith("@"):
+            # Домен: только он сам или его поддомены, а не подстрока.
+            base = sender[1:]
+            if domain == base or domain.endswith("." + base):
                 return True
-        elif sender in low:
+        elif addr == sender:
             return True
     return False
 
@@ -757,6 +808,10 @@ def _poll_locked(cfg: MailConfig) -> dict:
     if state.get("account") != cfg.account_key:
         state = {"account": cfg.account_key}
     result = _empty_result()
+    if not cfg.senders:
+        log.warning(
+            "mail: MAIL_SCAN=1 but MAIL_IMAP_SENDERS is empty — no sender "
+            "is trusted, every message will be skipped")
     try:
         with _imap_connection(cfg) as conn:
             uids = _search_uids(conn, cfg, state)

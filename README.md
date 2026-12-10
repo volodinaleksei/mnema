@@ -216,8 +216,9 @@ Capabilities (деградация без внешних сервисов):
   (свежий probe) и на дашборде после первого probe; `/health` внешние
   сервисы не опрашивает;
 - `MAIL_SCAN=0`/нет `MAIL_IMAP_HOST` → почта не опрашивается (`mail: not_configured`);
-  при включении — `MAIL_IMAP_USER`/`MAIL_IMAP_PASSWORD` и, при необходимости,
-  `MAIL_IMAP_SENDERS`; хост по умолчанию — `SMTP_HOST`.
+  при включении — `MAIL_IMAP_USER`/`MAIL_IMAP_PASSWORD` и обязательный
+  allowlist `MAIL_IMAP_SENDERS` (адреса или `@домены`); пусто — письма
+  не импортируются; хост по умолчанию — `SMTP_HOST`.
 
 ## Загрузка архивных записей
 

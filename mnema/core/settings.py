@@ -79,7 +79,8 @@ SPECS: tuple[Spec, ...] = (
     _s("MAIL_IMAP_PASSWORD", "mail", secret=True, label="Пароль IMAP"),
     _s("MAIL_IMAP_MAILBOX", "mail", label="Папка для опроса"),
     _s("MAIL_IMAP_SENDERS", "mail", label="Фильтр отправителей",
-       help="Подстроки адресов через запятую; пусто — любой отправитель"),
+       help="Адреса целиком или домены вида @example.ru через запятую; "
+            "пусто — никому не доверять"),
     _s("MAIL_POLL_MIN", "mail", "int", label="Интервал опроса, мин", minimum=1),
     _s("MAIL_INITIAL_DAYS", "mail", "int", label="Глубина первого скана, дней",
        minimum=0, help="0 — весь ящик (осторожно)"),

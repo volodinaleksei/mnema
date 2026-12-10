@@ -144,7 +144,9 @@ worker'а ограничена размером куска, а не длител
 `processing` (перезапуск) и `uploading` (salvage‑досыл аудио); `launching →
 processing` разрешён как fallback для `/finished`, если статус `recording` не
 дошёл. Перезапуск LLM из `done`/`awaiting_llm` — кнопка в UI и
-`POST /jobs/{id}/rerun-llm`.
+`POST /jobs/{id}/rerun-llm`. Отмена (`DELETE /api/jobs/{id}`) из активного
+статуса переводит Job в `cancelled`; если worker уже в `processing`, протокол
+не строится (событие `llm_cancelled`), а `cancelled` терминален.
 
 ### Надёжность записи
 
@@ -160,7 +162,9 @@ processing` разрешён как fallback для `/finished`, если ста
   приоритетнее; `0`/не задано — без лимита;
 - **salvage**: web‑бот дособирает сырые сегменты с диска (в т. ч. orphan'ы
   после краха) в финальные файлы и досылает через `POST .../finished`;
-  watchdog `stalled_recording_watch` поднимает зависшие в `recording`;
+  повторный `/finished` идемпотентен (уже выполняющаяся задача не ставится в
+  очередь второй раз), watchdog `stalled_recording_watch` поднимает зависшие
+  в `recording`;
 - EBML‑склейка сегментов без потерь на битых швах;
 - ручной безопасный выход из «бессмертной» встречи: `POST /api/jobs/{id}/confirm-end`
   присылает письмо со ссылками «Завершить» / «Посмотреть экран».
@@ -234,10 +238,10 @@ Capabilities (деградация без внешних сервисов):
   сервере. Для писем наружу задайте внешний адрес, например
   `MNEMA_PUBLIC_URL=https://mnema.example.ru`; запись при этом не прерывается.
 - `EXPORT_DIR` задан, но каталог недоступен/не writable или в нём нет маркера
-  `.mnema-export` → `export: misconfigured` в `/api/capabilities` и в строке
-  «Выгрузка в шару» на дашборде; retention работает fail-closed — старые
-  записи не удаляются, приходит alert. Маркер появляется после первой успешной
-  выгрузки или создаётся `scripts/smb-mount.sh`.
+  `.mnema-export` → `export: misconfigured` в `/api/capabilities` и `/health`,
+  а также в строке «Выгрузка в шару» на дашборде; retention работает
+  fail-closed — старые записи не удаляются, приходит alert. Маркер появляется
+  после первой успешной выгрузки или создаётся `scripts/smb-mount.sh`.
 - `SMTP_SSL=1` (или порт 465) — implicit TLS с первого байта, иначе STARTTLS;
   `SMTP_REQUIRE_TLS=1` запрещает отправку без него. Если заданы
   `SMTP_USER`/`SMTP_PASSWORD`, а relay не предлагает STARTTLS, письмо не

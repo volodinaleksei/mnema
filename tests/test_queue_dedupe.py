@@ -109,3 +109,101 @@ def test_dedupe_second_rerun_after_first_picked_up(rq_env):
     second = enqueue_job("structure", FUNC, 26, dedupe=True)
     assert second is not None
     assert second.id != first.id
+
+
+def _simulate_worker_pickup(r, queue_name: str, job) -> None:
+    """Как RQ worker: задача ушла из очереди в промежуточную и в started."""
+    from rq import Queue
+    from rq.registry import StartedJobRegistry
+    q = Queue(queue_name, connection=r)
+    r.lrem(q.key, 0, job.id)
+    r.rpush(q.intermediate_queue.key, job.id)
+    # RQ 2.12 добавляет started-записи через Execution (add() не реализован);
+    # для проверки dedupe достаточно членства job.id в zset реестра
+    # (ключ RQ — composite job_id:execution_id).
+    entry = f"{job.id}:test-exec"
+    r.zadd(StartedJobRegistry(queue_name, connection=r).key,
+           {entry: time.time() + 600})
+
+
+def _simulate_job_done(r, queue_name: str, job) -> None:
+    from rq import Queue
+    from rq.registry import StartedJobRegistry
+    r.zrem(StartedJobRegistry(queue_name, connection=r).key,
+           f"{job.id}:test-exec")
+    Queue(queue_name, connection=r).intermediate_queue.remove(job.id)
+
+
+def test_dedupe_started_returns_running_job(rq_env):
+    """P2-6: задача уже выполняется -> dedupe_started возвращает её же
+    и не ставит второй прогон (повторный /finished после потери ответа)."""
+    from mnema.core.queue import enqueue_job
+    from rq import Queue
+    first = enqueue_job("structure", FUNC, 26, dedupe=True,
+                        dedupe_started=True)
+    _simulate_worker_pickup(rq_env, "structure", first)
+    second = enqueue_job("structure", FUNC, 26, dedupe=True,
+                         dedupe_started=True)
+    assert second is not None
+    assert second.id == first.id
+    assert Queue("structure", connection=rq_env).count == 0
+
+
+def test_dedupe_started_covers_intermediate_queue(rq_env):
+    """Окно между LMOVE и StartedJobRegistry: задача ещё в intermediate."""
+    from mnema.core.queue import enqueue_job
+    from rq import Queue
+    from rq.registry import StartedJobRegistry
+    first = enqueue_job("structure", FUNC, 26, dedupe=True,
+                        dedupe_started=True)
+    q = Queue("structure", connection=rq_env)
+    rq_env.lrem(q.key, 0, first.id)             # снята с очереди
+    rq_env.rpush(q.intermediate_queue.key, first.id)  # но ещё не started
+    assert StartedJobRegistry("structure", connection=rq_env).get_job_ids() == []
+    second = enqueue_job("structure", FUNC, 26, dedupe=True,
+                         dedupe_started=True)
+    assert second.id == first.id
+    assert q.count == 0
+
+
+def test_dedupe_started_ignores_stale_finished_tail(rq_env):
+    """Незачищенный intermediate-хвост завершённой задачи не считается
+    дублем: иначе retry /finished на минуту остался бы без конвейера."""
+    from mnema.core.queue import enqueue_job
+    from rq import Queue
+    first = enqueue_job("structure", FUNC, 26, dedupe=True,
+                        dedupe_started=True)
+    q = Queue("structure", connection=rq_env)
+    rq_env.lrem(q.key, 0, first.id)
+    rq_env.rpush(q.intermediate_queue.key, first.id)
+    first.set_status("finished")
+    second = enqueue_job("structure", FUNC, 26, dedupe=True,
+                         dedupe_started=True)
+    assert second.id != first.id
+    assert q.count == 1
+
+
+def test_dedupe_started_off_by_default(rq_env):
+    """Старое поведение dedupe (rerun run_structure) не меняем: без флага
+    started-задача не считается дублем."""
+    from mnema.core.queue import enqueue_job
+    from rq import Queue
+    first = enqueue_job("structure", FUNC, 26, dedupe=True)
+    _simulate_worker_pickup(rq_env, "structure", first)
+    second = enqueue_job("structure", FUNC, 26, dedupe=True)
+    assert second.id != first.id
+    assert Queue("structure", connection=rq_env).count == 1
+
+
+def test_dedupe_started_enqueues_after_completion(rq_env):
+    """Задача завершилась — реестр пуст, новая попытка ставится."""
+    from mnema.core.queue import enqueue_job
+    from rq import Queue
+    first = enqueue_job("structure", FUNC, 26, dedupe=True,
+                        dedupe_started=True)
+    _simulate_worker_pickup(rq_env, "structure", first)
+    _simulate_job_done(rq_env, "structure", first)
+    second = enqueue_job("structure", FUNC, 26, dedupe=True,
+                         dedupe_started=True)
+    assert second.id != first.id
+    assert Queue("structure", connection=rq_env).count == 1

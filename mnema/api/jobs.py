@@ -246,8 +246,10 @@ def api_job_finished(jid: int, body: FinishedIn):
         # но первая постановка не удалась (redis), dedupe-постановка даст
         # конвейеру шанс без ожидания 120-минутного sweeper'а.
         if status_at_read == "processing":
+            # dedupe_started: конвейер мог уже взять первую задачу в работу
+            # (потерян только HTTP-ответ), второй run_orchestrate не нужен.
             enqueue_job("prep", "mnema.worker.tasks.run_orchestrate", jid,
-                        dedupe=True)
+                        dedupe=True, dedupe_started=True)
         return {"ok": True, "already": True}
     from ..core.pipeline import TransitionRace
     try:
@@ -264,7 +266,7 @@ def api_job_finished(jid: int, body: FinishedIn):
                                       "возвращена в processing"))
             s.commit()
     queued = enqueue_job("prep", "mnema.worker.tasks.run_orchestrate", jid,
-                         dedupe=True)
+                         dedupe=True, dedupe_started=True)
     if queued is None:
         with get_session() as s:
             s.add(SessionEvent(job_id=jid, event="queue_unavailable",

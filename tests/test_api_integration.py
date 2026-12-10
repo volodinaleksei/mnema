@@ -5,6 +5,9 @@ Redis недоступен в тестах — enqueue падает в no-op (qu
 """
 import datetime as dt
 import os
+import shutil
+import subprocess
+import time
 import wave
 import struct
 from pathlib import Path
@@ -138,6 +141,80 @@ def test_finished_already_processing_requeues(client, monkeypatch):
     r = client.post(f"/api/jobs/{jid}/finished", json={})
     assert r.status_code == 200
     assert calls and calls[0][0][0] == "prep"
+    # P2-6: дубль не ставим, если первый run_orchestrate уже выполняется
+    assert calls[0][1].get("dedupe_started") is True
+
+
+@pytest.fixture()
+def live_redis(monkeypatch):
+    """Живой redis-server для проверки реальной RQ-постановки (skip без него)."""
+    bin_path = shutil.which("redis-server")
+    if bin_path is None:
+        pytest.skip("redis-server недоступен")
+    port = 6396
+    proc = subprocess.Popen(
+        [bin_path, "--port", str(port), "--save", "", "--appendonly", "no"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        from redis import Redis
+        r = Redis(port=port)
+        for _ in range(100):
+            try:
+                r.ping()
+                break
+            except Exception:  # noqa: BLE001 — сервер ещё поднимается
+                time.sleep(0.05)
+        else:
+            pytest.skip("redis-server не поднялся")
+        r.flushdb()
+        monkeypatch.setenv("REDIS_URL", f"redis://127.0.0.1:{port}/0")
+        from mnema.core import queue as queue_mod
+        queue_mod.reset_queue_cache()
+        yield r
+        queue_mod.reset_queue_cache()
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
+def test_finished_retry_does_not_duplicate_started_orchestrate(live_redis, client):
+    """P2-6: повторный /finished после потери ответа не ставит второй
+    run_orchestrate, пока первый queued/уже выполняется; когда задача
+    завершилась — новая попытка ставится."""
+    from rq import Queue
+    from rq.registry import StartedJobRegistry
+
+    jid = client.post("/api/jobs", json={"meeting_id": "9814832996"}).json()["id"]
+    assert client.post(f"/api/jobs/{jid}/finished", json={}).status_code == 200
+    q = Queue("prep", connection=live_redis)
+    assert q.count == 1
+    first_id = q.get_job_ids()[0]
+
+    # первый ещё в очереди — повторы не накапливают дублей
+    for _ in range(2):
+        r = client.post(f"/api/jobs/{jid}/finished", json={})
+        assert r.status_code == 200 and r.json().get("already") is True
+    assert q.count == 1
+    assert q.get_job_ids() == [first_id]
+
+    # worker взял задачу в работу: queued -> intermediate/started
+    # (RQ 2.12 пишет started-записи через Execution; для теста достаточно
+    # членства job.id в zset реестра — композитный ключ job_id:execution_id)
+    reg = StartedJobRegistry("prep", connection=live_redis)
+    entry = f"{first_id}:test-exec"
+    live_redis.lrem(q.key, 0, first_id)
+    live_redis.zadd(reg.key, {entry: time.time() + 600})
+    r = client.post(f"/api/jobs/{jid}/finished", json={})
+    assert r.status_code == 200
+    assert q.count == 0
+    assert reg.get_job_ids() == [first_id]
+
+    # задача завершилась — started пуст, новая попытка ставится
+    live_redis.zrem(reg.key, entry)
+    r = client.post(f"/api/jobs/{jid}/finished", json={})
+    assert r.status_code == 200
+    assert q.count == 1
+    assert q.get_job_ids()[0] != first_id
 
 
 def test_failed_status_dispatches_notification_immediately(client, monkeypatch):

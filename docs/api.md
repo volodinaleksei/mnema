@@ -245,7 +245,9 @@ end_at}`; пароль берётся из secrets store. Если у встре
 Регистрирует `audio_files` (dedup по kind), переводит job в `processing` и
 ставит в очередь ASR-оркестрацию. Идемпотентен: повторный пост (retry по сети,
 salvage ubitogo web-bot) не даёт 409 — файлы перезаписываются по метаданным,
-ответ `{"ok": true, "already": true}` без повторного transition/enqueue.
+ответ `{"ok": true, "already": true}` без повторного transition. Если job уже
+`processing`, повтор ставит `run_orchestrate` только когда задачи этого job нет
+ни в очереди, ни в работе (`StartedJobRegistry`) — дубль не создаётся.
 Параллельная смена статуса другим писателем (cancel/retry) тоже не даёт 500 —
 `transition` бросает `TransitionRace` и ответ тот же `already: true`.
 Из статуса `failed` (salvage упавшей задачи — данные на диске) возвращает

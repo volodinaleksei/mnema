@@ -31,6 +31,7 @@ import { vncExposureWarning } from "./config.js";
 import { chromiumEnv } from "./chromium_env.js";
 import { shouldRemoveProfile, shouldRemoveScreenshot } from "./artifact_gc.js";
 import { jobMaxLifeMs } from "./vnc_guard.js";
+import { storeVncPassword } from "./vnc_passwd.js";
 
 
 export const VNC_QUEUE = "mnema:vnc";
@@ -513,9 +514,9 @@ export async function startupCleanup() {
     // x11vnc прошивает пароль в шифрованном виде из файла; не пишем в ps/cmdline
     try {
       vncPasswordFile = "/tmp/mnema-vnc.passwd";
-      execFileSync("x11vnc", ["-storepasswd", _cfg.vncPassword, vncPasswordFile],
-        { stdio: "pipe" });
-      fs.chmodSync(vncPasswordFile, 0o600);
+      // P3-4: пароль уходит в stdin x11vnc, а не в argv (ps у соседей по
+      // контейнеру его не увидит); файл пишется с режимом 0600.
+      await storeVncPassword(_cfg.vncPassword, vncPasswordFile);
     } catch (e) {
       log.error("failed to save password:", e.message);
       vncPasswordFile = null;

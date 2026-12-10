@@ -107,3 +107,120 @@ def test_delete_terminal_job_still_allowed(env):
     assert delete_job(jid) is True
     with get_session() as s:
         assert s.get(Job, jid) is None
+
+
+def _mk_notification(dedup_key: str | None, *, data: dict | None = None,
+                     screenshot_path: str | None = None,
+                     kind: str = "job_failed") -> int:
+    import json
+
+    from mnema.core.db import get_session
+    from mnema.core.models import Notification
+    with get_session() as s:
+        n = Notification(kind=kind, dedup_key=dedup_key,
+                         subject="s", body="b", to_addr="to@example.test",
+                         data_json=(json.dumps(data) if data else None),
+                         screenshot_path=screenshot_path)
+        s.add(n)
+        s.commit()
+        return n.id
+
+
+def test_delete_job_removes_own_notifications_only(env):
+    from mnema.core.db import get_session
+    from mnema.core.jobs_api import delete_job
+    from mnema.core.models import Notification
+
+    jid = _mk_job()
+    other = _mk_job()
+    own = [_mk_notification(k) for k in (
+        f"job_failed:{jid}:boom", f"confirm_end:{jid}:11",
+        f"alert:{jid}:captcha", f"awaiting_llm:{jid}",
+        f"protocol_ready:{jid}", f"export_failed:{jid}")]
+    foreign = [
+        _mk_notification(f"job_failed:{other}:boom"),
+        _mk_notification(f"protocol_ready:{other}"),
+        # чужой confirm_end, у которого request id совпал с удаляемым job id
+        _mk_notification(f"confirm_end:{other}:{jid}"),
+        # id-граница: job 1 не должен задеть job 10
+        _mk_notification(f"job_failed:{jid}0:boom"),
+        _mk_notification(f"alert:{jid}0:captcha"),
+    ]
+
+    assert delete_job(jid) is True
+
+    with get_session() as s:
+        assert [s.get(Notification, nid) for nid in own] == [None] * len(own)
+        assert all(s.get(Notification, nid) is not None for nid in foreign)
+
+
+def test_delete_job_removes_notifications_linked_by_data_json(env):
+    from mnema.core.db import get_session
+    from mnema.core.jobs_api import delete_job
+    from mnema.core.models import Notification
+
+    jid = _mk_job()
+    other = _mk_job()
+    mine = _mk_notification("external:abc", data={"job_id": jid})
+    keep = _mk_notification("external:def", data={"job_id": other})
+
+    assert delete_job(jid) is True
+
+    with get_session() as s:
+        assert s.get(Notification, mine) is None
+        assert s.get(Notification, keep) is not None
+
+
+def test_delete_job_removes_own_screenshots(env):
+    import datetime as dt
+
+    from mnema.core.db import get_session
+    from mnema.core.jobs_api import delete_job
+    from mnema.core.models import ConfirmEndRequest
+    from mnema.core.paths import screenshots_dir
+
+    jid = _mk_job()
+    other = _mk_job()
+    root = screenshots_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    own_shot = root / "own.png"
+    own_shot.write_bytes(b"png")
+    own_cer_shot = root / "own-cer.png"
+    own_cer_shot.write_bytes(b"png")
+    keep_shot = root / "keep.png"
+    keep_shot.write_bytes(b"png")
+
+    _mk_notification(f"job_failed:{jid}:boom", screenshot_path=str(own_shot))
+    _mk_notification(f"job_failed:{other}:boom", screenshot_path=str(keep_shot))
+    with get_session() as s:
+        s.add(ConfirmEndRequest(
+            job_id=jid, token="tok-own", screenshot_path=str(own_cer_shot),
+            created_ts=dt.datetime.now(dt.timezone.utc)))
+        s.commit()
+
+    assert delete_job(jid) is True
+
+    assert not own_shot.exists()
+    assert not own_cer_shot.exists()
+    assert keep_shot.exists()
+
+
+def test_delete_job_keeps_global_session_health(env):
+    """SessionHealth — общий журнал health-cron без job_id: удаление встречи
+    не должно вычищать историю проверок сессии Zoom."""
+    import datetime as dt
+
+    from mnema.core.db import get_session
+    from mnema.core.jobs_api import delete_job
+    from mnema.core.models import SessionHealth
+
+    jid = _mk_job()
+    with get_session() as s:
+        s.add(SessionHealth(ok=True, checked_ts=dt.datetime.now(dt.timezone.utc),
+                            detail="zoom session alive"))
+        s.commit()
+
+    assert delete_job(jid) is True
+
+    with get_session() as s:
+        assert s.query(SessionHealth).count() == 1

@@ -6,10 +6,10 @@ import re
 import shutil
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from .db import get_session
-from .models import Job, Protocol, ReviewRequest, SessionEvent
+from .models import Job, Notification, Protocol, ReviewRequest, SessionEvent
 from .paths import job_dir, jobs_root
 from .secrets_store import delete_pwd, store_pwd
 from .validation import JOB_TOPIC_MAX, clip_str
@@ -273,6 +273,32 @@ def _remove_job_dir(job_id: int) -> None:
     shutil.rmtree(d, ignore_errors=True)
 
 
+def _notification_job_condition(job_id: int):
+    """SQL-условие для Notification, относящихся ровно к этому job (P3-11).
+
+    У notifications нет колонки job_id: привязка живёт в dedup_key, который
+    производители строят как job_failed:<id>:<reason>, confirm_end:<id>:<rid>,
+    alert:<id>:<key>, awaiting_llm:<id>, protocol_ready:<id>,
+    export_failed:<id>. Сравниваем id как целое поле через ':' (не подстрокой),
+    поэтому job 7 не задевает job 17 и чужой confirm_end с request id = 7.
+    data_json — запасной ключ для писем с нестандартным dedup_key (внешний
+    /api/alert): там ищем точное JSON-поле "job_id" с границей запятой/скобкой.
+    """
+    exact = [f"{kind}:{job_id}" for kind in (
+        "job_failed", "confirm_end", "alert",
+        "awaiting_llm", "protocol_ready", "export_failed")]
+    prefixed = [f"{kind}:{job_id}:" for kind in (
+        "job_failed", "confirm_end", "alert")]
+    payload = [f'%"job_id": {job_id},%', f'%"job_id": {job_id}}}%',
+               f'%"job_id":{job_id},%', f'%"job_id":{job_id}}}%']
+    return or_(
+        Notification.dedup_key.in_(exact),
+        *(Notification.dedup_key.startswith(p, autoescape=True)
+          for p in prefixed),
+        *(Notification.data_json.like(p) for p in payload),
+    )
+
+
 def _purge_job(job_id: int) -> None:
     with get_session() as s:
         job = s.get(Job, job_id)
@@ -305,10 +331,23 @@ def _purge_job(job_id: int) -> None:
         from .models import ConfirmEndRequest, PendingCommand
         for cer in s.scalars(select(ConfirmEndRequest).where(
                 ConfirmEndRequest.job_id == job_id)).all():
+            if cer.screenshot_path:
+                paths.append(cer.screenshot_path)
             s.delete(cer)
         for pc in s.scalars(select(PendingCommand).where(
                 PendingCommand.job_id == job_id)).all():
             s.delete(pc)
+        # P3-11: письма/уведомления привязаны к встрече только через
+        # dedup_key/data_json (колонки job_id нет) — иначе строки оставались
+        # до retention и журнал пух orphan'ами.
+        for n in s.scalars(select(Notification).where(
+                _notification_job_condition(job_id))).all():
+            if n.screenshot_path:
+                paths.append(n.screenshot_path)
+            s.delete(n)
+        # SessionHealth намеренно не трогаем: это общий журнал health-cron
+        # без job_id, его строки относятся к сессии Zoom, а не к встрече;
+        # возрастную чистку делает retention_purge.
         if proto:
             s.delete(proto)
         delete_pwd(job.pwd_ref)

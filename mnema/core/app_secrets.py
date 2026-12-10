@@ -53,7 +53,8 @@ def _read(path: Path, strict: bool = False) -> dict:
         return {}
 
 
-def _write_locked(path: Path, data: dict) -> None:
+def _stage_file(path: Path, data: dict) -> Path:
+    """Пишет снапшот в новый temp-файл рядом с рабочим (не трогая его)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(path.parent, 0o700)
@@ -64,10 +65,56 @@ def _write_locked(path: Path, data: dict) -> None:
     try:
         with os.fdopen(fd, "w") as f:
             f.write(json.dumps(data))
-        os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+    return tmp
+
+
+def _write_locked(path: Path, data: dict) -> None:
+    os.replace(_stage_file(path, data), path)
+
+
+class Edit:
+    """Изменяемый снапшот секретов под flock.
+
+    Применение двухфазное: stage() пишет новый снапшот в temp-файл, commit()
+    подменяет рабочий файл атомарно. Это позволяет вызывающему коду (настройки
+    в БД) откатить свои изменения, если запись секретов не удалась: до commit()
+    рабочий файл не тронут, а при исключении temp удаляется в edit().
+    """
+
+    def __init__(self, path: Path, data: dict) -> None:
+        self._path = path
+        self.data = data
+        self._tmp: Path | None = None
+
+    def stage(self) -> None:
+        self.discard()
+        self._tmp = _stage_file(self._path, self.data)
+
+    def commit(self) -> None:
+        if self._tmp is None:
+            return
+        os.replace(self._tmp, self._path)
+        self._tmp = None
+
+    def discard(self) -> None:
+        if self._tmp is not None:
+            self._tmp.unlink(missing_ok=True)
+            self._tmp = None
+
+
+@contextmanager
+def edit():
+    """Держит flock и отдаёт Edit; незакоммиченный temp чистится сам."""
+    path = _store_path()
+    with _locked(path):
+        tx = Edit(path, _read(path, strict=True))
+        try:
+            yield tx
+        finally:
+            tx.discard()
 
 
 def get_secret(name: str) -> str | None:

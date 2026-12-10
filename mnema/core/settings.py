@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -460,10 +461,51 @@ def _mask(value: str | None, secret: bool) -> str | None:
 
 
 def _audit(s, key: str, old: str | None, new: str | None,
-           actor: str, secret: bool) -> None:
-    s.add(SettingsAudit(key=key, old_value=_mask(old, secret),
+           actor: str, secret: bool) -> SettingsAudit:
+    row = SettingsAudit(key=key, old_value=_mask(old, secret),
                         new_value=_mask(new, secret), actor=actor or "",
-                        ts=dt.datetime.now(dt.timezone.utc)))
+                        ts=dt.datetime.now(dt.timezone.utc))
+    s.add(row)
+    return row
+
+
+def _snapshot(row: AppSetting | None) -> dict | None:
+    if row is None:
+        return None
+    return {"value": row.value, "updated_by": row.updated_by,
+            "updated_ts": row.updated_ts}
+
+
+def _restore_settings(s, snapshots: dict[str, dict | None],
+                      audits: list[SettingsAudit]) -> None:
+    """Откат уже закоммиченных настроек, если запись секретов сорвалась.
+
+    Настройки и секреты живут в двух хранилищах: без компенсации сбой
+    os.replace оставил бы БД с новыми значениями, а файл секретов — со старыми.
+    """
+    try:
+        s.rollback()
+    except Exception:  # noqa: BLE001 — сессия могла упасть на commit
+        pass
+    try:
+        for name, snap in snapshots.items():
+            row = s.get(AppSetting, name)
+            if snap is None:
+                if row is not None:
+                    s.delete(row)
+            elif row is None:
+                s.add(AppSetting(key=name, **snap))
+            else:
+                row.value = snap["value"]
+                row.updated_by = snap["updated_by"]
+                row.updated_ts = snap["updated_ts"]
+        for audit in audits:
+            s.delete(audit)
+        s.commit()
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(
+            "настройки: не удалось откатить изменения в БД после сбоя "
+            "записи секретов; проверьте значения вручную") from exc
 
 
 # Смена хоста внешнего сервиса не должна переиспользовать сохранённый
@@ -568,36 +610,59 @@ def apply(values: dict[str, str] | None = None,
     old_values = {name: effective(name)[0] for name in changed}
 
     with get_session() as s:
-        # Секреты — в файл (не в БД); пустая строка = очистить.
-        for name, raw in secrets.items():
-            old = old_values[name]
-            if raw is None or str(raw) == "":
-                app_secrets.delete_secret(name)
-                _audit(s, name, old, None, actor, secret=True)
-            else:
-                app_secrets.set_secret(name, str(raw))
-                _audit(s, name, old, "***", actor, secret=True)
-            updated.append(name)
-        for name in clear:
-            old = old_values[name]
-            app_secrets.delete_secret(name)
-            _audit(s, name, old, None, actor, secret=True)
-            updated.append(name)
+        snapshots = {name: _snapshot(s.get(AppSetting, name))
+                     for name in normalized}
+        audits: list[SettingsAudit] = []
+        # Секреты — в файл (не в БД). Сначала только staging: рабочий файл
+        # подменяется после успешного commit БД, иначе сбой БД оставил бы
+        # заменённые секреты при неизменённых настройках.
+        with (app_secrets.edit() if (secrets or clear)
+              else nullcontext()) as tx:
+            if tx is not None:
+                for name, raw in secrets.items():
+                    if raw is None or str(raw) == "":
+                        tx.data.pop(name, None)
+                    else:
+                        tx.data[name] = str(raw)
+                for name in clear:
+                    tx.data.pop(name, None)
+                tx.stage()
 
-        for name, new in normalized.items():
-            old = old_values[name]
-            row = s.get(AppSetting, name)
-            if row is None:
-                s.add(AppSetting(key=name, value=new,
-                                 updated_by=actor or "",
-                                 updated_ts=dt.datetime.now(dt.timezone.utc)))
-            else:
-                row.value = new
-                row.updated_by = actor or ""
-                row.updated_ts = dt.datetime.now(dt.timezone.utc)
-            _audit(s, name, old, new, actor, secret=False)
-            updated.append(name)
-        s.commit()
+            for name, raw in secrets.items():
+                old = old_values[name]
+                changed_now = raw is not None and str(raw) != ""
+                audits.append(_audit(s, name, old,
+                                     "***" if changed_now else None,
+                                     actor, secret=True))
+                updated.append(name)
+            for name in clear:
+                old = old_values[name]
+                audits.append(_audit(s, name, old, None, actor, secret=True))
+                updated.append(name)
+
+            for name, new in normalized.items():
+                old = old_values[name]
+                row = s.get(AppSetting, name)
+                if row is None:
+                    s.add(AppSetting(key=name, value=new,
+                                     updated_by=actor or "",
+                                     updated_ts=dt.datetime.now(dt.timezone.utc)))
+                else:
+                    row.value = new
+                    row.updated_by = actor or ""
+                    row.updated_ts = dt.datetime.now(dt.timezone.utc)
+                audits.append(_audit(s, name, old, new, actor, secret=False))
+                updated.append(name)
+
+            s.commit()
+            if tx is not None:
+                try:
+                    tx.commit()
+                except Exception as exc:  # noqa: BLE001
+                    _restore_settings(s, snapshots, audits)
+                    raise RuntimeError(
+                        "настройки не применены: не удалось записать "
+                        "секреты; изменения в БД откатаны") from exc
     refresh()
     return updated
 
@@ -613,19 +678,38 @@ def reset(names: list[str], actor: str = "") -> list[str]:
         raise SettingsError(errors)
     removed: list[str] = []
     old_values = {name: effective(name)[0] for name in names}
+    has_secrets = any(SPEC_INDEX[name].secret for name in names)
     with get_session() as s:
-        for name in names:
-            spec = SPEC_INDEX[name]
-            old = old_values[name]
-            if spec.secret:
-                app_secrets.delete_secret(name)
-            else:
-                row = s.get(AppSetting, name)
-                if row is not None:
-                    s.delete(row)
-            _audit(s, name, old, None, actor, secret=spec.secret)
-            removed.append(name)
-        s.commit()
+        snapshots = {name: _snapshot(s.get(AppSetting, name))
+                     for name in names if not SPEC_INDEX[name].secret}
+        audits: list[SettingsAudit] = []
+        with (app_secrets.edit() if has_secrets else nullcontext()) as tx:
+            if tx is not None:
+                for name in names:
+                    if SPEC_INDEX[name].secret:
+                        tx.data.pop(name, None)
+                tx.stage()
+
+            for name in names:
+                spec = SPEC_INDEX[name]
+                old = old_values[name]
+                if not spec.secret:
+                    row = s.get(AppSetting, name)
+                    if row is not None:
+                        s.delete(row)
+                audits.append(_audit(s, name, old, None, actor,
+                                     secret=spec.secret))
+                removed.append(name)
+
+            s.commit()
+            if tx is not None:
+                try:
+                    tx.commit()
+                except Exception as exc:  # noqa: BLE001
+                    _restore_settings(s, snapshots, audits)
+                    raise RuntimeError(
+                        "настройка не сброшена: не удалось записать "
+                        "секреты; изменения в БД откатаны") from exc
     refresh()
     return removed
 

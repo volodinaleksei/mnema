@@ -244,3 +244,85 @@ def test_host_change_rejected_when_secret_is_in_env(store, monkeypatch):
     settings.apply(values={"LLM_BASE_URL": "http://attacker.example"},
                    secrets={"LLM_API_KEY": "new-key"}, actor="test")
     assert settings.get("LLM_API_KEY") == "new-key"
+
+
+# ------------------------------------------- консистентность БД и секретов
+
+
+def _store_dir() -> pathlib.Path:
+    return pathlib.Path(settings.app_secrets._store_path()).parent
+
+
+def test_db_commit_failure_keeps_secret_untouched(store, monkeypatch):
+    settings.apply(secrets={"SMTP_PASSWORD": "old"}, actor="test")
+    audit_before = [(r.id, r.new_value) for r in _audit_rows()
+                    if r.key == "SMTP_PASSWORD"]
+
+    from sqlalchemy.orm import Session
+
+    def failing_commit(self):
+        raise RuntimeError("db commit failed")
+
+    monkeypatch.setattr(Session, "commit", failing_commit)
+    with pytest.raises(RuntimeError, match="db commit failed"):
+        settings.apply(secrets={"SMTP_PASSWORD": "new"}, actor="test")
+
+    assert settings.app_secrets.get_secret("SMTP_PASSWORD") == "old"
+    assert not list(_store_dir().glob("*.tmp.*"))
+    monkeypatch.undo()
+    # сбой коммита не оставил ни аудита, ни нового значения
+    assert [(r.id, r.new_value) for r in _audit_rows()
+            if r.key == "SMTP_PASSWORD"] == audit_before
+
+
+def test_secret_write_failure_rolls_back_settings(store, monkeypatch):
+    settings.apply(values={"MAIL_POLL_MIN": "9"},
+                   secrets={"SMTP_PASSWORD": "old"}, actor="test")
+
+    def failing_commit(self):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(settings.app_secrets.Edit, "commit", failing_commit)
+    with pytest.raises(RuntimeError, match="изменения в БД откатаны"):
+        settings.apply(values={"MAIL_POLL_MIN": "12"},
+                       secrets={"SMTP_PASSWORD": "new"}, actor="test")
+
+    assert settings.app_secrets.get_secret("SMTP_PASSWORD") == "old"
+    from mnema.core.db import get_session
+    from mnema.core.models import AppSetting
+
+    with get_session() as s:
+        assert s.get(AppSetting, "MAIL_POLL_MIN").value == "9"
+    audit = [r for r in _audit_rows() if r.key == "MAIL_POLL_MIN"]
+    assert audit[-1].new_value == "9"
+    assert not any(r.new_value == "12" for r in audit)
+    assert not list(_store_dir().glob("*.tmp.*"))
+
+
+def test_reset_rolls_back_when_secret_write_fails(store, monkeypatch):
+    settings.apply(values={"MAIL_POLL_MIN": "9"},
+                   secrets={"SMTP_PASSWORD": "pw"}, actor="test")
+
+    def failing_commit(self):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(settings.app_secrets.Edit, "commit", failing_commit)
+    with pytest.raises(RuntimeError, match="изменения в БД откатаны"):
+        settings.reset(["SMTP_PASSWORD", "MAIL_POLL_MIN"], actor="test")
+
+    assert settings.app_secrets.get_secret("SMTP_PASSWORD") == "pw"
+    from mnema.core.db import get_session
+    from mnema.core.models import AppSetting
+
+    with get_session() as s:
+        assert s.get(AppSetting, "MAIL_POLL_MIN").value == "9"
+    assert not list(_store_dir().glob("*.tmp.*"))
+
+
+def test_apply_writes_settings_and_secrets_atomically(store, monkeypatch):
+    monkeypatch.setenv("MAIL_POLL_MIN", "7")
+    settings.apply(values={"MAIL_POLL_MIN": "17"},
+                   secrets={"SMTP_PASSWORD": "pw"}, actor="test")
+    assert settings.effective("MAIL_POLL_MIN") == ("17", "ui")
+    assert settings.effective("SMTP_PASSWORD") == ("pw", "ui")
+    assert not list(_store_dir().glob("*.tmp.*"))

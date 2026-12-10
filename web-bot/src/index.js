@@ -10,6 +10,7 @@ import { loadConfig, apiHeaders, apiTimeoutMs } from "./config.js";
 import { createLogger } from "./log.js";
 import { redactText } from "./redact.js";
 import { shouldIgnoreVncClose } from "./vnc_guard.js";
+import { confirmLaunch, launchGiveUpDetail } from "./launch_retry.js";
 import {
   VNC_QUEUE, setVncDeps, handleVncCommand, ensureSetup, startHeartbeat,
   startupCleanup, ensureJobVnc, releaseJobVnc,
@@ -270,12 +271,53 @@ async function runTask(task, redis) {
   const recordersHolder = { requestStop: null };
   recorders.set(job_id, recordersHolder);
   try {
-    const launched = await postStatus(job_id, "launching", null, null, 1);
-    if (!launched.ok) {
-      // Статус мог быть отменён между push-ем и стартом (API: 409) или API
-      // недоступен. Без "launching" записывать нельзя: отменённая встреча
-      // иначе войдёт в Zoom и потеряет запись (finished будет already).
-      log.warn(`job ${job_id}: launching rejected (${launched.status}) — skip`);
+    // P2-7: одной попытки мало. apiPost исчерпал 5 сетевых retry — значит
+    // API был недоступен минуты, но встреча ещё идёт. Подтверждаем launching
+    // с backoff (повтор идемпотентен: «уже launching» API отдаёт как ok),
+    // пока не выйдет окно. Отмена/дрейн прерывают ожидание.
+    const launch = await confirmLaunch({
+      jobId: job_id,
+      postStatus,
+      isCancelled: () => draining || Boolean(recordersHolder.pendingStop),
+      onRetry: ({ attempt, delayMs, status, text }) => {
+        const err = status ? `HTTP ${status}` : "нет ответа";
+        const waitS = Math.max(1, Math.round(delayMs / 1000));
+        log.warn(`job ${job_id}: launching not confirmed (${err}` +
+                 `${text ? `: ${text}` : ""}), retry ${attempt + 1} in ${waitS} s`);
+        // журнал встречи: оператор видит, что запуск не молчал, а бился
+        postEvent(job_id, "launch_retry",
+          `статус launching не подтверждён (${err}` +
+          `${text ? `: ${text}` : ""}); повтор через ${waitS} с`)
+          .catch(() => {});
+      },
+    });
+    if (!launch.ok) {
+      if (launch.cancelled) {
+        const reason = recordersHolder.pendingStop || (draining ? "drain" : "stop");
+        log.info(`job ${job_id}: launch retry stopped (${reason})`);
+        // запись не начиналась: закрываем launching, иначе job висит до
+        // watchdog-а. launch_timeout — уже решение watchdog-а (он сам
+        // переведёт в failed), drain — процесс завершается.
+        if (reason !== "drain" && reason !== "launch_timeout") {
+          await postStatus(job_id, "cancelled", "manual_leave",
+            `остановлено до начала записи (${reason})`).catch(() => {});
+        }
+        return;
+      }
+      if (launch.terminal) {
+        // Статус мог быть отменён между push-ем и стартом (API: 409) или
+        // задача удалена. Без "launching" записывать нельзя: отменённая
+        // встреча иначе войдёт в Zoom и потеряет запись (finished будет
+        // already). Повтор не поможет — это осознанный ответ API.
+        log.warn(`job ${job_id}: launching rejected (${launch.status}) — skip`);
+        return;
+      }
+      // Окно повторов вышло: не пропадаем молча — событие в журнал и
+      // failed(launch_failed), по нему api отправит письмо оператору.
+      const detail = launchGiveUpDetail(launch);
+      log.error(`job ${job_id}: ${detail} — встречу запустить не удалось`);
+      await postEvent(job_id, "launch_failed", detail);
+      await postStatus(job_id, "failed", "launch_failed", detail);
       return;
     }
     const onEvent = (ev, detail) => {

@@ -2,7 +2,10 @@
 # База — nvidia/cuda runtime: torch 2.4.1+cu124 берётся из index-cu124 (несёт
 # только runtime-библиотеки, не компилятор). api может работать и на этом образе,
 # но лёгкий Dockerfile.python для него остаётся.
-FROM nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
+# Digest-pin базового образа (manifest list, amd64+arm64): supply-chain фиксация
+# вместо mutable tag, как в Dockerfile.python/Dockerfile.webbot. Digest снят с
+# registry-1.docker.io (Docker-Content-Digest тега), обновление — осознанно, вручную.
+FROM nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04@sha256:2fcc4280646484290cc50dce5e65f388dd04352b07cbe89a635703bd1f9aedb6
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \

@@ -126,7 +126,7 @@
 ## Особенности тестов (pytest)
 
 - Python: использовать venv проекта: `./venv/bin/python -m pytest` (см. правило python_venv.md).
-- **Полный прогон `tests/` — ~3 минуты (1184 теста, 7 skipped; ~1177 passed).**
+- **Полный прогон `tests/` — ~3.5 минуты (1417 тестов собрано, 10 skipped; 1407 passed).**
   Актуальный итог — `make test`, он же гоняет `node --test web-bot/test/`.
   По умолчанию Bash-команды ограничены 120 с, поэтому pytest без явного `timeout`
   будет убит посреди прогона. Всегда передавайте большой `timeout`
@@ -137,7 +137,7 @@
 - На `tests/` целиком вывод лучше писать в файл:
   `./venv/bin/python -m pytest tests/ -q > /tmp/pytest_out.txt 2>&1; tail -f не нужен — итог в конце файла`.
   Вывод с `| tail` при таймауте теряется полностью.
-- 7 тестов скипаются штатно (нет внешних зависимостей) — это не ошибка.
+- 10 тестов скипаются штатно (нет внешних зависимостей) — это не ошибка.
 - Redis в тестах недоступен намеренно (`REDIS_URL` указывает на заведомо пустой
   порт `redis://127.0.0.1:6399/0`): enqueue/stop падают в no-op. Проверку
   постановки в очередь делайте через `monkeypatch.setattr("mnema.core.jobs_launch.request_stop", ...)`
@@ -149,7 +149,7 @@
   `POST /api/jobs/{id}/status` (см. `ALLOWED_TRANSITIONS` в `mnema/core/pipeline.py`);
   недопустимый переход → 409, это проверяемое поведение.
 - web-bot (Node.js, `web-bot/`) — тесты на встроенном раннере: `node --test web-bot/test/`
-  (225 тестов, ~22 с, без npm-зависимостей).
+  (284 теста, ~23 с, без npm-зависимостей).
   Минимальная синтаксическая проверка изменённого файла — `node --check src/<file>.js`.
 - Postgres-smoke (`tests/test_postgres_smoke.py`) выполняется только при
   `TEST_POSTGRES_URL` (например
@@ -304,6 +304,14 @@
   проверяются на месте). Маркер создаётся при первой успешной записи в шару
   и в `scripts/smb-mount.sh` после проверки записи; пропавший маркер означает
   отвалившийся CIFS-маунт, а не «выгрузка выключена».
+- Ручное удаление встречи (`POST /jobs/{id}/delete` в UI) запрещено для
+  `processing`/`uploading` (`JobBusy` → `409`), а для `launching`/`recording`
+  сначала надо остановить встречу: воркер продолжил бы писать в удалённый
+  каталог, а SQLite/Postgres могли бы отдать освободившийся id новой встрече.
+  Сначала отмените встречу (`DELETE /api/jobs/{id}` → `cancelled`), затем
+  удаляйте. Рабочий каталог `data/jobs/<id>` сносится целиком (`rmtree` только
+  для пути ровно `jobs_root()/<целое id>`); дети разделения удаляются вместе с
+  родителем.
 - `EXPORT_TRIM_*` входит в ключ идемпотентности; успешная полная выгрузка
   сбрасывает `attempts`, job'ы вне `EXPORT_RETRY_DAYS` получают
   `export_json.forgotten` и событие `export_forgotten`.
@@ -333,6 +341,11 @@
   рубежом для случая «API недоступен целиком»). `409/404` не повторяются
   (отмена/недопустимый переход/нет задачи), stop и SIGTERM-дрейн прерывают
   ожидание.
+- Постановка в RQ идемпотентна: `enqueue_job(dedupe=True)` не создаёт дубль,
+  если задача `func+args` уже стоит в очереди, а `dedupe_started=True`
+  (P2-6) считает дублем и уже выполняющуюся задачу — повторный `/finished`
+  web-bot не запускает вторую обработку той же встречи. `QUEUE_CACHE_TTL_S`
+  (30 с, P2-13) — как часто переоценивается режим rq/direct.
 - Базовые образы `python:3.12-slim`, `node:20-bookworm-slim` и CUDA-база
   `nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04` (manifest list) закреплены по
   digest; redis-тег оставлен плавающим осознанно, чтобы `up` не пересоздавал
@@ -400,6 +413,21 @@
   `MNEMA_PUBLIC_URL=https://mnema.example.ru` (ключ меняется и из
   `/settings`, hot-reload). При `SMTP_HOST` пустом состояние
   `links: not_configured` — письма не отправляются.
+
+## SMTP: TLS и защита входа (P3)
+
+- `SMTP_SSL=1` (или порт 465) — implicit TLS, `smtplib.SMTP_SSL` (RFC 8314),
+  шифрование с первого байта; иначе — `SMTP` + STARTTLS.
+  `SMTP_REQUIRE_TLS=1` запрещает отправку, если relay не предлагает STARTTLS.
+- Креды не уходят открытым текстом: при заданных `SMTP_USER`/`SMTP_PASSWORD`
+  и relay без STARTTLS письмо не отправляется (fail-closed) — осознанный
+  обход только через `SMTP_ALLOW_PLAINTEXT=1` (в этом случае AUTH открытым
+  текстом, warning в лог). Реализация: `_smtp_send` в `mnema/core/notify.py`.
+- Вход в панель (`POST /auth/login`, токен `API_TOKEN`) лимитируется по IP:
+  `AUTH_LOGIN_MAX_ATTEMPTS` (10; `0` выключает) за `AUTH_LOGIN_WINDOW_S`
+  (300 с; `<=0` трактуется как 300). Счётчик in-memory на процесс api; за
+  reverse-proxy IP клиента — адрес прокси, поэтому лимит общий.
+  `X-Forwarded-For` намеренно не используется (подделывается клиентом).
 
 ## Почта: расписание из IMAP (`mnema/core/mail_sync.py`)
 
@@ -640,7 +668,7 @@ def test_add_large_numbers():
   `./venv/bin/python -m pytest tests/<affected_files> -q` (см. `test.md` и раздел
   «Особенности тестов» выше; полный прогон — только с большим timeout).
 - Для web-bot (Node.js): `node --test web-bot/test/` для затронутых модулей
-  (автотесты есть, 225 шт.); быстрая проверка синтаксиса — `node --check src/<file>.js`.
+  (автотесты есть, 284 шт.); быстрая проверка синтаксиса — `node --check src/<file>.js`.
 - Если тесты падают — править код, контейнеры НЕ трогать.
 
 ### 2. Ask the User About Rebuild/Restart (mandatory)

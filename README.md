@@ -108,7 +108,8 @@ make gpu-down
 Если CUDA недоступна, worker молча откатывается на CPU.
 
 Ключевые переменные: `ASR_DEVICE=cuda:0`, `WHISPER_COMPUTE_TYPE=float16`
-(ASR ~×2), `DIAR_BATCH_SIZE` (по умолчанию 32; на CPU снижайте до 4).
+(ASR ~×2), `DIAR_BATCH_SIZE` (по умолчанию 4 — безопасный дефолт; на GPU
+можно поднять, но 32 на 30-минутной записи даёт OOM).
 `DIAR_FP16` по умолчанию 1, но `docker-compose.gpu.yml` выставляет
 `DIAR_FP16=0`: в fp16 pyannote склеивает разных говорящих в один кластер,
 а качество диаризации важнее скорости. pyannote‑модели gated — нужен
@@ -232,6 +233,11 @@ Capabilities (деградация без внешних сервисов):
   старте api: ссылки `confirm-end` и на протоколы в письмах откроются только на
   сервере. Для писем наружу задайте внешний адрес, например
   `MNEMA_PUBLIC_URL=https://mnema.example.ru`; запись при этом не прерывается.
+- `SMTP_SSL=1` (или порт 465) — implicit TLS с первого байта, иначе STARTTLS;
+  `SMTP_REQUIRE_TLS=1` запрещает отправку без него. Если заданы
+  `SMTP_USER`/`SMTP_PASSWORD`, а relay не предлагает STARTTLS, письмо не
+  отправляется (fail-closed) — открытый AUTH разрешается явно
+  `SMTP_ALLOW_PLAINTEXT=1`.
 
 ## Загрузка архивных записей
 
@@ -255,8 +261,8 @@ CIFS‑маунт (`scripts/smb-mount.sh`, обязателен `iocharset=utf8`
 
 ```bash
 python -m venv venv && ./venv/bin/pip install -r requirements.txt && ./venv/bin/pip install -r requirements-dev.txt
-./venv/bin/python -m pytest    # 1254 теста (7 skip), unit + api-integration + offline pipeline smoke (без сети/Zoom/GPU, ~3 мин)
-node --test web-bot/test/      # 252 теста web-bot: ack-drain, record guard, salvage, склейка webm, детектор тишины, лимит длительности
+./venv/bin/python -m pytest    # 1417 собрано (1407 passed, 10 skip), unit + api-integration + offline pipeline smoke (без сети/Zoom/GPU, ~3.5 мин)
+node --test web-bot/test/      # 284 теста web-bot: ack-drain, record guard, salvage, склейка webm, детектор тишины, лимит длительности
 ```
 
 Postgres-smoke (миграции, Job CRUD, sequence) запускается только при
@@ -326,10 +332,13 @@ HEAD и только потом выполняет `reset --hard`; compose за�
   живёт на volume `data`; копия на сетевой ресурс появляется только при
   включённом SMB‑зеркале (`EXPORT_DIR`).
 - Пароли встреч не пишутся в логи и письма (`pwd_ref`, секреты вне git).
-- Авторизация/роли/TLS веб‑панели **не входят** в объём проекта: доступ —
-  только по сетевому периметру. Панель и noVNC (порты 8000, 8080‑8100) по
-  умолчанию слушают только `127.0.0.1`; не выставляйте их в недоверенную сеть
-  без reverse-proxy/SSH-туннелей, `API_TOKEN`, `VNC_PASSWORD`.
+- Авторизация веб‑панели — единый операторский токен: `API_TOKEN` даёт
+  `X-API-Key`/Bearer для API и cookie после `POST /auth/login`; ролей нет.
+  Неудачные входы лимитируются по IP: `AUTH_LOGIN_MAX_ATTEMPTS` (10) за
+  `AUTH_LOGIN_WINDOW_S` (300 с), `0` отключает лимит. Доступ — по сетевому
+  периметру. Панель и noVNC (порты 8000, 8080‑8100) по умолчанию слушают
+  только `127.0.0.1`; не выставляйте их в недоверенную сеть без
+  reverse-proxy/SSH-туннелей, `API_TOKEN`, `VNC_PASSWORD`.
 - Контейнеры — от непривилегированного пользователя `mnema` (uid 10001);
   web-bot не получает секреты из `.env` (SMTP/IMAP/HF/LLM-ключи — только
   api/worker, web-bot'у передан явный список рантайм-переменных в compose).

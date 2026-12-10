@@ -927,7 +927,9 @@ maintenance по истечении `REVIEW_TIMEOUT_HOURS`; `mixed` — все �
   "status": "ok",
   "capabilities": {"llm": {...}, "asr": {...}, "mail": {...},
                    "links": {"state": "configured", "url": "...",
-                             "host": "...", "detail": null}},
+                             "host": "...", "detail": null},
+                   "export": {"state": "configured", "path": "/export",
+                              "marker": true, "detail": null}},
   "zoom_session": {"ok": true, "detail": "...", "checked_ts": "..."} | null,
   "queue": true
 }
@@ -963,7 +965,12 @@ Zoom-сессии по `X-API-Key`/Bearer/cookie.
 (время проверки, ISO). Дополнительно `links` — доступность ссылок в письмах:
 `configured` (внешний `MNEMA_PUBLIC_URL`), `not_configured` (SMTP не задан) или
 `misconfigured` (SMTP задан, но URL пуст/локальный: `confirm-end` и протоколы
-снаружи не откроются). Под периметром авторизации (как `/api/*`).
+снаружи не откроются). Ещё один ключ — `export` (выгрузка в SMB-шару):
+`not_configured` (`EXPORT_DIR` не задан), `configured` (каталог доступен и
+подтверждён маркером `.mnema-export`) или `misconfigured` (каталог пропал/не
+writable либо маркера нет — retention fail-closed приостановлен, старые
+записи не удаляются). Это же состояние видно на дашборде в «Состояние
+сервисов». Под периметром авторизации (как `/api/*`).
 
 ### `GET /api/session/health`
 

@@ -92,6 +92,78 @@ def test_dashboard_configured_but_unprobed_is_pending(web, monkeypatch):
 
 
 
+def test_export_state_not_configured(monkeypatch):
+    monkeypatch.delenv("EXPORT_DIR", raising=False)
+    from mnema.core import settings as st
+    from mnema.core.capabilities import export_state
+    st.clear_cache()
+    state = export_state()
+    assert state["state"] == "not_configured"
+    assert state["path"] is None
+
+
+def test_export_state_missing_dir_is_misconfigured(monkeypatch, tmp_path):
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "missing-share"))
+    from mnema.core import settings as st
+    from mnema.core.capabilities import export_state
+    st.clear_cache()
+    state = export_state()
+    assert state["state"] == "misconfigured"
+    assert "недоступен" in state["detail"]
+
+
+def test_export_state_writable_without_marker_is_misconfigured(monkeypatch,
+                                                               tmp_path):
+    """Каталог есть и writable, но маркера нет — retention приостановлен."""
+    share = tmp_path / "share"
+    share.mkdir()
+    monkeypatch.setenv("EXPORT_DIR", str(share))
+    from mnema.core import settings as st
+    from mnema.core.capabilities import export_state
+    st.clear_cache()
+    state = export_state()
+    assert state["state"] == "misconfigured"
+    assert state["marker"] is False
+    assert "маркера" in state["detail"]
+
+
+def test_export_state_with_marker_is_configured(monkeypatch, tmp_path):
+    share = tmp_path / "share"
+    share.mkdir()
+    (share / ".mnema-export").write_text("")
+    monkeypatch.setenv("EXPORT_DIR", str(share))
+    from mnema.core import settings as st
+    from mnema.core.capabilities import export_state
+    st.clear_cache()
+    state = export_state()
+    assert state["state"] == "configured"
+    assert state["marker"] is True
+
+
+def test_dashboard_shows_export_safety_row(web, monkeypatch, tmp_path):
+    """Строка «Выгрузка в шару» видна и показывает fail-closed состояние."""
+    share = tmp_path / "share"
+    share.mkdir()
+    monkeypatch.setenv("EXPORT_DIR", str(share))
+    from mnema.core import settings as st
+    st.clear_cache()
+    html = web.get("/").text
+    assert "Выгрузка в шару (SMB)" in html
+    assert 'class="badge failed" id="cap-export-badge"' in html
+    assert "retention" in html
+
+    (share / ".mnema-export").write_text("")
+    html = web.get("/").text
+    assert 'class="badge done" id="cap-export-badge"' in html
+
+
+def test_health_capabilities_include_export(web):
+    r = web.get("/health")
+    # redis в тестах недоступен -> 503 degraded, но capabilities в теле есть
+    assert r.status_code in (200, 503)
+    assert "export" in r.json()["capabilities"]
+
+
 def test_health_shows_last_cached_probe_after_api_call(web):
     # после явной пробы /health показывает её результат, но сеть не дёргает
     web.get("/api/capabilities", params={"force": "1"})

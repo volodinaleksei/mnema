@@ -233,6 +233,11 @@ Capabilities (деградация без внешних сервисов):
   старте api: ссылки `confirm-end` и на протоколы в письмах откроются только на
   сервере. Для писем наружу задайте внешний адрес, например
   `MNEMA_PUBLIC_URL=https://mnema.example.ru`; запись при этом не прерывается.
+- `EXPORT_DIR` задан, но каталог недоступен/не writable или в нём нет маркера
+  `.mnema-export` → `export: misconfigured` в `/api/capabilities` и в строке
+  «Выгрузка в шару» на дашборде; retention работает fail-closed — старые
+  записи не удаляются, приходит alert. Маркер появляется после первой успешной
+  выгрузки или создаётся `scripts/smb-mount.sh`.
 - `SMTP_SSL=1` (или порт 465) — implicit TLS с первого байта, иначе STARTTLS;
   `SMTP_REQUIRE_TLS=1` запрещает отправку без него. Если заданы
   `SMTP_USER`/`SMTP_PASSWORD`, а relay не предлагает STARTTLS, письмо не

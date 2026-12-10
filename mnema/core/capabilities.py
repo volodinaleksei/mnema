@@ -66,6 +66,42 @@ def public_links_state(public_url: str | None = None,
     return out
 
 
+def export_state() -> dict:
+    """Состояние выгрузки в SMB-шару и retention-предохранителя (P1-1).
+
+    not_configured: EXPORT_DIR не задан — выгрузка выключена, retention
+    работает по возрасту без ожидания шары.
+    configured: каталог доступен на запись и подтверждён маркером
+    `.mnema-export` — retention удаляет исходники только после выгрузки.
+    misconfigured: EXPORT_DIR задан, но каталог недоступен/не writable или
+    маркера нет — retention приостановлен (fail-closed), оператор получает
+    alert. Именно это состояние не было видно в панели.
+    """
+    try:
+        from .export import (EXPORT_MARKER, export_configured, export_dir,
+                             export_target_safe)
+        d = export_dir()
+        if d is None:
+            return {"state": "not_configured", "path": None, "marker": False,
+                    "detail": "EXPORT_DIR не задан — выгрузка в шару выключена"}
+        marker = (d / EXPORT_MARKER).is_file()
+        out = {"state": "misconfigured", "path": str(d), "marker": marker}
+        if not export_configured():
+            out["detail"] = ("каталог выгрузки недоступен или не доступен "
+                             "на запись")
+            return out
+        if not export_target_safe():
+            out["detail"] = ("нет маркера .mnema-export — retention "
+                             "приостановлен, старые записи не удаляются")
+            return out
+        out["state"] = "configured"
+        out["detail"] = None
+        return out
+    except Exception as e:  # noqa: BLE001 — диагностика не должна ронять /health
+        return {"state": "misconfigured", "path": None, "marker": False,
+                "detail": f"проверка выгрузки не удалась: {type(e).__name__}"}
+
+
 def _probe(base_url: str, api_key: str | None, probe_path: str = "/models") -> tuple[bool, str]:
     url = base_url.rstrip("/") + probe_path
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
@@ -119,4 +155,5 @@ def capability_status(force: bool = False, probe: bool = True) -> dict:
             continue
         out[cap] = base
     out["links"] = public_links_state()
+    out["export"] = export_state()
     return out

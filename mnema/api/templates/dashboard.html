@@ -35,6 +35,19 @@
       <button type="button" id="mail-check" onclick="checkMail()">Проверить</button>
       <span id="mail-check-status" class="muted"></span>
       <span class="muted"> · <a href="/mail">настройка и проверка</a></span></td></tr>
+    <tr><th>Выгрузка в шару (SMB)</th><td>
+      {% set e = caps.export %}
+      {% if e.state == 'configured' %}
+        <span class="badge done" id="cap-export-badge">Работает</span>
+        <span class="muted">каталог={{ e.path }}</span>
+      {% elif e.state == 'not_configured' %}
+        <span class="badge not_configured" id="cap-export-badge">Не настроена</span>
+        <span class="muted">{{ e.detail }}</span>
+      {% else %}
+        <span class="badge failed" id="cap-export-badge">Небезопасна</span>
+        <span class="muted">каталог={{ e.path or '—' }} · {{ e.detail }}</span>
+      {% endif %}
+      <span class="muted" id="cap-export-detail"></span></td></tr>
     <tr><th>Сессия Zoom</th><td>
       {% if zoom_health %}
         <span class="badge {{ 'done' if zoom_health.ok else 'failed' }}" id="zoom-badge">{{ 'В порядке' if zoom_health.ok else 'Проблема' }}</span>
@@ -152,13 +165,28 @@ function applyCap(name, info) {
     }
   }
 }
+function applyExport(info) {
+  const badge = document.getElementById('cap-export-badge');
+  const detail = document.getElementById('cap-export-detail');
+  if (!badge || !info) return;
+  let cls = 'pending';
+  let label = 'Не проверено';
+  if (info.state === 'configured') { cls = 'done'; label = 'Работает'; }
+  else if (info.state === 'not_configured') { cls = 'not_configured'; label = 'Не настроена'; }
+  else if (info.state === 'misconfigured') { cls = 'failed'; label = 'Небезопасна'; }
+  badge.className = 'badge ' + cls;
+  badge.textContent = label;
+  if (detail) {
+    detail.textContent = info.detail ? ' · ' + info.detail : '';
+  }
+}
 function checkCapabilities(force) {
   const st = document.getElementById('caps-check-status');
   if (st) st.textContent = 'проверка…';
   fetch('/api/capabilities' + (force ? '?force=1' : ''))
     .then(function (r) { return r.json(); })
     .then(function (d) {
-      applyCap('llm', d.llm); applyCap('asr', d.asr);
+      applyCap('llm', d.llm); applyCap('asr', d.asr); applyExport(d.export);
       if (st) st.textContent = '';
     })
     .catch(function (e) {

@@ -72,6 +72,7 @@ def health(request: Request):
         "status": "degraded" if degraded else "ok",
         "capabilities": {
             "llm": llm, "asr": asr, "mail": mail, "links": caps["links"],
+            "export": caps["export"],
         },
         "zoom_session": session_ok,
         "queue": queue_ok,

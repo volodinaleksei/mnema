@@ -10,7 +10,10 @@
  *    формы): после выбора начала окончание подставляется «начало + 30 мин»,
  *    если оно пустое или перестало быть позже начала;
  *  - в списке окончания нельзя выбрать день или время до начала (и
- *    симметрично — в списке начала после конца): дни и часы дизейблятся.
+ *    симметрично — в списке начала после конца): дни и часы дизейблятся;
+ *  - при открытии колонки «Час»/«Мин» прокручиваются к выбранному времени
+ *    (иначе «сейчас» 15:30 оставалось за видимой областью), а после клика
+ *    прокрутка колонок не сбрасывается к началу.
  *
  * Чистые функции экспортируются для тестов: node --test tests/js/
  */
@@ -76,6 +79,19 @@ function optHourDisabled(hh,dayT,minT,maxT){
   if(maxT&&sameDay(dayT,maxT)&&hh>maxT.h) return true;
   return false;
 }
+/* Целевой scrollTop колонки часов/минут.
+ * center — выбранный пункт по центру (при открытии пикера),
+ * иначе — минимальный сдвиг, чтобы пункт просто был виден (после клика). */
+function colScrollTop(prev, delta, itemH, viewH, maxScroll, center){
+  var t;
+  if(center) t=prev+delta-(viewH-itemH)/2;
+  else if(delta<0) t=prev+delta;
+  else if(delta+itemH>viewH) t=prev+delta+itemH-viewH;
+  else t=prev;
+  if(t<0) t=0;
+  if(t>maxScroll) t=maxScroll;
+  return t;
+}
 /* Дефолт пустого поля: «сейчас» (вверх до 5 мин); для окончания — начало+offset. */
 function defaultFor(inp,now){
   if(isEndInput(inp)){
@@ -110,6 +126,19 @@ function emit(){
   cur.value=draft?fmt(draft):'';
   cur.dispatchEvent(new Event('input',{bubbles:true}));
   cur.dispatchEvent(new Event('change',{bubbles:true}));
+}
+/* Колонки часов/минут: выбранный пункт в зоне видимости.
+ * center=true — по центру (открытие), иначе — минимальный сдвиг.
+ * Считаем по getBoundingClientRect: у .dtp-col-l нет position, offsetTop
+ * отсчитывается от всей панели, и центрирование съезжало бы на высоту шапки. */
+function scrollCols(center){
+  ['#dtpH','#dtpM'].forEach(function(sel){
+    var l=panel&&panel.querySelector(sel); if(!l||!l.clientHeight) return;
+    var s=l.querySelector('.dtp-opt.sel'); if(!s) return;
+    var lr=l.getBoundingClientRect(), sr=s.getBoundingClientRect();
+    l.scrollTop=colScrollTop(l.scrollTop,sr.top-lr.top,sr.height,l.clientHeight,
+      Math.max(0,l.scrollHeight-l.clientHeight),!!center);
+  });
 }
 function ensure(){
   if(panel) return panel;
@@ -167,11 +196,15 @@ function render(){
     h+='<button type="button" data-act="min" data-v="'+mm+'"'+(mdis?' disabled':'')+' class="dtp-opt'+(draft&&draft.mi===mm?' sel':'')+'">'+pad(mm)+'</button>';
   }
   h+='</div></div></div>';
+  var prevH=panel?panel.querySelector('#dtpH'):null, prevM=panel?panel.querySelector('#dtpM'):null;
+  var sh=prevH?prevH.scrollTop:0, sm=prevM?prevM.scrollTop:0;
   ensure().innerHTML=h;
-  if(draft){
-    var lh=panel.querySelector('#dtpH .dtp-opt.sel'); if(lh) lh.scrollIntoView({block:'nearest'});
-    var lm=panel.querySelector('#dtpM .dtp-opt.sel'); if(lm) lm.scrollIntoView({block:'nearest'});
-  }
+  // innerHTML сбрасывает прокрутку колонок — возвращаем её, иначе после каждого
+  // клика список часов/минут уезжал бы в начало
+  var nh=panel.querySelector('#dtpH'), nm=panel.querySelector('#dtpM');
+  if(nh) nh.scrollTop=sh;
+  if(nm) nm.scrollTop=sm;
+  if(draft&&!panel.hidden) scrollCols(false);
 }
 function place(){
   var p=ensure();
@@ -197,6 +230,9 @@ function open(inp){
   var n=new Date();
   view=t?{y:t.y,mo:t.mo}:{y:draft.y,mo:draft.mo};
   render(); place();
+  // панель становится видимой только в place(): прокрутка до этого момента
+  // не работает (display:none), поэтому центрируем выбранное время уже после
+  scrollCols(true);
 }
 function close(){
   // пара «начало → окончание» синхронизируется по финальному закоммиченному
@@ -239,6 +275,6 @@ if(typeof module!=='undefined'&&module.exports){
     pad:pad,parse:parse,fmt:fmt,clone:clone,snapMin:snapMin,ceilMin:ceilMin,
     addMin:addMin,toDraft:toDraft,mins:mins,cmpDT:cmpDT,sameDay:sameDay,
     endBump:endBump,dayDisabled:dayDisabled,optDisabled:optDisabled,
-    optHourDisabled:optHourDisabled};
+    optHourDisabled:optHourDisabled,colScrollTop:colScrollTop};
 }
 })();

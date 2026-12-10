@@ -110,3 +110,26 @@ test('pad: две цифры', () => {
   assert.strictEqual(dtp.pad(5), '05');
   assert.strictEqual(dtp.pad(55), '55');
 });
+
+test('colScrollTop: при открытии выбранный пункт центрируется', () => {
+  // 15-й час (индекс 15) далеко ниже видимой области, высота пункта 28, окно 208
+  const delta = 15 * 28;
+  const top = dtp.colScrollTop(0, delta, 28, 208, 24 * 28 - 208, true);
+  assert.strictEqual(top, delta - (208 - 28) / 2);
+});
+
+test('colScrollTop: центр не выходит за границы списка', () => {
+  // первый пункт: центрировать некуда — остаёмся в 0
+  assert.strictEqual(dtp.colScrollTop(0, 0, 28, 208, 400, true), 0);
+  // последний пункт: ограничены максимальной прокруткой
+  assert.strictEqual(dtp.colScrollTop(0, 500, 28, 208, 400, true), 400);
+});
+
+test('colScrollTop: после клика — минимальный сдвиг, видимый пункт не двигаем', () => {
+  // пункт уже в зоне видимости (delta 40 при scrollTop 100) — прокрутка не меняется
+  assert.strictEqual(dtp.colScrollTop(100, 40, 28, 208, 400, false), 100);
+  // пункт выше видимой области — подтягиваем к верхней границе
+  assert.strictEqual(dtp.colScrollTop(100, -20, 28, 208, 400, false), 80);
+  // пункт ниже видимой области — подтягиваем к нижней границе
+  assert.strictEqual(dtp.colScrollTop(100, 200, 28, 208, 400, false), 120);
+});

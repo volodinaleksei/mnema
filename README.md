@@ -256,6 +256,24 @@ python -m venv venv && ./venv/bin/pip install -r requirements.txt && ./venv/bin/
 node --test web-bot/test/      # 225 тестов web-bot: ack-drain, record guard, salvage, склейка webm, детектор тишины
 ```
 
+Postgres-smoke (миграции, Job CRUD, sequence) запускается только при
+`TEST_POSTGRES_URL`; без него `tests/test_postgres_smoke.py` пропускается.
+Драйвер `psycopg2-binary` уже в `requirements.txt`:
+
+```bash
+# Postgres 16 для локального прогона
+docker run --rm -d --name mnema-pg -p 5432:5432 \
+  -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=mnema_test postgres:16
+
+TEST_POSTGRES_URL=postgresql+psycopg2://postgres:postgres@localhost:5432/mnema_test \
+  ./venv/bin/python -m pytest tests/test_postgres_smoke.py -q
+```
+
+CI — `.github/workflows/ci.yml`: три независимых job'а (подмножество
+pytest на SQLite, `node --test web-bot/test/`, Postgres 16 service с
+`alembic upgrade head` и smoke-тестом). Полный набор с ASR/диаризацией в CI
+не гоняется — для него нужны GPU и внешние сервисы.
+
 ## Deploy на прод-сервер
 
 ```bash

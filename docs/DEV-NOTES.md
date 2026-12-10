@@ -151,6 +151,21 @@
 - web-bot (Node.js, `web-bot/`) — тесты на встроенном раннере: `node --test web-bot/test/`
   (225 тестов, ~22 с, без npm-зависимостей).
   Минимальная синтаксическая проверка изменённого файла — `node --check src/<file>.js`.
+- Postgres-smoke (`tests/test_postgres_smoke.py`) выполняется только при
+  `TEST_POSTGRES_URL` (например
+  `postgresql+psycopg2://postgres:postgres@localhost:5432/mnema_test`), иначе
+  тесты штатно skip: полный прогон на SQLite не должен требовать внешней БД.
+  Файл запускает `alembic upgrade head` и Job CRUD/sequence в отдельных
+  подпроцессах — так подмена `DATABASE_URL` не ломает общий SQLite StaticPool.
+  Локально: поднять `postgres:16` (сервис не входит в compose) и
+  `TEST_POSTGRES_URL=... ./venv/bin/python -m pytest tests/test_postgres_smoke.py -q`.
+  Драйвер (`psycopg2-binary`) уже в `requirements.txt`; при другом драйвере
+  в URL тест делает ленивый `importorskip` с понятным сообщением.
+- CI — `.github/workflows/ci.yml`, три независимых job'а: python (безопасное
+  подмножество `test_registry`, `test_migrations_drift`, `test_validation_limits`,
+  `test_queue_dedupe`), node (`node --test web-bot/test/`) и postgres
+  (service `postgres:16` + `alembic upgrade head` + `test_postgres_smoke.py`).
+  Полный `tests/` с pyannote/whisper/GPU в CI намеренно не запускается.
 
 ## Деплой на GPU-сервер (удалённый ИИ-сервер)
 

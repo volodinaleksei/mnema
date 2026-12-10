@@ -1,0 +1,86 @@
+name: CI
+
+# Три независимых job'а (не зависят друг от друга):
+#   python   — безопасное подмножество pytest на SQLite;
+#   node     — встроенный тест-раннер web-bot;
+#   postgres — миграции + smoke на реальном PostgreSQL 16.
+# Полный tests/ сюда намеренно не входит: pyannote/whisper/GPU и живой redis
+# сделали бы CI тяжёлым и нестабильным без внешних моделей и ресурсов.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: python (sqlite subset)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: Run unit subset
+        run: |
+          python -m pytest -q \
+            tests/test_registry.py \
+            tests/test_migrations_drift.py \
+            tests/test_validation_limits.py \
+            tests/test_queue_dedupe.py
+
+  node:
+    name: web-bot (node 20)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run web-bot tests
+        run: node --test web-bot/test/
+
+  postgres:
+    name: postgres smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: mnema_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d mnema_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/mnema_test
+      TEST_POSTGRES_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/mnema_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: Apply migrations
+        run: python -m alembic upgrade head
+      - name: Run Postgres smoke tests
+        run: python -m pytest -q tests/test_postgres_smoke.py

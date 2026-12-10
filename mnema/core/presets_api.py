@@ -6,6 +6,7 @@ from sqlalchemy import select
 from .db import get_session
 from .models import PresetLink
 from .secrets_store import delete_pwd, store_pwd
+from .validation import PRESET_TITLE_MAX, clip_str
 from .zoom_link import extract_meeting_id, link_valid, normalize_join_link
 
 
@@ -16,7 +17,8 @@ def list_presets() -> list[PresetLink]:
 
 def add_preset(*, title: str, meeting_link: str,
                pwd: str | None = None) -> PresetLink:
-    title = (title or "").strip()
+    title = clip_str((title or "").strip(), PRESET_TITLE_MAX,
+                     field="preset.title")
     link = (meeting_link or "").strip()
     if not title:
         raise ValueError("нужно название пресета")

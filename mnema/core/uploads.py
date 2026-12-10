@@ -20,6 +20,7 @@ from . import settings
 from .audio import MEDIA_EXTENSIONS, probe_media
 from .db import get_session
 from .models import Job, SessionEvent, Upload
+from .validation import JOB_NOTE_MAX, JOB_TOPIC_MAX, clip_str
 
 
 def _upload_lock_path(upload_id: int) -> Path:
@@ -132,7 +133,12 @@ def create_upload(*, filename: str, bytes_total: int | None = None,
     """Создать встречу-архив (или дошить загрузку к существующей).
 
     Возвращает (job, upload). Ошибки — ValueError (400) / OverflowError (413)."""
-    if job_id is None and not (topic or "").strip():
+    # Postgres проверяет VARCHAR(512/255), SQLite — нет (P2-1): длинная тема
+    # или заметка из формы/API не должна давать DataError/500.
+    topic = clip_str((topic or "").strip(), JOB_TOPIC_MAX, field="job.topic")
+    note = clip_str(note.strip() if note else None, JOB_NOTE_MAX,
+                    field="job.note")
+    if job_id is None and not topic:
         raise ValueError("Укажите тему встречи")
     ext = _media_ext(filename)
     if ext is None:
@@ -167,10 +173,10 @@ def create_upload(*, filename: str, bytes_total: int | None = None,
                 from .tz import local_to_utc
                 meeting_date = local_to_utc(meeting_date)
             _check_free_space(bytes_total)
-            job = Job(zoom_meeting_id=None, source="upload", topic=topic.strip(),
+            job = Job(zoom_meeting_id=None, source="upload", topic=topic,
                       start_at=(meeting_date
                                 or dt.datetime.now(dt.timezone.utc)),
-                      status="uploading", note=(note.strip() if note else None),
+                      status="uploading", note=note,
                       created_by=f"{created_by}:upload")
             s.add(job)
             s.flush()

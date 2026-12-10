@@ -12,6 +12,8 @@ from sqlalchemy import select
 from ..core import settings
 from ..core.db import get_session
 from ..core.models import AudioFile, Job, Protocol, ReviewRequest, Segment, VoiceProfile
+from ..core.validation import (EMPLOYEE_ID_MAX, EMPLOYEE_NAME_MAX,
+                               POSITION_MAX, clip_str)
 from ..core import uploads as uploads_svc  # noqa: F401
 from .common import log
 from .media import SAMPLE_MIME, path_in_data_dir, serve_path as _serve_path
@@ -44,9 +46,19 @@ def api_create_profile(body: ProfileIn):
     """FT-29: регистрация голоса (embedding досылается через samples)."""
     if not body.consent:
         raise HTTPException(400, "GT-31: без согласия профиль не создаётся")
+    # employee_name — обязательное поле: пустое после trim отклоняем (как в
+    # PATCH), длинное режем до VARCHAR(255) (P2-1, Postgres иначе даёт 500).
+    name = clip_str(body.employee_name.strip(), EMPLOYEE_NAME_MAX,
+                    field="voice_profile.employee_name")
+    if not name:
+        raise HTTPException(400, "ФИО не может быть пустым")
     with get_session() as s:
-        v = VoiceProfile(employee_name=body.employee_name, employee_id=body.employee_id,
-                         position=(body.position or "").strip() or None,
+        v = VoiceProfile(employee_name=name,
+                         employee_id=clip_str(body.employee_id, EMPLOYEE_ID_MAX,
+                                              field="voice_profile.employee_id"),
+                         position=clip_str((body.position or "").strip() or None,
+                                           POSITION_MAX,
+                                           field="voice_profile.position"),
                          consent_ts=dt.datetime.now(dt.timezone.utc))
         s.add(v)
         s.commit()
@@ -237,6 +249,9 @@ def api_patch_profile(vid: int, body: ProfilePatch):
     подтверждённых кластеров + освежение выгрузных протоколов."""
     if body.employee_name is not None and not body.employee_name.strip():
         raise HTTPException(400, "ФИО не может быть пустым")
+    new_name = (clip_str(body.employee_name.strip(), EMPLOYEE_NAME_MAX,
+                         field="voice_profile.employee_name")
+                if body.employee_name is not None else None)
     touched_protocol_ids: list[int] = []
     with get_session() as s:
         v = s.get(VoiceProfile, vid)
@@ -244,11 +259,14 @@ def api_patch_profile(vid: int, body: ProfilePatch):
             raise HTTPException(404)
         old_name = v.employee_name
         if body.employee_name is not None:
-            v.employee_name = body.employee_name.strip()
+            v.employee_name = new_name
         if body.employee_id is not None:
-            v.employee_id = body.employee_id.strip() or None
+            v.employee_id = clip_str(body.employee_id.strip() or None,
+                                     EMPLOYEE_ID_MAX,
+                                     field="voice_profile.employee_id")
         if body.position is not None:
-            v.position = body.position.strip() or None
+            v.position = clip_str(body.position.strip() or None, POSITION_MAX,
+                                  field="voice_profile.position")
         name = v.employee_name
         if v.employee_name != old_name:
             reviews = s.scalars(select(ReviewRequest).where(

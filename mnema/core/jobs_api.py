@@ -12,6 +12,7 @@ from .db import get_session
 from .models import Job, Protocol, ReviewRequest, SessionEvent
 from .paths import job_dir, jobs_root
 from .secrets_store import delete_pwd, store_pwd
+from .validation import JOB_TOPIC_MAX, clip_str
 from .zoom_link import extract_meeting_id, normalize_join_link
 
 
@@ -56,6 +57,10 @@ def create_job(*, meeting_link: str | None = None, meeting_id: str | None = None
         end_at = local_to_utc(end_at)
     if end_at is not None and start_at is not None and end_at <= start_at:
         raise ValueError("Время окончания должно быть позже начала")
+    # Postgres проверяет VARCHAR(512), SQLite — нет (P2-1): режем до записи,
+    # чтобы длинное название из ICS/портала не давало 500.
+    topic = clip_str(topic or "", JOB_TOPIC_MAX, field="job.topic") \
+        or f"Meeting {mid}"
     immediate = start_at is None
     if immediate:
         start_at = dt.datetime.now(dt.timezone.utc)
@@ -63,7 +68,7 @@ def create_job(*, meeting_link: str | None = None, meeting_id: str | None = None
     with get_session() as s:
         job = Job(zoom_meeting_id=mid, join_link=join_link,
                   pwd_ref=(store_pwd(mid, pwd) if pwd else None),
-                  topic=topic or f"Meeting {mid}", start_at=start_at,
+                  topic=topic, start_at=start_at,
                   end_at=end_at,
                   duration_max_min=duration_max_min, status=status,
                   created_by=created_by, ics_uid=ics_uid)
@@ -125,7 +130,7 @@ def rename_job(job_id: int, topic: str) -> Job | None:
     Пустая/отсутствующая topic -> 422 на уровне API, здесь возврат None
     если встречи нет.
     """
-    topic = (topic or "").strip()[:512]
+    topic = clip_str((topic or "").strip(), JOB_TOPIC_MAX, field="job.topic")
     with get_session() as s:
         job = s.get(Job, job_id)
         if job is None:
@@ -152,7 +157,7 @@ def update_job(job_id: int, *, meeting_link: str = "", pwd: str = "",
     локальное время оператора (как в create_job). Пустая pwd/ссылка —
     без изменения. После смены времени плановый запуск переназначается.
     """
-    topic = (topic or "").strip()[:512]
+    topic = clip_str((topic or "").strip(), JOB_TOPIC_MAX, field="job.topic")
     if not topic:
         raise ValueError("Название не может быть пустым")
     meeting_link = (meeting_link or "").strip()

@@ -143,6 +143,9 @@ web-bot (`/api/jobs/{id}/join-info|events|status|finished|confirm-end`,
 Ошибки: `400` — нет ни `meeting_link`, ни `meeting_id`; ссылка не разобрана
 как Zoom; дубликат ics-UID (`detail` — причина).
 
+Строковые поля обрезаются до длины колонки БД (P2-1): `topic` — 512 символов,
+`note` — 255. Обрезка логируется; на SQLite и PostgreSQL запись не падает.
+
 ### `GET /api/jobs/{jid}`
 
 Карточка встречи: поля job + `events[]` (`{ts, event, detail}`) + `audio[]`
@@ -639,6 +642,7 @@ FT-32: ручное исправление имён говорящих в сег
 `speaker_source=voiceprint`,
 снимается `needs_review`. Если изменён хотя бы один сегмент — опубликованный
 протокол освежается (`refresh_protocol`), чтобы имена в md/docx совпадали.
+`speaker_name` обрезается до 255 символов (длина колонки, P2-1).
 
 Ответ: `{"updated": N}` — `404`, если протокол не найден.
 
@@ -755,6 +759,8 @@ maintenance по истечении `REVIEW_TIMEOUT_HOURS`; `mixed` — все �
 ```
 
 `consent=false` → `400` (GT-31: без согласия профиль не создаётся).
+Пустое `employee_name` после trim → `400`. Длинные строки обрезаются до
+длины колонки (`employee_name`/`position` — 255, `employee_id` — 64), P2-1.
 Ответ: `{"id": N}`
 
 ### `PATCH /api/voice-profiles/{vid}`
@@ -820,6 +826,8 @@ maintenance по истечении `REVIEW_TIMEOUT_HOURS`; `mixed` — все �
   "note": ""
 }
 ```
+
+`topic` и `note` обрезаются до 512/255 символов (длины колонок, P2-1).
 
 Ответ: `{"job_id", "upload_id", "offset", "chunk_mb"}`
 Ошибки: `413` — слишком большой файл, `404` — нет `job_id`, `400` — невалидные

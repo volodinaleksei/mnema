@@ -9,6 +9,7 @@ from sqlalchemy import select
 from ..core.db import get_session
 from ..core.models import Protocol, Segment
 from ..core.protocol_md import safe_protocol_path
+from ..core.validation import SPEAKER_NAME_MAX, clip_str
 from .media import serve_audio as _serve_audio
 
 router = APIRouter()
@@ -68,6 +69,11 @@ def api_patch_segments(pid: int, body: SegmentPatch):
             name = item.get("speaker_name")
             if not (isinstance(name, str) and name):
                 continue  # dict/list/number имени → InterfaceError при bindinge
+            # Postgres: VARCHAR(255) иначе DataError/500 на длинном имени (P2-1)
+            name = clip_str(name.strip(), SPEAKER_NAME_MAX,
+                            field="segment.speaker_name")
+            if not name:
+                continue
             seg = s.get(Segment, sid)
             if seg is None or seg.job_id != p.job_id:
                 continue

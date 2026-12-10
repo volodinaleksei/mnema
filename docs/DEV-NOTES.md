@@ -75,13 +75,23 @@
 - Секреты — в `.env` (untracked), `mnema/core/secrets_store.py` (пароли встреч)
   и `mnema/core/app_secrets.py` (UI-секреты, `DATA_DIR/secrets/app_secrets.json`);
   `.env` не коммитить. Панель и noVNC по умолчанию слушают только
-  `127.0.0.1` (`API_PUBLISH_BIND`/`VNC_PUBLISH_BIND`); для внешнего доступа —
-  reverse-proxy/ssh-туннель, `API_TOKEN` и/или `VNC_PASSWORD`. В web-bot
+  `127.0.0.1` (`API_PUBLISH_BIND`/`VNC_PUBLISH_BIND`); пустое значение (ключ
+  не задан или пуст) тоже даёт `127.0.0.1` — compose подставляет
+  `${VAR:-127.0.0.1:}`, поэтому «пусто = все интерфейсы» неверно. Для
+  внешнего доступа — reverse-proxy/ssh-туннель либо явный адрес с
+  завершающим двоеточием (`0.0.0.0:` или конкретный IP, напр.
+  `192.168.1.10:`) плюс `API_TOKEN` и/или `VNC_PASSWORD`. В web-bot
   смонтированы только `jobs/`, профили Zoom и скриншоты: БД, `secrets/`,
   биометрия и архив перекрыты пустыми read-only путями (`config/web-bot-empty`).
 - `INTERNAL_API_TOKEN` (опционально) отделяет внутренние ручки web-bot
   (`join-info/events/status/finished/confirm-end`, `/api/alert`) от
   операторского `API_TOKEN`.
+- Потолки ресурсов compose (`API_MEM_LIMIT`/`WORKER_MEM_LIMIT`/
+  `RECORD_MEM_LIMIT`, `*_CPUS`) — это CAP, не резервация. Дефолты compose:
+  api 4g/2, worker 16g/8 (ASR на GPU), web-bot 4g/4; пустое значение (ключ не
+  задан) даёт эти же дефолты, `0` — без лимита по памяти. `registry.py` и
+  `.env.example` обязаны совпадать с `${VAR:-дефолт}` в `docker-compose.yml`
+  (тест `tests/test_registry.py::test_resource_limits_match_compose`).
 - Линтеров в проекте нет (нет ruff/flake8/pyproject): критерий качества — pytest,
   `node --test` и стиль окружающего кода.
 

@@ -90,9 +90,13 @@ REGISTRY: tuple[Block, ...] = (
                     "/static всегда открыты"),
         Key("API_PUBLISH_BIND", DEFAULTED, "127.0.0.1:",
             readers="docker-compose", when="публикация api на хосте",
-            if_empty="все интерфейсы (небезопасно: задайте API_TOKEN)",
-            comment="127.0.0.1: — только локально/через ssh-туннель; "
-                    "пусто — все интерфейсы"),
+            if_empty="127.0.0.1 и когда ключ не задан, и когда значение явно "
+                     "пустое (compose: `${API_PUBLISH_BIND:-127.0.0.1:}`)",
+            comment="значение — префикс адреса с завершающим двоеточием: "
+                    "127.0.0.1: — только локально/через ssh-туннель; для "
+                    "внешнего доступа задайте 0.0.0.0: или конкретный IP "
+                    "(напр. 192.168.1.10:) и обязательно API_TOKEN; пусто "
+                    "(не задано) = 127.0.0.1"),
         Key("INTERNAL_API_TOKEN", DEFAULTED, "", secret=True,
             readers="api/web-bot", when="отдельный токен внутренних web-bot "
             "endpoint'ов (join-info/status/finished/events/alert/confirm-end)",
@@ -115,9 +119,11 @@ REGISTRY: tuple[Block, ...] = (
         Key("MAX_REQUEST_MB", DEFAULTED, "80",
             readers="api", when="потолок Content-Length обычных запросов",
             if_empty="80 MB (кроме /api/uploads/* — там свой cap)"),
-        Key("API_MEM_LIMIT", DEFAULTED, "",
+        Key("API_MEM_LIMIT", DEFAULTED, "4g",
             readers="docker-compose", when="P3-16: потолок памяти api-контейнера",
-            if_empty="без лимита"),
+            if_empty="4g (compose `${API_MEM_LIMIT:-4g}`; 0 снимает лимит)",
+            comment="это CAP, не резервация: высокое значение безопасно и на "
+                    "маленькой машине"),
         Key("API_CPUS", DEFAULTED, "2",
             readers="docker-compose", when="потолок CPU api-контейнера",
             if_empty="2"),
@@ -136,12 +142,15 @@ REGISTRY: tuple[Block, ...] = (
         Key("REDIS_PASSWORD", DEFAULTED, "", secret=True,
             readers="redis/docker-compose", when="пароль redis (опционально)",
             if_empty="без пароля; при задании добавьте его в REDIS_URL"),
-        Key("WORKER_MEM_LIMIT", DEFAULTED, "",
+        Key("WORKER_MEM_LIMIT", DEFAULTED, "16g",
             readers="docker-compose", when="P3-16: потолок памяти worker (ASR на GPU ест RAM)",
-            if_empty="без лимита (для GPU не реком.): 12g"),
-        Key("RECORD_MEM_LIMIT", DEFAULTED, "",
+            if_empty="16g (compose `${WORKER_MEM_LIMIT:-16g}`; 0 снимает лимит)",
+            comment="лимит >= размер загружаемых моделей + аудио; при "
+                    "превышении OOM-killer убьёт воркер, надзиратель "
+                    "(main.py) перезапустит"),
+        Key("RECORD_MEM_LIMIT", DEFAULTED, "4g",
             readers="docker-compose", when="P3-16: потолок памяти web-bot (N Chromium)",
-            if_empty="без лимита: 4g реком."),
+            if_empty="4g (compose `${RECORD_MEM_LIMIT:-4g}`; 0 снимает лимит)"),
         Key("UPLOAD_CONCURRENT_RESERVE", DEFAULTED, "2",
             readers="api (uploads)", when="P2-11: место проверяется с запасом на N "
             "параллельных загрузок",
@@ -209,9 +218,13 @@ REGISTRY: tuple[Block, ...] = (
             comment="рекоменд. при публикации 8080-8100 на недоверенную сеть"),
         Key("VNC_PUBLISH_BIND", DEFAULTED, "127.0.0.1:",
             readers="docker-compose", when="публикация noVNC на хосте",
-            if_empty="все интерфейсы (небезопасно: задайте VNC_PASSWORD)",
-            comment="127.0.0.1: — только локально/через ssh-туннель; "
-                    "пусто — все интерфейсы"),
+            if_empty="127.0.0.1 и когда ключ не задан, и когда значение явно "
+                     "пустое (compose: `${VNC_PUBLISH_BIND:-127.0.0.1:}`)",
+            comment="значение — префикс адреса с завершающим двоеточием: "
+                    "127.0.0.1: — только локально/через ssh-туннель; для "
+                    "внешнего доступа задайте 0.0.0.0: или конкретный IP "
+                    "(напр. 192.168.1.10:) и обязательно VNC_PASSWORD; пусто "
+                    "(не задано) = 127.0.0.1"),
         Key("VNC_BIND_ADDR", DEFAULTED, None,
             readers="web-bot", when="bind-адрес websockify внутри контейнера",
             if_empty="все интерфейсы (0.0.0.0)",

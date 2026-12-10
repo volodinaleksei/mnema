@@ -27,7 +27,7 @@ from ..core import registry, settings
 from ..core.db import Base, get_engine
 from ..core.log_setup import install_access_log_redaction, setup_logging
 from ..core.planer_sync import PlanerError
-from .common import (CSRF_COOKIE, csrf_match, same_origin,
+from .common import (CSRF_COOKIE, csrf_match, request_scheme, same_origin,
                      human_duration,  # noqa: F401 — совместимость импортов тестов
                      human_size,  # noqa: F401
                      sidebar_counts as _sidebar_counts,  # noqa: F401
@@ -284,7 +284,8 @@ async def csrf_middleware(request: Request, call_next):
                         for h in resp.headers.getlist("set-cookie")):
         import secrets
         resp.set_cookie(CSRF_COOKIE, secrets.token_urlsafe(32), httponly=False,
-                        samesite="lax", secure=(request.url.scheme == "https"))
+                        samesite="lax",
+                        secure=(request_scheme(request) == "https"))
     return resp
 
 
@@ -336,6 +337,12 @@ async def security_headers(request: Request, call_next):
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "same-origin")
+    # P3-3: HSTS только на реальном HTTPS (или при доверенном X-Forwarded-Proto
+    # за TLS-прокси). На http заголовок сломал бы локальную разработку и
+    # заблокировал бы вход по http в доверенной сети на год вперёд.
+    if request_scheme(request) == "https":
+        resp.headers.setdefault("Strict-Transport-Security",
+                                "max-age=15552000; includeSubDomains")
     return resp
 
 

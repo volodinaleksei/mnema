@@ -226,6 +226,24 @@
 - Проверка после деплоя: `docker compose ps`, `curl -s localhost:8000/health`,
   `docker exec mnema-worker-1 printenv ASR_DEVICE DIAR_FP16` (ожидание: `cuda:0`, `0`).
 
+## HTTPS за reverse-proxy: HSTS и Secure-cookie (P3-3)
+
+- Прокси терминирует TLS, до api доходит http; без доверия к заголовку схема
+  считалась бы http, и cookie сессии (`mnema_token`) / CSRF (`mnema_csrf`)
+  уходили бы без `Secure`, а HSTS не выставлялся.
+- `TRUST_PROXY_HEADERS=1` (default `0`, ключ в `mnema/core/registry.py`) —
+  api берёт схему из первого значения `X-Forwarded-Proto` (`https`/`http`);
+  при `0` заголовок игнорируется и используется реальная схема соединения.
+  Включать только когда порт 8000 недоступен в обход прокси — иначе прямой
+  клиент подделает `https` и получит `Secure`/HSTS там, где TLS нет.
+- HSTS (`Strict-Transport-Security: max-age=15552000; includeSubDomains`)
+  ставится middleware `security_headers` только при схеме `https`: на http
+  (локальная разработка, доверенная сеть) его нет, иначе браузер запомнил бы
+  https на полгода.
+- Проверка после деплоя: `curl -sI https://<host>/health | grep -i
+  strict-transport` и `curl -sI https://<host>/auth/login | grep -i
+  set-cookie` (ожидание: `Secure`).
+
 ## Разделение говорящих при перебиваниях (пословная резка)
 
 - Проблема: VAD режет речь по паузам, а не по говорящим. При частых перебиваниях

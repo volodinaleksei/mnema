@@ -6,6 +6,8 @@ import os
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from .common import request_scheme
+
 router = APIRouter()
 
 _LOGIN_HTML = (
@@ -44,6 +46,6 @@ async def auth_login_post(request: Request):
         return _no_store(HTMLResponse(_LOGIN_HTML, status_code=401))
     resp = RedirectResponse("/", status_code=302)
     resp.set_cookie("mnema_token", expected, httponly=True, samesite="lax",
-                    secure=(request.url.scheme == "https"),
+                    secure=(request_scheme(request) == "https"),
                     max_age=30 * 24 * 3600)
     return _no_store(resp)

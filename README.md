@@ -338,6 +338,10 @@ HEAD и только потом выполняет `reset --hard`; compose за�
 - `INTERNAL_API_TOKEN` (опционально) отделяет внутренние ручки web-bot
   (`join-info/events/status/finished/confirm-end`, `/api/alert`) от
   операторского `API_TOKEN`.
+- За TLS reverse-proxy задайте `TRUST_PROXY_HEADERS=1`: только тогда api
+  доверяет `X-Forwarded-Proto`, выставляет HSTS на HTTPS и помечает `Secure`
+  cookie сессии/CSRF. Без прокси оставляйте `0` (default) — заголовок
+  игнорируется, HSTS на http не включается.
 
 ## Документация
 

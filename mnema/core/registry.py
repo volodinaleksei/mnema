@@ -119,6 +119,13 @@ REGISTRY: tuple[Block, ...] = (
         Key("MAX_REQUEST_MB", DEFAULTED, "80",
             readers="api", when="потолок Content-Length обычных запросов",
             if_empty="80 MB (кроме /api/uploads/* — там свой cap)"),
+        Key("TRUST_PROXY_HEADERS", DEFAULTED, "0",
+            readers="api", when="P3-3: доверять X-Forwarded-Proto от своего "
+            "reverse-proxy (схема для HSTS и Secure-cookie)",
+            if_empty="0 — заголовок игнорируется, схема = реальная",
+            comment="включать только когда api не доступен в обход прокси: "
+                    "иначе клиент подделает X-Forwarded-Proto: https и получит "
+                    "HSTS/Secure там, где TLS нет"),
         Key("API_MEM_LIMIT", DEFAULTED, "4g",
             readers="docker-compose", when="P3-16: потолок памяти api-контейнера",
             if_empty="4g (compose `${API_MEM_LIMIT:-4g}`; 0 снимает лимит)",

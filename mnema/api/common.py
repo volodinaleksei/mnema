@@ -175,6 +175,22 @@ def same_origin(request: Request) -> bool:
     return False
 
 
+def request_scheme(request: Request) -> str:
+    """Схема запроса с учётом доверенного reverse-proxy (P3-3).
+
+    X-Forwarded-Proto принимается только при TRUST_PROXY_HEADERS=1: иначе
+    прямой клиент подделал бы заголовок и получил HSTS/Secure-cookie поверх
+    plaintext (сломал бы себе вход, но и маскировал бы отсутствие TLS).
+    Берём первый элемент цепочки и только известные схемы.
+    """
+    if settings.get_bool("TRUST_PROXY_HEADERS"):
+        forwarded = request.headers.get("x-forwarded-proto", "")
+        first = forwarded.split(",")[0].strip().lower()
+        if first in ("http", "https"):
+            return first
+    return request.url.scheme
+
+
 def vnc_url(request: Request, port: int) -> str:
     host = (request.url.hostname if request else None) or "localhost"
     return f"http://{host}:{port}/vnc.html"
@@ -240,6 +256,6 @@ def render_settings(request: Request, status_code: int = 200,
         "audit": recent_settings_audit()})
     resp.status_code = status_code
     resp.set_cookie(CSRF_COOKIE, token, httponly=False, samesite="lax",
-                    secure=(request.url.scheme == "https"))
+                    secure=(request_scheme(request) == "https"))
     return resp
 

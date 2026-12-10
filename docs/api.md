@@ -39,6 +39,13 @@ REST API сервиса `api` (FastAPI). Маршруты разнесены п�
   при `no-referrer` Chromium шлёт `Origin: null` на обычный form POST, и
   формы из браузера получали бы `403 CSRF: чужой origin`. На внешние сайты
   referrer при этом не передаётся; `/auth/login` дополнительно `no-referrer`.
+- Security-заголовки на всех ответах: `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: same-origin` (CSP не ставится —
+  в UI много inline-JS). На HTTPS (или при `TRUST_PROXY_HEADERS=1` и
+  `X-Forwarded-Proto: https`) добавляется
+  `Strict-Transport-Security: max-age=15552000; includeSubDomains`, а cookie
+  `mnema_token`/`mnema_csrf` получают `Secure`. На http HSTS не выставляется,
+  чтобы не сломать локальную разработку.
 - Если на сервере задан `API_TOKEN` — все маршруты (кроме изъятий) требуют
   ключ; см. «Авторизация». В Swagger UI (`/docs`) ключ вводится через
   Authorize (ApiKeyAuth / Bearer / cookie).

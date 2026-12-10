@@ -366,6 +366,15 @@
   локального writable-каталога на точке монтирования. `export_configured()`
   по-прежнему решает «запускать ли выгрузку» (задан + каталог + writable), а
   retention удаляет исходники только при наличии маркера.
+- **Раскатка fail-closed retention (первый деплой с P1-1):** если `EXPORT_DIR`
+  задан, а маркера ещё нет (его не было до этой версии), retention
+  приостановится и придёт alert «Retention приостановлен: цель выгрузки
+  небезопасна». Это не потеря данных — маунт надо один раз подтвердить:
+  `docker exec mnema-worker-1 touch /export/.mnema-export` (или перезапустить
+  `scripts/smb-mount.sh`, он создаёт маркер сам). Проверка:
+  `docker exec mnema-worker-1 python -c "from mnema.core.export import export_target_safe; print(export_target_safe())"`
+  → `True`. Alert дедуплицируется на 6 ч; retention возобновляется на
+  ближайшем maintenance-тике.
 - Проверка после деплоя: `docker exec mnema-worker-1 printenv EXPORT_DIR`
   (ожидание `/export`) и запись тестового файла в `/export/` внутри worker.
 - Отказ сети не роняет job: ошибка → SessionEvent `export_error`, ретраи в

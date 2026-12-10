@@ -29,7 +29,10 @@ import path from "node:path";
 import { createLogger } from "./log.js";
 import { vncExposureWarning } from "./config.js";
 import { chromiumEnv } from "./chromium_env.js";
-import { shouldRemoveProfile, shouldRemoveScreenshot } from "./artifact_gc.js";
+import {
+  shouldRemoveProfile, sweepFailureScreenshots, startFailureScreenshotCleanup,
+  failureScreenshotsDir, SCREENSHOT_MAX_AGE_MS,
+} from "./artifact_gc.js";
 import { jobMaxLifeMs } from "./vnc_guard.js";
 import { storeVncPassword } from "./vnc_passwd.js";
 
@@ -469,13 +472,17 @@ async function heartbeatTickInner() {
 
 export function heartbeatTick() { return withLock(heartbeatTickInner); }
 
+export function screenshotsRoot() {
+  const dataDir = _cfg?.dataDir || process.env.DATA_DIR || "/data";
+  return failureScreenshotsDir(dataDir);
+}
+
 // Старт контейнера: следы от предыдущего жизненного цикла не значимы —
 // job-записи убиваем. Ещё — предупреждение о несовместимой
 // публикации портов (compose публикует 8080-8100:6080-6100 по умолчанию).
 function cleanupStaleArtifacts() {
   const now = Date.now();
-  const profileMaxAge = 24 * 3600 * 1000;
-  const shotMaxAge = 30 * 24 * 3600 * 1000;
+  const profileMaxAgeMs = 24 * 3600 * 1000;
   let removed = 0;
   try {
     for (const name of fs.readdirSync(profilesRoot())) {
@@ -483,23 +490,22 @@ function cleanupStaleArtifacts() {
       let st;
       try { st = fs.statSync(p); } catch { continue; }
       if (!st.isDirectory()) continue;
-      if (!shouldRemoveProfile(name, st.mtimeMs, now, profileMaxAge)) continue;
+      if (!shouldRemoveProfile(name, st.mtimeMs, now, profileMaxAgeMs)) continue;
       try { fs.rmSync(p, { recursive: true, force: true }); removed += 1; }
       catch { /* профиль занят/нет прав — не критично */ }
     }
   } catch { /* каталога ещё нет */ }
-  try {
-    const shots = path.join(_cfg.dataDir, "failure_screenshots");
-    for (const name of fs.readdirSync(shots)) {
-      const p = path.join(shots, name);
-      let st;
-      try { st = fs.statSync(p); } catch { continue; }
-      if (!st.isFile()) continue;
-      if (!shouldRemoveScreenshot(name, st.mtimeMs, now, shotMaxAge)) continue;
-      try { fs.unlinkSync(p); removed += 1; } catch { /* */ }
-    }
-  } catch { /* каталога ещё нет */ }
   if (removed) log.info(`startup GC: removed ${removed} stale artifacts`);
+  // Скриншоты чистит та же функция, что и суточный таймер (см. ниже).
+  sweepFailureScreenshots(screenshotsRoot(), { nowMs: now, maxAgeMs: SCREENSHOT_MAX_AGE_MS, log });
+}
+
+// Долгоживущий процесс не перезапускается, поэтому кроме стартовой уборки
+// нужна периодическая: иначе скриншоты сбоев копятся бесконечно.
+let screenshotCleanup = null;
+function startScreenshotCleanup() {
+  if (screenshotCleanup) return;
+  screenshotCleanup = startFailureScreenshotCleanup(screenshotsRoot(), { log });
 }
 
 
@@ -536,4 +542,5 @@ export async function startupCleanup() {
     }
   }
   cleanupStaleArtifacts();
+  startScreenshotCleanup();
 }

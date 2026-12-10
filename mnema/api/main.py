@@ -25,7 +25,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..core import registry, settings
 from ..core.db import Base, get_engine
-from ..core.log_setup import setup_logging
+from ..core.log_setup import install_access_log_redaction, setup_logging
 from ..core.planer_sync import PlanerError
 from .common import (CSRF_COOKIE, csrf_match, same_origin,
                      human_duration,  # noqa: F401 — совместимость импортов тестов
@@ -38,6 +38,8 @@ from . import (auth, confirm_end, health, jobs, mail, planer, protocols,
                reviews, settings_api, uploads, vnc, voices, web_ui)
 
 log_child = setup_logging("api")  # noqa: F401 — историческое имя модуля логов
+# P2-5: токен confirm-end не должен утекать в access-log (json-file на хосте).
+install_access_log_redaction()
 
 
 def _alembic_upgrade_head() -> None:

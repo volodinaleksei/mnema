@@ -3,6 +3,8 @@
 Redis недоступен в тестах (noop) — проверяем создание запроса, одноразовость
 токена, письмо с двумя ссылками и внутренний stop-путь.
 """
+import io
+import logging
 import os
 
 import pytest
@@ -173,4 +175,67 @@ def test_confirm_end_notification_has_both_links_and_screenshot(
                      if p.get_content_type() == "text/html")
     assert "/confirm-end/" in html           # ссылка «Завершить»
     assert "cid:failure_screenshot" in html  # скриншот inline в письме
+
+
+# --- P2-5: токен confirm-end не попадает в access-log uvicorn ---------------
+
+def _access_record(path: str) -> logging.LogRecord:
+    """Запись в том виде, в каком её создаёт uvicorn.access."""
+    return logging.LogRecord(
+        "uvicorn.access", logging.INFO, __file__, 1,
+        '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:5555", "GET", path, "1.1", 200), None)
+
+
+def _render_access(record) -> str:
+    from uvicorn.logging import AccessFormatter
+    handler = logging.StreamHandler(stream=io.StringIO())
+    handler.setFormatter(AccessFormatter(
+        fmt='%(client_addr)s - "%(request_line)s" %(status_code)s',
+        use_colors=False))
+    logger = logging.getLogger("uvicorn.access")
+    logger.addHandler(handler)
+    try:
+        logger.handle(record)
+        return handler.stream.getvalue()
+    finally:
+        logger.removeHandler(handler)
+
+
+def test_access_log_masks_confirm_end_token():
+    from mnema.core.log_setup import install_access_log_redaction
+    install_access_log_redaction()
+    token = "SECRET-token_ABC123"
+    out = _render_access(_access_record(f"/confirm-end/{token}?src=mail"))
+    assert token not in out
+    assert "/confirm-end/***?src=mail" in out
+
+
+def test_access_log_keeps_other_paths():
+    from mnema.core.log_setup import install_access_log_redaction
+    install_access_log_redaction()
+    rec = _access_record("/api/jobs/42")
+    out = _render_access(rec)
+    assert "/api/jobs/42" in out
+    assert "***" not in out
+
+
+def test_install_access_log_redaction_is_idempotent():
+    from mnema.core.log_setup import (ConfirmEndTokenMaskFilter,
+                                      install_access_log_redaction)
+    install_access_log_redaction()
+    install_access_log_redaction()
+    filters = [f for f in logging.getLogger("uvicorn.access").filters
+               if isinstance(f, ConfirmEndTokenMaskFilter)]
+    assert len(filters) == 1
+
+
+def test_mask_confirm_end_tokens_text():
+    from mnema.core.log_setup import mask_confirm_end_tokens
+    assert mask_confirm_end_tokens(
+        "Завершить: https://mnema.local/confirm-end/abc_DEF-1 в письме"
+    ) == "Завершить: https://mnema.local/confirm-end/*** в письме"
+    # токена нет — строка не меняется (в т.ч. API-маршрут без токена)
+    assert mask_confirm_end_tokens("/api/jobs/7/confirm-end") \
+        == "/api/jobs/7/confirm-end"
 

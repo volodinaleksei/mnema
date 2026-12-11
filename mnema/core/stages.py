@@ -42,7 +42,7 @@ def build_stages(job_id: int) -> list[dict]:
             ReviewRequest.job_id == job_id,
             ReviewRequest.status.in_(
                 ("confirmed", "timeout", "excluded", "superseded",
-                 "mixed")))).first())
+                 "mixed", "skipped")))).first())
 
     first: dict[str, dict] = {}
     for e in reversed(events):

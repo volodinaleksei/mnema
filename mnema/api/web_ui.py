@@ -451,8 +451,13 @@ def web_reviews(request: Request, job_id: int | None = None):
         if pairs:
             conds = [and_(Segment.job_id == jid, Segment.speaker_id == label)
                      for jid, label in pairs]
+            # voice_mix/voice_skip — не эталон этого голоса (два человека во
+            # фрагменте / оператор отказался признавать голос): показывать их
+            # в карточке кластера после пометки нельзя — оператор считает,
+            # что кнопка не сработала
             for seg in s.scalars(select(Segment).where(
-                    or_(*conds), Segment.excluded.is_(False)
+                    or_(*conds), Segment.excluded.is_(False),
+                    Segment.speaker_source.notin_(("voice_mix", "voice_skip"))
                     ).order_by(Segment.t_start)).all():
                 grouped[(seg.job_id, seg.speaker_id)].append(seg)
         refsegs = {r.id: grouped.get((r.job_id, r.cluster_label), [])

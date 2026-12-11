@@ -204,6 +204,48 @@ def test_voice_mix_is_two_voices_not_pending_review():
     assert out[0].pending_review is False
 
 
+# ---- voice_skip: реплика без указания говорящего -------------------------
+
+def test_voice_skip_displays_no_speaker():
+    """Пропущенный оператором фрагмент показывается как «Нет говорящего»."""
+    out = coalesce_segments([_seg(0, 5, "a", "SPEAKER_03-p15884",
+                                  speaker_source="voice_skip",
+                                  needs_review=False)])
+    assert out[0].no_speaker is True
+    assert speaker_display(out[0]) == "Нет говорящего"
+
+
+def test_voice_skip_display_flag_without_coalesce():
+    """speaker_display работает и на сыром сегменте (стенограмма без склейки)."""
+    seg = _seg(0, 5, "a", "S0", speaker_source="voice_skip")
+    assert speaker_display(seg) == "Нет говорящего"
+
+
+def test_voice_skip_is_not_pending_review():
+    out = coalesce_segments([_seg(0, 5, "a", "S0", speaker_source="voice_skip",
+                                  needs_review=False)])
+    assert out[0].pending_review is False
+
+
+def test_no_merge_voice_skip_with_named_neighbour():
+    """Пропущенный фрагмент не склеивается с соседом: подписывать его чужим
+    именем/кластером нельзя, иначе «Нет говорящего» исчезнет из стенограммы."""
+    segs = [_seg(0, 5, "imena", "S0", "Ivanov"),
+            _seg(5, 10, "bezmenna", "S0", speaker_source="voice_skip")]
+    out = coalesce_segments(segs)
+    assert len(out) == 2
+    assert out[1].no_speaker is True
+    assert out[1].speaker_name is None
+
+
+def test_expand_keeps_voice_skip_line_unsplit():
+    """Пропущенный фрагмент не режем и не переатрибуируем по turns."""
+    line = _two_voice_line()
+    line.speaker_source = "voice_skip"
+    out = expand_segments([line], TURNS_AB)
+    assert len(out) == 1 and out[0] is line
+
+
 def test_expand_uses_resident_name_of_other_cluster():
     """Имя второго голоса берётся из другого сегмента того же кластера."""
     other = _seg(20.0, 25.0, "ok", "SPEAKER_01", "Petrov")

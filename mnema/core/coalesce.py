@@ -34,6 +34,7 @@ class DisplaySegment:
     needs_review: bool
     two_voices: bool = False
     pending_review: bool = False
+    no_speaker: bool = False
 
     @property
     def display_name(self) -> str:
@@ -41,14 +42,25 @@ class DisplaySegment:
 
 
 def speaker_display(seg) -> str:
-    """Отображаемое имя говорящего: имя из профиля или фолбэк "Голос N"."""
+    """Отображаемое имя говорящего: имя из профиля или фолбэк "Голос N".
+
+    Фрагмент, пропущенный оператором («Пропустить»), показывается как
+    «Нет говорящего»: реплика остаётся в стено/протоколе, но кластерная
+    метка («Голос SPEAKER_03-p15884») под ней — мусор для читателя."""
+    if getattr(seg, "no_speaker", False) or \
+            getattr(seg, "speaker_source", None) == "voice_skip":
+        return "Нет говорящего"
     return seg.speaker_name or f"Голос {seg.speaker_id or '?'}"
 
 
 def _speaker_key(seg) -> tuple:
     """Ключ говорящего для группировки: имя важнее кластера (после
     уточнения имени разные кластеры могут стать одним человеком); без имени —
-    кластер диаризации."""
+    кластер диаризации. Пропущенный фрагмент («Нет говорящего») не склеивается
+    ни с кем, кроме такого же пропущенного: подписывать его чужим кластером
+    нельзя."""
+    if _no_speaker(seg):
+        return ("skip",)
     name = (seg.speaker_name or "").strip().lower()
     return ("name", name) if name else ("cluster", seg.speaker_id)
 
@@ -173,6 +185,12 @@ def _pending_review(seg) -> bool:
     return bool(seg.needs_review) and not _two_voices(seg)
 
 
+def _no_speaker(seg) -> bool:
+    """Фрагмент, пропущенный оператором: реплика без указания говорящего."""
+    return bool(getattr(seg, "no_speaker", False)) or \
+        getattr(seg, "speaker_source", None) == "voice_skip"
+
+
 def expand_segments(segments: list, turns: list | None = None) -> list:
     """Резать VAD-строки, в которых два голоса, на отдельные реплики.
 
@@ -198,9 +216,10 @@ def expand_segments(segments: list, turns: list | None = None) -> list:
     for seg in segments:
         if not (seg.text or "").strip():
             continue
-        if getattr(seg, "speaker_source", None) == "voice_mix":
-            # оператор подтвердил микс двух голосов: строку не режем и не
-            # переатрибуируем по turns — отдаём целиком с пометкой двух голосов
+        if getattr(seg, "speaker_source", None) in ("voice_mix", "voice_skip"):
+            # оператор подтвердил микс двух голосов или пропустил говорящего:
+            # строку не режем и не переатрибуируем по turns — отдаём целиком
+            # (с пометкой двух голосов / без имени)
             out.append(seg)
             continue
         parts = [p for p in (getattr(seg, "asr_json", None) or [])
@@ -281,6 +300,7 @@ def coalesce_segments(segments: list) -> list[DisplaySegment]:
             prev.needs_review = prev.needs_review or bool(seg.needs_review)
             prev.two_voices = prev.two_voices or _two_voices(seg)
             prev.pending_review = prev.pending_review or _pending_review(seg)
+            prev.no_speaker = prev.no_speaker or _no_speaker(seg)
         else:
             out.append(DisplaySegment(
                 speaker_id=seg.speaker_id,
@@ -291,6 +311,7 @@ def coalesce_segments(segments: list) -> list[DisplaySegment]:
                 needs_review=bool(seg.needs_review),
                 two_voices=_two_voices(seg),
                 pending_review=_pending_review(seg),
+                no_speaker=_no_speaker(seg),
             ))
         last_end = seg.t_end if seg.t_end is not None else seg.t_start
     return out

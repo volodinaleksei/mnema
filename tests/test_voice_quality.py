@@ -495,6 +495,76 @@ def test_run_speaker_does_not_reopen_mixed_review(db, monkeypatch):
         assert len(rrs) == 1 and rrs[0].status == "mixed"
 
 
+def test_voice_skip_segment_stays_unnamed_on_auto(db, monkeypatch):
+    """Операторский пропуск говорящего: имя не присваивается даже при auto-
+    вердикте, сегмент не ждёт уточнения и не участвует в embedding."""
+    pid = _mkprofile("Avtomat Skip Skip.")
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, Segment
+    with get_session() as s:
+        s.add(Job(id=27, topic="t", status="processing", source="upload"))
+        s.add(Segment(job_id=27, speaker_id="S0", diar_label="S0", t_start=0,
+                      t_end=5, text="x", speaker_source="voice_skip",
+                      needs_review=False))
+        s.commit()
+    _speaker_cluster_env(monkeypatch, "auto", pid, 0.9)
+    from mnema.worker.tasks import _run_speaker
+    _run_speaker(27)
+    with get_session() as s:
+        seg = s.scalars(select(Segment).where(Segment.job_id == 27)).first()
+        assert seg.speaker_source == "voice_skip"
+        assert seg.speaker_name is None and seg.needs_review is False
+
+
+def test_run_speaker_does_not_reopen_skipped_review(db, monkeypatch):
+    """Закрытый как skipped review повторный матчинг не превращает в pending."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, ReviewRequest, Segment
+    with get_session() as s:
+        s.add(Job(id=28, topic="t", status="processing", source="upload"))
+        s.add(Segment(job_id=28, speaker_id="S0", diar_label="S0", t_start=0,
+                      t_end=5, text="x", speaker_source="voice_skip",
+                      needs_review=False))
+        s.add(ReviewRequest(job_id=28, cluster_label="S0", status="skipped",
+                            answered_by="web"))
+        s.commit()
+    _speaker_cluster_env(monkeypatch, "unresolved", 0, 0.1)
+    from mnema.worker.tasks import _run_speaker
+    _run_speaker(28)
+    with get_session() as s:
+        rrs = s.scalars(select(ReviewRequest).where(
+            ReviewRequest.job_id == 28)).all()
+        assert len(rrs) == 1 and rrs[0].status == "skipped"
+
+
+def test_apply_review_answer_skips_voice_skip_segment(db):
+    """Ответ оператора на кластер с voice_skip: имя не присваивается
+    пропущенному фрагменту, остальные фрагменты его получают."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, ReviewRequest, Segment
+    from mnema.core.speaker import apply_review_answer
+    with get_session() as s:
+        s.add(Job(id=29, topic="t", status="awaiting_review", source="upload"))
+        rv = ReviewRequest(job_id=29, cluster_label="S0", status="pending")
+        s.add(rv)
+        s.add(Segment(job_id=29, speaker_id="S0", diar_label="S0", t_start=0,
+                      t_end=5, text="propushchen", speaker_source="voice_skip",
+                      needs_review=False))
+        s.add(Segment(job_id=29, speaker_id="S0", diar_label="S0", t_start=6,
+                      t_end=9, text="odin golos", speaker_source="unresolved",
+                      needs_review=True))
+        s.commit()
+        rid = rv.id
+    apply_review_answer(rid, None, "Ivanov I. I.", False, "web")
+    with get_session() as s:
+        skip = s.scalars(select(Segment).where(
+            Segment.job_id == 29, Segment.text == "propushchen")).first()
+        solo = s.scalars(select(Segment).where(
+            Segment.job_id == 29, Segment.text == "odin golos")).first()
+        assert skip.speaker_name is None and skip.speaker_source == "voice_skip"
+        assert solo.speaker_name == "Ivanov I. I."
+
+
 def test_operator_locked_cluster_not_renamed_by_rematch(db, monkeypatch):
     """V5: новый verdict (после backfill) не переназначает имена в кластере с
     ручным ответом оператора."""

@@ -265,7 +265,7 @@ def apply_review_answer(rid: int, employee_id: int | None, employee_name: str | 
         # voice_mix (оператор подтвердил микс) — то же, но снято с review
         for seg in s.scalars(select(Segment).where(
                 Segment.job_id == job_id, Segment.speaker_id == cluster)).all():
-            if seg.speaker_source == "voice_mix":
+            if seg.speaker_source in ("voice_mix", "voice_skip"):
                 seg.needs_review = False
                 seg.speaker_name = None  # под миксом два человека — имя не держим
                 continue

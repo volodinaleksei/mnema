@@ -53,7 +53,7 @@ def cluster_embedding(wav: Path, segs: list, turns: list | None = None
     cands: list[tuple[float, float, float]] = []  # (dur, t0, t1)
     overlap_min = 0.7
     for seg in segs:
-        if seg.speaker_source in ("multi_voice", "voice_mix"):
+        if seg.speaker_source in ("multi_voice", "voice_mix", "voice_skip"):
             continue
         t0, t1 = seg.t_start, seg.t_end
         if turns:

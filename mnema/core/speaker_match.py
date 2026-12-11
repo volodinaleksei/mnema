@@ -76,7 +76,7 @@ def _find_review(s, job_id: int, label: str):
             ReviewRequest.job_id == job_id,
             ReviewRequest.cluster_label == label,
             ReviewRequest.status.in_(("confirmed", "excluded",
-                                      "superseded", "mixed")))).first()
+                                      "superseded", "mixed", "skipped")))).first()
     return existing
 
 
@@ -194,7 +194,8 @@ def run_speaker(job_id: int) -> None:
                     and existing.answered_by not in (None, "voiceprint")):
                 locked_labels.add(label)
             clean = [x for x in cl
-                     if x.speaker_source not in ("multi_voice", "voice_mix")]
+                     if x.speaker_source not in ("multi_voice", "voice_mix",
+                                                 "voice_skip")]
             centroids[label] = cluster_embedding(wav, clean, turns=turns)
 
         # переразбиение диаризации: похожие кластеры одного голоса сливаем
@@ -213,7 +214,8 @@ def run_speaker(job_id: int) -> None:
                                and existing.status == "confirmed"
                                and existing.answered_by not in (None, "voiceprint"))
             clean = [x for x in cl
-                     if x.speaker_source not in ("multi_voice", "voice_mix")]
+                     if x.speaker_source not in ("multi_voice", "voice_mix",
+                                                 "voice_skip")]
             cluster_dur = sum(
                 max(0.0, float(x.t_end or 0) - float(x.t_start or 0))
                 for x in clean)
@@ -236,9 +238,10 @@ def run_speaker(job_id: int) -> None:
             for seg in cl:
                 if operator_locked:
                     continue  # ответ человека вернее любого нового вердикта
-                if seg.speaker_source == "voice_mix":
-                    # оператор сказал: микс двух голосов — имя не присваиваем,
-                    # в embedding не берём, на review больше не выносим
+                if seg.speaker_source in ("voice_mix", "voice_skip"):
+                    # оператор сказал: микс двух голосов или пропускаем —
+                    # имя не присваиваем, в embedding не берём,
+                    # на review больше не выносим
                     seg.needs_review = False
                     seg.speaker_name = None  # hint-имя до пометки: два голоса, нюды
                     continue
@@ -337,7 +340,7 @@ def ensure_diar_failed_reviews(s, job_id: int) -> int:
     for seg in s.scalars(select(Segment).where(
             Segment.job_id == job_id,
             Segment.needs_review.is_(True))).all():
-        if seg.speaker_source == "voice_mix":
+        if seg.speaker_source in ("voice_mix", "voice_skip"):
             continue
         label = seg.diar_label or seg.speaker_id
         if label:
@@ -585,7 +588,7 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
     created = 0
     turn_edits: list[tuple[float, float, str, str]] = []
     for seg in segs:
-        if seg.excluded or seg.speaker_source == "voice_mix":
+        if seg.excluded or seg.speaker_source in ("voice_mix", "voice_skip"):
             continue
         base = seg.diar_label or seg.speaker_id
         if not base or base in locked or not centroids.get(base):

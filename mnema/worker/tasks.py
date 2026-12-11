@@ -201,8 +201,8 @@ def run_speaker_id(job_id: int) -> None:
                              .order_by(Segment.t_start, Segment.id)).all()
             for i, row in enumerate(rows):
                 label = labels[i] if i < len(labels) else "SPEAKER_UNKNOWN"
-                if row.speaker_source == "voice_mix":
-                    # операторская пометка микса: перезаписывать её на
+                if row.speaker_source in ("voice_mix", "voice_skip"):
+                    # операторская пометка микса/пропуска: перезаписывать её на
                     # multi_voice/не-озвученный при повторной диаризации нельзя
                     continue
                 row.speaker_id = label

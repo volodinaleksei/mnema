@@ -1352,6 +1352,107 @@ def test_mixed_segment_stays_in_steno_with_two_voices_tag(client):
     assert "[два голоса]" in lines and "чужой" in lines
 
 
+def test_mixed_segment_disappears_from_reviews_cluster_page(client):
+    """Регресс: после «Микс голосов» фрагмент оставался в карточке кластера
+    на /reviews — фильтр резал список только по excluded. Микс — не эталон
+    голоса: из карточки он должен исчезнуть, остальные фрагменты остаться."""
+    jid, rid, _s1, s2 = _make_two_segment_cluster(client)
+    assert client.get(f"/reviews?job_id={jid}").text.count("чужой") == 1
+    assert client.post(f"/api/reviews/{rid}/segments/{s2}/mix").status_code == 200
+    page = client.get(f"/reviews?job_id={jid}").text
+    assert "чужой" not in page
+    assert "остался" in page
+
+
+# ---- skip-speaker: 'пропустить' — реплика без указания говорящего ---------
+
+def test_skip_segment_marks_voice_skip_keeps_cluster_pending(client):
+    """POST .../skip: speaker_source=voice_skip, needs_review и hint-имя сняты,
+    сегмент не excluded; в кластере ещё есть уточняемый фрагмент — review жив."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Segment
+    jid, rid, _s1, s2 = _make_two_segment_cluster(client)
+    with get_session() as s:
+        seg = s.get(Segment, s2)
+        seg.speaker_name = "Sidorov S. S."
+        s.commit()
+    r = client.post(f"/api/reviews/{rid}/segments/{s2}/skip")
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "cluster_closed": False, "job_done": False}
+    with get_session() as s:
+        seg = s.get(Segment, s2)
+        assert seg.speaker_source == "voice_skip"
+        assert seg.needs_review is False
+        assert seg.speaker_name is None
+        assert seg.excluded is False
+
+
+def test_skip_last_pending_segment_closes_review_as_skipped_and_resumes(client,
+                                                                        monkeypatch):
+    """Последний уточняемый фрагмент пропущен — review закрывается
+    (status=skipped), анализ возобновляется."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, ReviewRequest, Segment
+    calls = []
+    monkeypatch.setattr("mnema.core.queue.enqueue_job",
+                        lambda *a, **k: calls.append(a))
+    jid, rid, sid = _make_single_segment_cluster(client)
+    r = client.post(f"/api/reviews/{rid}/segments/{sid}/skip")
+    assert r.status_code == 200
+    assert r.json()["cluster_closed"] is True and r.json()["job_done"] is True
+    with get_session() as s:
+        seg = s.get(Segment, sid)
+        assert seg.speaker_source == "voice_skip" and seg.needs_review is False
+        assert s.get(ReviewRequest, rid).status == "skipped"
+        assert s.get(Job, jid).status == "processing"
+    assert ("structure", "mnema.worker.tasks.run_structure", jid) in calls
+
+
+def test_skip_segment_not_found_and_confirmed(client):
+    jid, rid, s1, _s2 = _make_two_segment_cluster(client)
+    assert client.post(f"/api/reviews/{rid}/segments/999999/skip").status_code == 404
+    client.post(f"/api/reviews/{rid}", json={"employee_name": "Sidorov S. S."})
+    assert client.post(f"/api/reviews/{rid}/segments/{s1}/skip").status_code == 409
+
+
+def test_skip_excluded_segment_rejected(client):
+    jid, rid, s1, _s2 = _make_two_segment_cluster(client)
+    client.post(f"/api/reviews/{rid}/segments/{s1}/exclude")
+    assert client.post(f"/api/reviews/{rid}/segments/{s1}/skip").status_code == 409
+
+
+def test_skipped_segment_stays_in_steno_without_speaker(client):
+    """Пропущенный фрагмент остаётся в стенограмме, но без имени и без
+    кластерной метки («Нет говорящего»), в отличие от multi_voice."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Segment
+    from sqlalchemy import select
+    from mnema.worker import tasks
+    jid, rid, _s1, s2 = _make_two_segment_cluster(client)
+    client.post(f"/api/reviews/{rid}/segments/{s2}/skip")
+    p = tasks._job_paths(jid)
+    tasks._write_steno(jid, p)
+    steno = p["steno"].read_text(encoding="utf-8")
+    assert "чужой" in steno and "Нет говорящего" in steno
+    skip_line = [ln for ln in steno.splitlines() if "чужой" in ln][0]
+    assert "Нет говорящего" in skip_line and "Голос" not in skip_line
+    with get_session() as s:
+        segs = s.scalars(select(Segment).where(
+            Segment.job_id == jid, Segment.excluded.is_(False)
+        ).order_by(Segment.t_start)).all()
+    lines = tasks._transcript_lines(segs)
+    assert "Нет говорящего" in lines and "чужой" in lines
+
+
+def test_skipped_segment_disappears_from_reviews_cluster_page(client):
+    """После «Пропустить» фрагмент уходит из карточки кластера на /reviews."""
+    jid, rid, _s1, s2 = _make_two_segment_cluster(client)
+    assert client.post(f"/api/reviews/{rid}/segments/{s2}/skip").status_code == 200
+    page = client.get(f"/reviews?job_id={jid}").text
+    assert "чужой" not in page
+    assert "остался" in page
+
+
 def _to_status(client, jid, chain):
     for st in chain:
         assert client.post(f"/api/jobs/{jid}/status",

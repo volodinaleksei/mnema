@@ -186,3 +186,42 @@ def api_mark_segment_voice_mix(rid: int, seg_id: int):
         s.commit()
     done_now = resume_after_reviews(job_id) if cluster_closed else False
     return {"ok": True, "cluster_closed": cluster_closed, "job_done": done_now}
+
+
+@router.post("/api/reviews/{rid}/segments/{seg_id}/skip")
+def api_skip_segment_speaker(rid: int, seg_id: int):
+    """Пропустить говорящего фрагмента: реплика остаётся в стено/протоколе
+    без имени («Нет говорящего»), голос не распознаётся и в embedding не идёт.
+    Если в кластере не осталось фрагментов, ждущих решения, — review
+    закрывается (status=skipped) и анализ возобновляется."""
+    from ..core.pipeline import resume_after_reviews
+    with get_session() as s:
+        r = s.get(ReviewRequest, rid)
+        seg = s.get(Segment, seg_id)
+        if r is None or seg is None or seg.job_id != r.job_id or seg.speaker_id != r.cluster_label:
+            raise HTTPException(404)
+        if r.status != "pending":
+            raise HTTPException(409, "уточнение уже отвечено")
+        if seg.excluded:
+            raise HTTPException(409, "фрагмент уже исключён")
+        seg.speaker_source = "voice_skip"
+        seg.speaker_name = None
+        seg.needs_review = False
+        s.add(SessionEvent(job_id=r.job_id, event="segment_skipped",
+                           detail=f"фрагмент {seg.id} (кластер {r.cluster_label})"))
+        # closure-критерий как у mix: закрываем, когда не осталось ЖДУЩИХ
+        # решения фрагментов — именные фрагменты кластера остаются в нём
+        waiting = s.scalars(select(Segment).where(
+            Segment.job_id == r.job_id,
+            Segment.speaker_id == r.cluster_label,
+            Segment.excluded.is_(False),
+            Segment.needs_review.is_(True))).first()
+        cluster_closed = waiting is None
+        if cluster_closed:
+            r.status = "skipped"
+            r.answered_by = "web"
+            r.answered_ts = dt.datetime.now(dt.timezone.utc)
+        job_id = r.job_id
+        s.commit()
+    done_now = resume_after_reviews(job_id) if cluster_closed else False
+    return {"ok": True, "cluster_closed": cluster_closed, "job_done": done_now}

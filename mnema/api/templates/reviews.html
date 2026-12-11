@@ -17,8 +17,13 @@
       <button type="submit">Да, это {{ cand.employee_name }}</button>
     </form>
     <form class="mt-md" onsubmit="return createFor({{ r.id }})">
-      Нет — создать новый профиль: <input placeholder="ФИО" id="name_{{ r.id }}" required>
-      <button type="submit">Создать</button>
+      Или выберите другого сотрудника из реестра / создайте нового:
+      <select id="sel_{{ r.id }}">
+        <option value="">— создать нового: </option>
+        {% for p in profiles %}<option value="{{ p.id }}">{{ p.employee_name }}</option>{% endfor %}
+      </select>
+      <input placeholder="ФИО нового (если нет выше)" id="name_{{ r.id }}">
+      <button type="submit">Применить</button>
     </form>
   {% else %}
     <p>Голос не опознан{% if r.similarity %}, лучшее сходство {{ sim_pct }}% (ниже порога){% endif %}. Выберите сотрудника или создайте профиль:</p>

@@ -819,6 +819,29 @@ def test_reviews_page_shows_voiceprint_candidate(client):
     assert "51%" in html
 
 
+def test_reviews_candidate_card_still_offers_registry_dropdown(client):
+    """Регресс: при найденном кандидате из карточки пропадал выбор
+    существующего сотрудника — оставались только «Да, это он» и создание
+    нового профиля. Реестр должен быть доступен всегда."""
+    import re
+    from mnema.core.db import get_session
+    from mnema.core.models import ReviewRequest, VoiceProfile
+    jid = client.post("/api/jobs", json={"meeting_id": "810810813"}).json()["id"]
+    with get_session() as s:
+        cand = VoiceProfile(employee_name="Бородин Александр Владимирович",
+                            embedding=[1.0, 0.0])
+        other = VoiceProfile(employee_name="Петров Пётр Петрович")
+        s.add_all([cand, other])
+        s.flush()
+        s.add(ReviewRequest(job_id=jid, cluster_label="SPEAKER_00",
+                            candidate_profile_id=cand.id, similarity=0.50))
+        s.commit()
+    html = client.get("/reviews").text
+    assert "Да, это Бородин Александр Владимирович" in html
+    option_names = re.findall(r'<option value="\d+">([^<]+)</option>', html)
+    assert "Петров Пётр Петрович" in option_names
+
+
 def test_reviews_page_shows_best_similarity_without_candidate(client):
     """Ниже порога hint кандидата нет, но лучшее сходство показываем."""
     from mnema.core.db import get_session

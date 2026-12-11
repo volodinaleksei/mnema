@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% from "_macros.html" import badge %}
+{% set MONTHS = ['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'] %}
+{% set DOWS = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'] %}
+{% macro sched_date(d) -%}{{ d.day }} {{ MONTHS[d.month - 1] }} {{ d.year }}{%- endmacro %}
+{% macro day_url(d, w) -%}/schedule?day={{ d.isoformat() }}&week={{ w.isoformat() }}{%- endmacro %}
+{% block title %}Расписание · Mnema{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h2>Расписание</h2>
+  <div class="form-row">
+    <a class="btn" href="/jobs">Все встречи</a>
+    {% if not view.is_today %}<a class="btn" href="/schedule">Сегодня</a>{% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <div class="sched-day-head">
+    <a class="icon-btn" href="/schedule?day={{ view.prev_day.isoformat() }}&week={{ view.week_start.isoformat() }}"
+       title="Предыдущий день" aria-label="Предыдущий день">‹</a>
+    <div class="sched-day-title">
+      <strong>{{ sched_date(view.selected) }}</strong>
+      <span class="muted">{{ DOWS[view.selected.weekday()] }}{% if view.is_today %} · сегодня{% endif %}
+        · {{ view.day_items|length }} {{ plural_ru(view.day_items|length, 'встреча', 'встречи', 'встреч') }}{% if view.day_scheduled %}, из них {{ view.day_scheduled }} запланировано{% endif %}</span>
+    </div>
+    <a class="icon-btn" href="/schedule?day={{ view.next_day.isoformat() }}&week={{ view.week_start.isoformat() }}"
+       title="Следующий день" aria-label="Следующий день">›</a>
+  </div>
+  {% if view.day_items %}
+  <div class="sched-strip" id="schedStrip" role="list" tabindex="0" aria-label="Встречи за {{ sched_date(view.selected) }}">
+    {% for it in view.day_items %}
+    <a class="sched-chip st-{{ it.status }}" href="/jobs/{{ it.id }}" role="listitem"
+       title="{{ it.topic or 'Без темы' }} · {{ it.status }}">
+      <span class="sched-chip-time">
+        {{ it.start_l|hm }}{% if it.end_l %}<span class="sched-chip-dash">–</span>{{ it.end_l|hm }}{% if it.estimated_end %}*{% endif %}{% endif %}
+      </span>
+      <span class="sched-chip-topic">{{ it.topic or 'Встреча #' ~ it.id }}</span>
+      <span class="sched-chip-foot">
+        {{ badge(it.status) }}
+        {% if it.source == 'upload' %}<span class="badge upload">Архив</span>{% endif %}
+      </span>
+    </a>
+    {% endfor %}
+  </div>
+  <p class="muted mt-md">Прокручивайте полоску колесом или стрелками ←/→.
+    {% if view.day_items and view.day_items[0].end_l %}Время окончания с <code>*</code> — плановое: встреча уже шла и могла закончиться раньше или позже.{% endif %}</p>
+  {% else %}
+  <div class="empty">
+    <span class="empty-title">На этот день встреч нет</span>
+    <span class="empty-hint">Выберите другой день в календаре ниже или запланируйте встречу.</span>
+    <a class="btn btn-primary" href="/jobs">Запланировать встречу</a>
+  </div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <div class="sched-day-head">
+    <a class="icon-btn" href="/schedule?week={{ view.prev_week.isoformat() }}&day={{ view.prev_week_day.isoformat() }}"
+       title="Предыдущая неделя" aria-label="Предыдущая неделя">‹</a>
+    <div class="sched-day-title">
+      <strong>{{ sched_date(view.week_start) }} — {{ sched_date(view.week_end) }}</strong>
+      <span class="muted">неделя · {{ view.week_count }} {{ plural_ru(view.week_count, 'встреча', 'встречи', 'встреч') }}</span>
+    </div>
+    <a class="icon-btn" href="/schedule?week={{ view.next_week.isoformat() }}&day={{ view.next_week_day.isoformat() }}"
+       title="Следующая неделя" aria-label="Следующая неделя">›</a>
+  </div>
+  <div class="sched-grid">
+    {% for cell in view.grid %}
+    <div class="sched-cell{{ ' is-today' if cell.is_today }}{{ ' is-selected' if cell.is_selected }}{{ ' is-weekend' if cell.date.weekday() >= 5 }}">
+      <a class="sched-cell-head" href="/schedule?day={{ cell.date.isoformat() }}&week={{ view.week_start.isoformat() }}"
+         title="Показать встречи за {{ sched_date(cell.date) }}">
+        <span class="sched-cell-dow">{{ DOWS[loop.index0] }}</span>
+        <span class="sched-cell-num{% if cell.is_today %} today{% endif %}">{{ cell.date.day }}</span>
+        {% if cell.count %}<span class="sched-cell-count">{{ cell.count }}</span>{% endif %}
+      </a>
+      <div class="sched-cell-body">
+        {% for it in cell.evs %}
+        <a class="sched-event st-{{ it.status }}" href="/jobs/{{ it.id }}"
+           title="{{ it.topic or 'Без темы' }} · {{ it.start_l|hm }}{% if it.end_l %}–{{ it.end_l|hm }}{% endif %} · {{ it.status }}">
+          <span class="sched-event-time">{{ it.start_l|hm }}</span>
+          <span class="sched-event-topic">{{ it.topic or 'Встреча #' ~ it.id }}</span>
+        </a>
+        {% endfor %}
+        {% if cell.more %}
+        <a class="sched-more" href="/schedule?day={{ cell.date.isoformat() }}&week={{ view.week_start.isoformat() }}">ещё {{ cell.more }}</a>
+        {% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  <p class="muted mt-md">Клик по числу — встречи этого дня в полоске сверху, клик по встрече — её карточка.
+    Отменённые встречи на календарь не выносятся.</p>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function(){
+  var strip=document.getElementById('schedStrip');
+  if(!strip) return;
+  strip.addEventListener('wheel',function(e){
+    if(Math.abs(e.deltaY)>Math.abs(e.deltaX)){ strip.scrollLeft+=e.deltaY; e.preventDefault(); }
+  },{passive:false});
+  // стрелки листают полоску, только когда она в фокусе (иначе не мешаем
+  // прокрутке страницы и вводу в полях)
+  strip.addEventListener('keydown',function(e){
+    if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight') return;
+    strip.scrollLeft+=(e.key==='ArrowRight'?1:-1)*Math.max(160,strip.clientWidth*0.6);
+    e.preventDefault();
+  });
+})();
+</script>
+{% endblock %}

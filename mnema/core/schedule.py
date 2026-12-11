@@ -1,0 +1,166 @@
+"""Расписание (WEB «Работа → Расписание»): границы дня/недели в поясе APP_TZ,
+выборка встреч на интервал и группировка по дням.
+
+Времена хранятся в UTC; всё сопоставление с календарными днями — только в
+локальном поясе оператора (APP_TZ), иначе вечерняя встреча попала бы в
+«вчерашний» день. Часовые границы — aware datetime, чтобы одинаково работать
+и с SQLite, и с Postgres (DateTime(timezone=True)).
+
+Чистые функции (без БД) экспортируются и покрываются tests/test_schedule.py.
+"""
+from __future__ import annotations
+
+import datetime as dt
+from collections import defaultdict
+from dataclasses import dataclass
+
+from sqlalchemy import select
+
+from .db import get_session
+from .models import Job
+from .tz import app_tz, to_local
+
+# отменённые встречи на календарь не выносим (их нет ни в плане, ни в факте);
+# failed остаётся: сорвавшийся запуск или сбой обработки — сигнал оператору
+HIDDEN_STATUSES = frozenset({"cancelled"})
+# максимум чипов в ячейке недельной сетки (остальное — «+N ещё»)
+CELL_MAX = 3
+
+
+def parse_iso_date(value: str | None) -> dt.date | None:
+    """`?day=YYYY-MM-DD` из query -> date; пустое/битое -> None."""
+    if not value:
+        return None
+    try:
+        return dt.date.fromisoformat(str(value).strip())
+    except ValueError:
+        return None
+
+
+def today_local(now: dt.datetime | None = None) -> dt.date:
+    ref = now if now is not None else dt.datetime.now(dt.timezone.utc)
+    return to_local(ref).date()
+
+
+def week_bounds(monday: dt.date) -> tuple[dt.datetime, dt.datetime]:
+    """[пн 00:00, пн+7 00:00) локального пояса как aware UTC-границы."""
+    tz = app_tz()
+    start = dt.datetime.combine(monday, dt.time.min, tzinfo=tz)
+    return start.astimezone(dt.timezone.utc), (
+        start + dt.timedelta(days=7)).astimezone(dt.timezone.utc)
+
+
+def day_bounds(day: dt.date) -> tuple[dt.datetime, dt.datetime]:
+    tz = app_tz()
+    start = dt.datetime.combine(day, dt.time.min, tzinfo=tz)
+    return start.astimezone(dt.timezone.utc), (
+        start + dt.timedelta(days=1)).astimezone(dt.timezone.utc)
+
+
+def _estimates_end(job) -> bool:
+    """end_at не факт, а план: встреча уже началась/завершилась — конец мог
+    сдвинуться (бот ждёт тишины, дедлайн duration_max_min)."""
+    return job.status not in ("scheduled", "launching", "uploading")
+
+
+def item_from_job(job, day: dt.date | None = None) -> dict:
+    start_l = to_local(job.start_at)
+    end_l = to_local(job.end_at)
+    return {
+        "id": job.id,
+        "topic": job.topic or "",
+        "status": job.status,
+        "source": job.source,
+        "start_l": start_l,
+        "end_l": end_l,
+        "estimated_end": _estimates_end(job),
+        "day": (day or (start_l.date() if start_l else None)),
+    }
+
+
+def _row_to_item(row) -> dict:
+    start_at, end_at, job_id, status, topic, source = row
+    start_l = to_local(start_at)
+    return {
+        "id": job_id,
+        "topic": topic or "",
+        "status": status,
+        "source": source,
+        "start_l": start_l,
+        "end_l": to_local(end_at),
+        "estimated_end": status not in ("scheduled", "launching", "uploading"),
+        "day": start_l.date(),
+    }
+
+
+def fetch_week(monday: dt.date):
+    """Встречи с известным временем начала, стартующие в [пн, пн+7), без
+    отменённых; по времени начала (None — в конце)."""
+    start_utc, end_utc = week_bounds(monday)
+    with get_session() as s:
+        rows = s.execute(
+            select(Job.start_at, Job.end_at, Job.id, Job.status, Job.topic,
+                   Job.source)
+            .where(Job.start_at.is_not(None),
+                   Job.start_at >= start_utc,
+                   Job.start_at < end_utc,
+                   Job.status.notin_(tuple(HIDDEN_STATUSES)))
+            .order_by(Job.start_at.asc(), Job.id.asc())
+        ).all()
+    return [_row_to_item(r) for r in rows]
+
+
+def group_by_day(items: list[dict]) -> dict[dt.date, list[dict]]:
+    grouped: dict[dt.date, list[dict]] = defaultdict(list)
+    for it in items:
+        if it.get("day") is not None:
+            grouped[it["day"]].append(it)
+    return dict(grouped)
+
+
+def plural_ru(n: int, one: str, few: str, many: str) -> str:
+    """Русская плюрализация числительных: 1 встреча, 2 встречи, 5 встреч."""
+    n100, n10 = abs(n) % 100, abs(n) % 10
+    if 11 <= n100 <= 14 or n10 == 0 or n10 >= 5:
+        return many
+    if n10 == 1:
+        return one
+    return few
+
+
+def build_view(items: list[dict], selected: dt.date,
+               week_start: dt.date, today: dt.date,
+               cell_max: int = CELL_MAX) -> dict:
+    """Готовая к рендеру картина недели: полоска выбранного дня + 7 ячеек."""
+    by_day = group_by_day(items)
+    week_dates = [week_start + dt.timedelta(days=i) for i in range(7)]
+    day_items = sorted(by_day.get(selected, []),
+                       key=lambda it: (it["start_l"], it["id"]))
+    grid = []
+    for d in week_dates:
+        di = sorted(by_day.get(d, []), key=lambda it: (it["start_l"], it["id"]))
+        grid.append({
+            "date": d, "evs": di[:cell_max],
+            "more": max(0, len(di) - cell_max),
+            "count": len(di),
+            "is_today": d == today,
+            "is_selected": d == selected,
+        })
+    return {
+        "selected": selected,
+        "prev_day": selected - dt.timedelta(days=1),
+        "next_day": selected + dt.timedelta(days=1),
+        "week_start": week_start,
+        "prev_week": week_start - dt.timedelta(days=7),
+        "next_week": week_start + dt.timedelta(days=7),
+        # тот же день недели, что выбран, но в соседних неделях (для ссылки)
+        "prev_week_day": selected - dt.timedelta(days=7),
+        "next_week_day": selected + dt.timedelta(days=7),
+        "week_end": week_start + dt.timedelta(days=6),
+        "today": today,
+        "is_today": selected == today,
+        "day_items": day_items,
+        "day_scheduled": sum(1 for it in day_items if it["status"] == "scheduled"),
+        "grid": grid,
+        "week_count": len(items),
+    }

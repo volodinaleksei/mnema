@@ -90,6 +90,8 @@ templates.env.filters["msk_sec"] = lambda v: fmt_local(v, "%d.%m.%Y %H:%M:%S")
 templates.env.filters["human_size"] = human_size
 templates.env.filters["dt_local"] = lambda v: (
     fmt_local(v, "%Y-%m-%dT%H:%M") if v else "")
+templates.env.filters["hm"] = lambda v: (
+    fmt_local(v, "%H:%M") if v else "")
 
 
 def stats_text(stats: dict | None) -> str:
@@ -110,6 +112,8 @@ def stats_text(stats: dict | None) -> str:
 templates.env.globals["stats_text"] = stats_text
 templates.env.globals["app_tz_label"] = app_tz_label
 templates.env.globals["local_utc_offset"] = local_utc_offset
+from ..core.schedule import plural_ru  # noqa: E402
+templates.env.globals["plural_ru"] = plural_ru
 # Человеко-читаемые причины сбоев и рекомендации (общие с письмами уведомлений).
 from ..core.email_render import action_ru, reason_ru
 templates.env.globals["reason_ru"] = reason_ru

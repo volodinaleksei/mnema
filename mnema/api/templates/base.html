@@ -324,6 +324,62 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor
   opacity:0;pointer-events:none}
 .settings-errors{border-left:4px solid var(--err);color:var(--err)}
 .settings-ok{border-left:4px solid var(--ok)}
+/* ---- расписание: полоска дня + недельная сетка ---- */
+.sched-day-head{display:flex;align-items:center;justify-content:space-between;gap:.6rem;margin-bottom:.7rem}
+.sched-day-head .icon-btn{font-size:1.2rem;padding:.2rem .7rem}
+.sched-day-title{display:flex;flex-direction:column;align-items:center;gap:.1rem;text-align:center;min-width:0}
+.sched-day-title strong{font-size:1.05rem}
+.sched-strip{display:flex;gap:.55rem;overflow-x:auto;padding:.35rem .1rem .55rem;
+  scroll-behavior:smooth;scrollbar-width:thin}
+.sched-strip:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:.6rem}
+.sched-chip{flex:0 0 15rem;display:flex;flex-direction:column;gap:.35rem;padding:.6rem .75rem;
+  border:1px solid var(--border);border-left:4px solid var(--neutral);border-radius:.7rem;
+  background:var(--bg-elev);color:var(--text);transition:border-color .15s,background .15s}
+.sched-chip:hover{text-decoration:none;border-color:var(--accent);background:var(--bg-hover)}
+.sched-chip-time{font-weight:700;font-size:1rem;font-variant-numeric:tabular-nums}
+.sched-chip-dash{color:var(--text-faint);margin:0 .15rem}
+.sched-chip-topic{font-size:.88rem;color:var(--text-muted);overflow:hidden;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.sched-chip-foot{display:flex;gap:.3rem;flex-wrap:wrap}
+.sched-strip .st-scheduled,.sched-grid .st-scheduled{border-left-color:var(--neutral)}
+.sched-strip .st-launching,.sched-strip .st-processing,
+.sched-grid .st-launching,.sched-grid .st-processing{border-left-color:var(--info)}
+.sched-strip .st-recording,.sched-grid .st-recording{border-left-color:var(--err)}
+.sched-strip .st-awaiting_review,.sched-strip .st-awaiting_llm,
+.sched-grid .st-awaiting_review,.sched-grid .st-awaiting_llm{border-left-color:var(--warn)}
+.sched-strip .st-done,.sched-grid .st-done{border-left-color:var(--ok)}
+.sched-strip .st-uploading,.sched-grid .st-uploading{border-left-color:var(--purple)}
+.sched-strip .st-failed,.sched-grid .st-failed{border-left-color:var(--err)}
+.sched-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:.4rem;overflow-x:auto}
+.sched-cell{border:1px solid var(--border-soft);border-radius:.7rem;background:var(--bg-elev);
+  min-height:9.5rem;display:flex;flex-direction:column;min-width:0}
+.sched-cell.is-weekend{background:var(--bg-card)}
+.sched-cell.is-today{border-color:var(--accent)}
+.sched-cell.is-selected{box-shadow:inset 0 0 0 1px var(--accent)}
+.sched-cell-head{display:flex;align-items:baseline;gap:.4rem;padding:.4rem .55rem;
+  border-bottom:1px solid var(--border-soft);color:var(--text-muted)}
+.sched-cell-head:hover{text-decoration:none;background:var(--bg-hover);color:var(--text);
+  border-radius:.6rem .6rem 0 0}
+.sched-cell-dow{font-size:.72rem;text-transform:uppercase;letter-spacing:.05em}
+.sched-cell-num{font-weight:650;font-variant-numeric:tabular-nums}
+.sched-cell-num.today{color:#fff;background:var(--accent);border-radius:50%;
+  width:1.5rem;height:1.5rem;display:inline-flex;align-items:center;justify-content:center}
+.sched-cell-count{margin-left:auto;background:var(--accent-soft);color:var(--accent);
+  border-radius:2rem;font-size:.72rem;font-weight:700;padding:0 .42rem;line-height:1.3rem}
+.sched-cell-body{display:flex;flex-direction:column;gap:.25rem;padding:.35rem .45rem;
+  overflow:hidden;flex:1}
+.sched-event{display:flex;gap:.4rem;align-items:baseline;font-size:.8rem;padding:.22rem .45rem;
+  border-left:3px solid var(--neutral);border-radius:.4rem;background:var(--bg-card);
+  color:var(--text);min-width:0}
+.sched-event:hover{text-decoration:none;background:var(--bg-hover);border-color:var(--accent);
+  border-left-color:inherit}
+.sched-event-time{font-weight:650;font-variant-numeric:tabular-nums;flex:0 0 auto}
+.sched-event-topic{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-muted)}
+.sched-more{font-size:.76rem;color:var(--accent);padding:.1rem .45rem}
+@media (max-width:900px){
+  .sched-grid{grid-template-columns:repeat(7,minmax(8.5rem,1fr))}
+  .sched-chip{flex-basis:13rem}
+}
 </style>
 </head>
 <body>
@@ -343,6 +399,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor
       <div class="nav-group">Обзор</div>
       <a href="/" class="{{ 'active' if path == '/' }}"{% if path == '/' %} aria-current="page"{% endif %}>Панель управления</a>
       <div class="nav-group">Работа</div>
+      <a href="/schedule" class="{{ 'active' if path.startswith('/schedule') }}"{% if path.startswith('/schedule') %} aria-current="page"{% endif %}>Расписание</a>
       <a href="/jobs" class="{{ 'active' if path.startswith('/jobs') }}"{% if path.startswith('/jobs') %} aria-current="page"{% endif %}>Встречи{% if badges.active %}<span class="nav-count live" title="Активная запись">{{ badges.active }}</span>{% endif %}</a>
       <a href="/protocols" class="{{ 'active' if path.startswith('/protocols') }}"{% if path.startswith('/protocols') %} aria-current="page"{% endif %}>Протоколы</a>
       <a href="/reviews" class="{{ 'active' if path.startswith('/reviews') }}"{% if path.startswith('/reviews') %} aria-current="page"{% endif %}>Уточнения{% if badges.reviews %}<span class="nav-count" title="Ожидают уточнения">{{ badges.reviews }}</span>{% endif %}</a>

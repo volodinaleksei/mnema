@@ -121,6 +121,29 @@ def _status_counts() -> dict:
         return dict(rows)
 
 
+@router.get("/schedule", response_class=HTMLResponse)
+def web_schedule(request: Request, day: str | None = None,
+                 week: str | None = None):
+    """Работа → Расписание: полоска встреч выбранного дня + недельная сетка.
+
+    `?day=YYYY-MM-DD` — выбранный день (неделя показывается от его понедельника);
+    `?week=YYYY-MM-DD` — понедельник другой недели (день тогда — сам понедельник).
+    Битые даты молча откатываются к сегодня.
+    """
+    from ..core.schedule import (build_view, fetch_week, parse_iso_date,
+                                 today_local)
+    today = today_local()
+    selected = parse_iso_date(day) or today
+    monday = parse_iso_date(week) or (selected - dt.timedelta(
+        days=selected.weekday()))
+    if (monday - today).days > 370 or (today - monday).days > 370:
+        monday, selected = today, today
+    items = fetch_week(monday)
+    return templates.TemplateResponse(request, "schedule.html", {
+        "request": request,
+        "view": build_view(items, selected, monday, today)})
+
+
 @router.get("/jobs", response_class=HTMLResponse)
 def web_jobs(request: Request, status: str | None = None, error: str | None = None):
     with get_session() as s:

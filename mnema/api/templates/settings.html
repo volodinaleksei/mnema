@@ -44,7 +44,7 @@
 } %}
 
 {% for g in data.groups %}
-<details class="settings-group" {% if loop.index <= 3 %}open{% endif %}>
+<details class="settings-group">
   <summary>{{ g["title"] }} <span class="muted">({{ g["keys"]|length }})</span></summary>
   <div class="table-wrap">
   <table class="settings-table">

@@ -201,7 +201,7 @@ def _token_ok(request: Request) -> bool:
 _INTERNAL_PATH_RE = re.compile(
     r"^/api/jobs/\d+/(?:join-info|events|status|finished|confirm-end)$"
     r"|^/api/alert$"
-    r"|^/api/internal/ui-ai/(?:decide|observe)$")
+    r"|^/api/internal/ui-ai/(?:decide|observe|config)$")
 
 
 def _internal_token_configured() -> bool:

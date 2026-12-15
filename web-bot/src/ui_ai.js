@@ -336,6 +336,64 @@ async function fillCandidate(page, candidate, value) {
   }
 }
 
+// Настройки AI-контроля живут в веб-интерфейсе (settings overlay в API).
+// web-bot получает эффективные значения с коротким кэшем, чтобы переключатели
+// и лимиты применялись без перезапуска контейнера; при недоступности API
+// используется локальный env (cfg).
+export const UI_AI_CONFIG_TTL_MS = 5000;
+let uiAiConfigCache = { at: 0, remote: null };
+
+export function resetUiAiConfigCache() {
+  uiAiConfigCache = { at: 0, remote: null };
+}
+
+function pickRemote(value, fallback) {
+  return value === undefined || value === null ? fallback : value;
+}
+
+export function mergeUiAiConfig(localCfg, remote) {
+  const base = localCfg || {};
+  const out = {
+    ...base,
+    uiAiFallback: pickRemote(remote?.fallback, base.uiAiFallback ?? true),
+    uiAiVerify: pickRemote(remote?.verify, base.uiAiVerify ?? false),
+    uiAiVision: pickRemote(remote?.vision, base.uiAiVision ?? false),
+    uiAiTimeoutS: pickRemote(remote?.timeout_s, base.uiAiTimeoutS ?? 8),
+    uiAiMaxAttempts: pickRemote(remote?.max_attempts, base.uiAiMaxAttempts ?? 2),
+    uiAiMaxImages: pickRemote(remote?.max_images, base.uiAiMaxImages ?? 4),
+  };
+  out.uiAiFallback = !!out.uiAiFallback;
+  out.uiAiVerify = !!out.uiAiVerify;
+  out.uiAiVision = !!out.uiAiVision;
+  const timeout = Number(out.uiAiTimeoutS);
+  out.uiAiTimeoutS = Number.isFinite(timeout) ? Math.max(1, timeout) : 8;
+  const attempts = Number(out.uiAiMaxAttempts);
+  out.uiAiMaxAttempts = Number.isFinite(attempts) ? Math.max(0, Math.trunc(attempts)) : 2;
+  const images = Number(out.uiAiMaxImages);
+  out.uiAiMaxImages = Number.isFinite(images) ? Math.max(0, Math.trunc(images)) : 4;
+  return out;
+}
+
+export async function resolveUiAiConfig(cfg) {
+  if (!cfg) return cfg;
+  const now = Date.now();
+  if (uiAiConfigCache.at && now - uiAiConfigCache.at < UI_AI_CONFIG_TTL_MS) {
+    return mergeUiAiConfig(cfg, uiAiConfigCache.remote);
+  }
+  let remote = null;
+  try {
+    const api = process.env.API_URL || "http://api:8000";
+    const r = await fetch(`${api}/api/internal/ui-ai/config`, {
+      method: "GET",
+      headers: apiHeaders(""),
+      signal: AbortSignal.timeout(1500),
+    });
+    if (r && r.ok) remote = await r.json().catch(() => null);
+  } catch { /* API недоступен — остаёмся на env-настройках */ }
+  uiAiConfigCache = { at: Date.now(), remote };
+  return mergeUiAiConfig(cfg, remote);
+}
+
 function internalApiTimeoutMs(cfg) {
   // Не ограничиваем общим apiTimeoutMs(): серверный бюджет UI_AI_TIMEOUT_S
   // покрывает vision+text вместе, а +2 с нужны на приём ответа.
@@ -378,10 +436,11 @@ async function screenshotPayload(page) {
 // реально дала вердикт; при недоступности LLM/API вызывающий код продолжает
 // стандартный путь (skipped/ok=true), чтобы не блокировать запись.
 export async function aiUiObserve(page, cfg, opts, onEvent = () => {}) {
-  if (!cfg || !cfg.uiAiFallback || cfg.uiAiVerify === false) {
+  const conf = await resolveUiAiConfig(cfg);
+  if (!conf || !conf.uiAiFallback || conf.uiAiVerify === false) {
     return { ok: true, skipped: true, checked: false, reason: "disabled" };
   }
-  if (!cfg.uiAiVision) {
+  if (!conf.uiAiVision) {
     return { ok: true, skipped: true, checked: false, reason: "vision_disabled" };
   }
   const { expectation, domHints = "" } = opts || {};
@@ -396,7 +455,7 @@ export async function aiUiObserve(page, cfg, opts, onEvent = () => {}) {
       method: "POST",
       headers: apiHeaders("application/json"),
       body: JSON.stringify({ expectation, dom_hints: domHints, images }),
-      signal: AbortSignal.timeout(internalApiTimeoutMs(cfg)),
+      signal: AbortSignal.timeout(internalApiTimeoutMs(conf)),
     });
   } catch (e) {
     onEvent("ai_ui_observe", `${expectation}: проверка недоступна (${e.message || "network"})`);
@@ -416,9 +475,9 @@ export async function aiUiObserve(page, cfg, opts, onEvent = () => {}) {
     return { ...res, ok: true, checked: false };
   }
   const ok = !!res.ok;
-  const conf = res.confidence != null ? ` conf=${Number(res.confidence).toFixed(2)}` : "";
+  const confText = res.confidence != null ? ` conf=${Number(res.confidence).toFixed(2)}` : "";
   onEvent("ai_ui_observe",
-    `${expectation}: ${ok ? "ОК" : "НЕ ОК"} state=${res.state || "unknown"}${conf}` +
+    `${expectation}: ${ok ? "ОК" : "НЕ ОК"} state=${res.state || "unknown"}${confText}` +
     (res.reason ? ` — ${String(res.reason).slice(0, 160)}` : ""));
   return { ...res, ok, checked: true };
 }
@@ -428,9 +487,10 @@ export async function aiUiObserve(page, cfg, opts, onEvent = () => {}) {
 // одна попытка на вызов: внешний цикл считает отказы до 3; недоступность
 // проверки не блокирует запись).
 export async function aiConfirmJoined(page, cfg, onEvent = () => {}, attempts = 1) {
-  if (!cfg || !cfg.uiAiFallback || cfg.uiAiVerify === false) return true;
+  const conf = await resolveUiAiConfig(cfg);
+  if (!conf || !conf.uiAiFallback || conf.uiAiVerify === false) return true;
   for (let i = 0; i < Math.max(1, attempts); i++) {
-    const r = await aiUiObserve(page, cfg, { expectation: "joined" }, onEvent);
+    const r = await aiUiObserve(page, conf, { expectation: "joined" }, onEvent);
     if (!r.checked || r.ok) return true;
     if (i + 1 < attempts) await page.waitForTimeout(2000);
   }
@@ -441,8 +501,9 @@ export async function aiConfirmJoined(page, cfg, onEvent = () => {}, attempts = 
 // реально привело к нужному состоянию; без verify успешный клик считается
 // выполненным (вызывающий код всё равно переклассифицирует страницу сам).
 export async function aiUiFallback(page, cfg, opts, onEvent = () => {}, verify = null) {
-  if (!cfg || !cfg.uiAiFallback) return false;
-  const attempts = cfg.uiAiMaxAttempts ?? 2;
+  const conf = await resolveUiAiConfig(cfg);
+  if (!conf || !conf.uiAiFallback) return false;
+  const attempts = conf.uiAiMaxAttempts ?? 2;
   if (!(attempts > 0)) return false;
   const { scene, goal, value = null } = opts || {};
   if (!GOAL_ALLOW[goal]) return false;
@@ -455,12 +516,12 @@ export async function aiUiFallback(page, cfg, opts, onEvent = () => {}, verify =
       // Нет ни одного кандидата, подходящего под цель/white-list: не тратим
       // скриншоты и запрос к модели (и не показываем приватный экран зря).
       if (!cands.some((c) => goalAllows(goal, c))) return false;
-      const images = cfg.uiAiVision
-        ? await captureUiImages(page, cands, goal, cfg.uiAiMaxImages ?? 4)
+      const images = conf.uiAiVision
+        ? await captureUiImages(page, cands, goal, conf.uiAiMaxImages ?? 4)
         : [];
       const clickCands = cands;
       const decision = await requestDecision(
-        cfg, scene, goal, clickCands, images, value);
+        conf, scene, goal, clickCands, images, value);
       const check = validateDecision(decision, clickCands, goal, value);
       if (!check.ok) {
         onEvent("ai_ui_action",

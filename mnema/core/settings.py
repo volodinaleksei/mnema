@@ -135,6 +135,32 @@ SPECS: tuple[Spec, ...] = (
     _s("LLM_LOCK_POLL_S", "llm", "float", label="Опрос LLM-замка, с",
        minimum=0.01),
 
+    # --- AI-контроль браузера (web-bot) --------------------------------
+    _s("UI_AI_FALLBACK", "llm", "bool",
+       label="LLM-контроль кнопок в браузере (AI fallback)",
+       help="Детерминированные правила остаются основными; LLM подключается "
+            "при сбое поиска элемента или для визуальной проверки"),
+    _s("UI_AI_VERIFY", "llm", "bool",
+       label="Визуально проверять экраны (pre-join и вход)",
+       help="Требует UI_AI_VISION=1; скриншоты уходят на LLM_BASE_URL"),
+    _s("UI_AI_VISION", "llm", "bool",
+       label="Передавать скриншоты vision-модели",
+       help="Выключено — только DOM-кандидаты текстом (без скриншотов)"),
+    _s("UI_AI_MODEL", "llm", label="Модель AI-контроля",
+       allow_empty=True,
+       help="Пусто — используется LLM_MODEL"),
+    _s("UI_AI_VISION_MODEL", "llm", label="Vision-модель AI-контроля",
+       allow_empty=True,
+       help="Пусто — UI_AI_MODEL или LLM_MODEL"),
+    _s("UI_AI_TIMEOUT_S", "llm", "float",
+       label="Таймаут AI-решения, с", minimum=1, maximum=60),
+    _s("UI_AI_MAX_ATTEMPTS", "llm", "int",
+       label="Попыток AI-fallback на переход", minimum=0, maximum=10,
+       help="0 — AI-fallback кликов выключен"),
+    _s("UI_AI_MAX_IMAGES", "llm", "int",
+       label="Скриншотов в одном запросе", minimum=0, maximum=8,
+       help="Полный экран с рамками + увеличенные кропы кандидатов"),
+
     # --- ASR -----------------------------------------------------------
     _s("ASR_ENGINE", "asr", "enum", label="Движок ASR",
        choices=("gigastt", "faster-whisper")),

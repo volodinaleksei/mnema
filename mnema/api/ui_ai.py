@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field, StrictInt
 from ..core.llm_client import LLMError
 from ..core.ui_ai import (
     MAX_CANDIDATES, MAX_IMAGE_B64_BYTES, MAX_IMAGES_HARD, MAX_LABEL_CHARS,
-    MAX_VALUE_CHARS, decide_ui_action, observe_ui_screen,
+    MAX_VALUE_CHARS, decide_ui_action, effective_ui_ai_config,
+    observe_ui_screen,
 )
 
 router = APIRouter()
@@ -44,6 +45,12 @@ class UiAiObserveIn(BaseModel):
     dom_hints: str = Field("", max_length=800)
     images: list[UiImageIn] = Field(default_factory=list,
                                     max_length=MAX_IMAGES_HARD)
+
+
+@router.get("/api/internal/ui-ai/config")
+def api_ui_ai_config():
+    """Эффективные настройки AI-контроля для web-bot (env + веб-UI)."""
+    return effective_ui_ai_config()
 
 
 @router.post("/api/internal/ui-ai/decide")

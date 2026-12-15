@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {
   goalAllows, validateDecision, planCrops, normalizeLabel,
   aiUiFallback, aiUiObserve, aiConfirmJoined,
+  mergeUiAiConfig, resolveUiAiConfig, resetUiAiConfigCache,
 } from "../src/ui_ai.js";
 import { loadConfig } from "../src/config.js";
 
@@ -72,13 +73,24 @@ function fakeFrameForCandidates(cands, { onFill } = {}) {
   };
 }
 
-async function withFetchStub(handler, fn) {
+async function withFetchStub(handler, fn, { remoteConfig = null } = {}) {
+  resetUiAiConfigCache();
   const saved = globalThis.fetch;
-  globalThis.fetch = handler;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith("/api/internal/ui-ai/config")) {
+      if (remoteConfig === "error") throw new Error("config unavailable");
+      if (remoteConfig) {
+        return { ok: true, status: 200, json: async () => remoteConfig };
+      }
+      return { ok: false, status: 503, json: async () => ({ detail: "off" }) };
+    }
+    return handler(url, init);
+  };
   try {
     return await fn();
   } finally {
     globalThis.fetch = saved;
+    resetUiAiConfigCache();
   }
 }
 
@@ -336,6 +348,117 @@ test("aiConfirmJoined по умолчанию делает одну попытк
   });
   assert.equal(fetches, 1);
   assert.equal(stats.screenshots, 1);
+});
+
+test("mergeUiAiConfig: значения из веб-UI перекрывают env, пустые — нет", () => {
+  const local = {
+    uiAiFallback: true, uiAiVision: false, uiAiVerify: false,
+    uiAiTimeoutS: 8, uiAiMaxAttempts: 2, uiAiMaxImages: 4,
+  };
+  const merged = mergeUiAiConfig(local, {
+    fallback: false, vision: true, verify: true,
+    timeout_s: 5, max_attempts: 1, max_images: 2,
+  });
+  assert.equal(merged.uiAiFallback, false);
+  assert.equal(merged.uiAiVision, true);
+  assert.equal(merged.uiAiVerify, true);
+  assert.equal(merged.uiAiTimeoutS, 5);
+  assert.equal(merged.uiAiMaxAttempts, 1);
+  assert.equal(merged.uiAiMaxImages, 2);
+
+  const partial = mergeUiAiConfig(local, { vision: true, timeout_s: null });
+  assert.equal(partial.uiAiVision, true);
+  assert.equal(partial.uiAiVerify, false);
+  assert.equal(partial.uiAiTimeoutS, 8);
+});
+
+test("mergeUiAiConfig: некорректные числа клампятся к безопасным", () => {
+  const merged = mergeUiAiConfig({}, {
+    timeout_s: 0, max_attempts: -3, max_images: "abc",
+  });
+  assert.equal(merged.uiAiTimeoutS, 1);
+  assert.equal(merged.uiAiMaxAttempts, 0);
+  assert.equal(merged.uiAiMaxImages, 4);
+});
+
+test("resolveUiAiConfig кэширует ответ API и применяет UI-настройки", async () => {
+  resetUiAiConfigCache();
+  const saved = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async (url) => {
+    calls++;
+    assert.match(String(url), /\/api\/internal\/ui-ai\/config$/);
+    return {
+      ok: true, status: 200,
+      json: async () => ({
+        fallback: false, verify: true, vision: true,
+        timeout_s: 5, max_attempts: 1, max_images: 2,
+      }),
+    };
+  };
+  try {
+    const local = {
+      uiAiFallback: true, uiAiVerify: false, uiAiVision: false,
+      uiAiTimeoutS: 8, uiAiMaxAttempts: 2, uiAiMaxImages: 4,
+    };
+    const c1 = await resolveUiAiConfig(local);
+    assert.equal(c1.uiAiFallback, false);
+    assert.equal(c1.uiAiVerify, true);
+    assert.equal(c1.uiAiVision, true);
+    assert.equal(c1.uiAiTimeoutS, 5);
+    const c2 = await resolveUiAiConfig(local);
+    assert.equal(c2.uiAiMaxImages, 2);
+    assert.equal(calls, 1);
+  } finally {
+    globalThis.fetch = saved;
+    resetUiAiConfigCache();
+  }
+});
+
+test("resolveUiAiConfig при недоступном API откатывается на env", async () => {
+  resetUiAiConfigCache();
+  const local = {
+    uiAiFallback: true, uiAiVerify: false, uiAiVision: false,
+    uiAiTimeoutS: 8, uiAiMaxAttempts: 2, uiAiMaxImages: 4,
+  };
+  const c = await withFetchStub(async () => null, async () => {
+    return await resolveUiAiConfig(local);
+  }, { remoteConfig: "error" });
+  assert.equal(c.uiAiFallback, true);
+  assert.equal(c.uiAiVision, false);
+  assert.equal(c.uiAiTimeoutS, 8);
+});
+
+test("resolved-конфиг из UI включает vision, даже если env его выключает", async () => {
+  const frame = fakeFrameForCandidates([
+    { id: 1, frame: 0, tag: "button", role: "button", label: "Join" },
+  ]);
+  const { page, stats } = fakePage({ frames: [frame], screenshot: () => Buffer.from("png") });
+  const cfg = {
+    uiAiFallback: true, uiAiVision: false, uiAiVerify: false,
+    uiAiMaxAttempts: 1, uiAiMaxImages: 1, uiAiTimeoutS: 8,
+  };
+  let decisionBodies = 0;
+  await withFetchStub(async (url, init) => {
+    if (String(url).endsWith("/api/internal/ui-ai/decide")) {
+      decisionBodies++;
+      assert.equal(JSON.parse(init.body).images.length, 1);
+    }
+    return {
+      ok: true, status: 200,
+      json: async () => ({ action: "click", candidate_id: 1 }),
+    };
+  }, async () => {
+    const ok = await aiUiFallback(page, cfg, {
+      scene: "prejoin", goal: "join_meeting",
+    });
+    assert.equal(ok, true);
+  }, { remoteConfig: {
+    fallback: true, verify: false, vision: true,
+    timeout_s: 8, max_attempts: 1, max_images: 1,
+  }});
+  assert.equal(decisionBodies, 1);
+  assert.ok(stats.screenshots > 0);
 });
 
 test("UI_AI_* конфиг: fallback включён, vision/verify выключены по умолчанию", () => {

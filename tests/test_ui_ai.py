@@ -373,6 +373,43 @@ def test_observe_unknown_expectation_raises(llm_env):
         ui_ai.observe_ui_screen("nonsense", [])
 
 
+def test_effective_config_reflects_env(monkeypatch):
+    monkeypatch.setenv("LLM_BASE_URL", "http://llm.local/v1")
+    monkeypatch.setenv("LLM_MODEL", "base-model")
+    monkeypatch.setenv("UI_AI_FALLBACK", "1")
+    monkeypatch.setenv("UI_AI_VERIFY", "1")
+    monkeypatch.setenv("UI_AI_VISION", "1")
+    monkeypatch.setenv("UI_AI_MODEL", "")
+    monkeypatch.setenv("UI_AI_VISION_MODEL", "vlm-1")
+    monkeypatch.setenv("UI_AI_TIMEOUT_S", "6")
+    monkeypatch.setenv("UI_AI_MAX_ATTEMPTS", "3")
+    monkeypatch.setenv("UI_AI_MAX_IMAGES", "2")
+    cfg = ui_ai.effective_ui_ai_config()
+    assert cfg["fallback"] is True and cfg["verify"] is True
+    assert cfg["vision"] is True
+    assert cfg["timeout_s"] == 6.0
+    assert cfg["max_attempts"] == 3 and cfg["max_images"] == 2
+    assert cfg["model"] == "base-model"
+    assert cfg["vision_model"] == "vlm-1"
+    assert cfg["llm_configured"] is True
+
+
+def test_ui_ai_settings_registered_in_specs_and_validated():
+    from mnema.core import settings
+    for key in ("UI_AI_FALLBACK", "UI_AI_VERIFY", "UI_AI_VISION",
+                "UI_AI_MODEL", "UI_AI_VISION_MODEL", "UI_AI_TIMEOUT_S",
+                "UI_AI_MAX_ATTEMPTS", "UI_AI_MAX_IMAGES"):
+        spec = settings.SPEC_INDEX[key]
+        assert spec.group == "llm"
+        assert spec.reload == "hot"
+    assert settings.normalize(settings.SPEC_INDEX["UI_AI_FALLBACK"], "on") == "1"
+    assert settings.normalize(settings.SPEC_INDEX["UI_AI_VISION"], "off") == "0"
+    with pytest.raises(ValueError):
+        settings.normalize(settings.SPEC_INDEX["UI_AI_TIMEOUT_S"], "0")
+    with pytest.raises(ValueError):
+        settings.normalize(settings.SPEC_INDEX["UI_AI_MAX_IMAGES"], "9")
+
+
 # --- API-роуты (внутренняя авторизация + ошибки) ---------------------------
 
 @pytest.fixture()
@@ -408,6 +445,52 @@ def test_internal_ui_ai_route_auth_and_not_configured(client, monkeypatch):
     assert r.status_code == 200
     assert r.json()["action"] == "none"
     assert r.json()["reason"] == "llm_not_configured"
+
+
+def test_internal_ui_ai_config_route_auth_and_web_overlay(client, monkeypatch):
+    from mnema.core import settings
+    monkeypatch.setenv("API_TOKEN", "operator-token")
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "internal-token")
+    monkeypatch.setenv("LLM_BASE_URL", "http://llm.local/v1")
+    monkeypatch.setenv("LLM_MODEL", "base-model")
+    monkeypatch.setenv("UI_AI_FALLBACK", "1")
+    monkeypatch.setenv("UI_AI_VISION", "0")
+    monkeypatch.setenv("UI_AI_VERIFY", "0")
+    r = client.get("/api/internal/ui-ai/config")
+    assert r.status_code == 401
+    r = client.get("/api/internal/ui-ai/config",
+                   headers={"X-API-Key": "operator-token"})
+    assert r.status_code == 401
+    r = client.get("/api/internal/ui-ai/config",
+                   headers={"X-API-Key": "internal-token"})
+    assert r.status_code == 200
+    first = r.json()
+    assert first["fallback"] is True and first["vision"] is False
+    assert first["verify"] is False
+    assert first["model"] == "base-model"
+    assert first["llm_configured"] is True
+
+    settings.apply(values={
+        "UI_AI_FALLBACK": "0",
+        "UI_AI_VISION": "1",
+        "UI_AI_VERIFY": "1",
+        "UI_AI_MODEL": "ui-model",
+        "UI_AI_VISION_MODEL": "ui-vision",
+        "UI_AI_TIMEOUT_S": "5",
+        "UI_AI_MAX_ATTEMPTS": "1",
+        "UI_AI_MAX_IMAGES": "2",
+    }, actor="test")
+    settings.refresh()
+    r2 = client.get("/api/internal/ui-ai/config",
+                    headers={"X-API-Key": "internal-token"})
+    assert r2.status_code == 200
+    second = r2.json()
+    assert second["fallback"] is False
+    assert second["vision"] is True and second["verify"] is True
+    assert second["model"] == "ui-model"
+    assert second["vision_model"] == "ui-vision"
+    assert second["timeout_s"] == 5.0
+    assert second["max_attempts"] == 1 and second["max_images"] == 2
 
 
 def test_internal_ui_ai_route_validation_and_llm_error(client, monkeypatch):

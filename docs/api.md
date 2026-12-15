@@ -964,8 +964,25 @@ review закрывается (`status=skipped`) и анализ возобно�
 отправляются на настроенный `LLM_BASE_URL` только при явных `UI_AI_VISION=1` /
 `UI_AI_VERIFY=1` (opt-in); при `UI_AI_VISION=0` текстовый DOM-fallback
 работает без изображений. Секреты LLM в web-bot не передаются: он вызывает
-API, а API — локальную модель. Оба маршрута защищены периметром
+API, а API — локальную модель. Все маршруты защищены периметром
 `INTERNAL_API_TOKEN` (как `/api/alert`).
+
+Настройки `UI_AI_*` (флаги, модели, таймаут, лимиты) доступны в
+веб-интерфейсе `/settings` (группа «LLM и протокол») и перекрывают `.env`;
+применение горячее: API читает их сразу, web-bot запрашивает
+`GET /api/internal/ui-ai/config` с кэшем 5 с (при недоступности API
+использует значения из env контейнера).
+
+### `GET /api/internal/ui-ai/config`
+
+Эффективные настройки AI-контроля для web-bot (env + перекрытие веб-UI,
+без секретов). Ответ:
+`{"fallback":bool,"verify":bool,"vision":bool,"timeout_s":float,
+"max_attempts":int,"max_images":int,"model":str,"vision_model":str,
+"llm_configured":bool}`. Модели — эффективные (с учётом fallback
+`UI_AI_MODEL` → `LLM_MODEL`, `UI_AI_VISION_MODEL` → `UI_AI_MODEL` →
+`LLM_MODEL`). Требует `INTERNAL_API_TOKEN` (или `API_TOKEN`, если внутренний
+токен не задан).
 
 ### `POST /api/internal/ui-ai/decide`
 

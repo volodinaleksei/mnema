@@ -121,6 +121,31 @@ def _int_setting(name: str, default: int, minimum: int = 0) -> int:
         return default
 
 
+def effective_ui_ai_config() -> dict:
+    """Эффективные настройки AI-контроля (env + перекрытие веб-UI).
+
+    Отдаётся внутренним endpoint'ом web-bot, чтобы переключатели и лимиты из
+    веб-интерфейса применялись без перезапуска контейнера. Секретов здесь нет:
+    только булевы флаги, лимиты и имена моделей.
+    """
+    model = (settings.get("UI_AI_MODEL", "")
+             or settings.get("LLM_MODEL", "")).strip()
+    vision_model = (settings.get("UI_AI_VISION_MODEL", "")
+                    or model).strip()
+    return {
+        "fallback": _bool_setting("UI_AI_FALLBACK", True),
+        "verify": _bool_setting("UI_AI_VERIFY", False),
+        "vision": _bool_setting("UI_AI_VISION", False),
+        "timeout_s": _float_setting("UI_AI_TIMEOUT_S", 8.0, 1.0),
+        "max_attempts": _int_setting("UI_AI_MAX_ATTEMPTS", 2),
+        "max_images": min(_int_setting("UI_AI_MAX_IMAGES", 4),
+                          MAX_IMAGES_HARD),
+        "model": model,
+        "vision_model": vision_model,
+        "llm_configured": bool(settings.get("LLM_BASE_URL", "").strip()),
+    }
+
+
 def _clip(value, limit: int) -> str:
     return str(value or "").strip()[:limit]
 

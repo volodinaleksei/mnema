@@ -1,24 +1,4 @@
 {% macro badge(status) -%}
-{%- set labels = {
-  'scheduled': 'Запланирована',
-  'launching': 'Запуск',
-  'recording': 'Идёт запись',
-  'processing': 'Обработка',
-  'awaiting_llm': 'Ожидает ИИ-обработку',
-  'awaiting_review': 'Ожидает уточнения',
-  'done': 'Завершена',
-  'failed': 'Ошибка',
-  'cancelled': 'Отменена',
-  'uploading': 'Загрузка',
-  'pending': 'Ожидает',
-  'complete': 'Завершена',
-  'upload': 'Архив',
-  'configured': 'Настроено',
-  'misconfigured': 'Ошибка настройки',
-  'not_configured': 'Не настроено',
-  'needs_review': 'Нужно уточнение',
-  'two_voices': 'Два голоса в фрагменте'
-} -%}
 {%- set hints = {
   'scheduled': 'Встреча в расписании: бот сам подключится к Zoom к моменту начала',
   'launching': 'Бот запускает браузер и входит в созвон',
@@ -33,7 +13,7 @@
   'needs_review': 'Фрагмент с нераспознанным голосом — нужна проверка оператором',
   'two_voices': 'В одной фразе слышны два голоса — уточните говорящего'
 } -%}
-<span class="badge {{ status }}"{% if hints.get(status) %} title="{{ hints[status] }}"{% endif %}>{% if status == 'recording' %}<span class="rec-dot" aria-hidden="true"></span>{% endif %}{{ labels.get(status, status) }}</span>
+<span class="badge {{ status }}"{% if hints.get(status) %} title="{{ hints[status] }}"{% endif %}>{% if status == 'recording' %}<span class="rec-dot" aria-hidden="true"></span>{% endif %}{{ status_label(status) }}</span>
 {%- endmacro %}
 
 {% macro empty_state(title, hint=None, href=None, label=None, compact=False) -%}

@@ -335,7 +335,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor
 .sched-chip{flex:0 0 15rem;display:flex;flex-direction:column;gap:.35rem;padding:.6rem .75rem;
   border:1px solid var(--border);border-left:4px solid var(--neutral);border-radius:.7rem;
   background:var(--bg-elev);color:var(--text);transition:border-color .15s,background .15s}
-.sched-chip:hover{text-decoration:none;border-color:var(--accent);background:var(--bg-hover)}
+.sched-chip:hover{text-decoration:none;border-top-color:var(--accent);border-right-color:var(--accent);border-bottom-color:var(--accent);background:var(--bg-hover)}
 .sched-chip-time{font-weight:700;font-size:1rem;font-variant-numeric:tabular-nums}
 .sched-chip-dash{color:var(--text-faint);margin:0 .15rem}
 .sched-chip-topic{font-size:.88rem;color:var(--text-muted);overflow:hidden;
@@ -371,8 +371,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor
 .sched-event{display:flex;gap:.4rem;align-items:baseline;font-size:.8rem;padding:.22rem .45rem;
   border-left:3px solid var(--neutral);border-radius:.4rem;background:var(--bg-card);
   color:var(--text);min-width:0}
-.sched-event:hover{text-decoration:none;background:var(--bg-hover);border-color:var(--accent);
-  border-left-color:inherit}
+.sched-event:hover{text-decoration:none;background:var(--bg-hover);border-top-color:var(--accent);border-right-color:var(--accent);border-bottom-color:var(--accent)}
 .sched-event-time{font-weight:650;font-variant-numeric:tabular-nums;flex:0 0 auto}
 .sched-event-topic{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-muted)}
 .sched-more{font-size:.76rem;color:var(--accent);padding:.1rem .45rem}

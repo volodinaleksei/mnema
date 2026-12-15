@@ -2,6 +2,7 @@
 группировка по дням и страница /schedule."""
 import datetime as dt
 import os
+import re
 
 import pytest
 from sqlalchemy import StaticPool, create_engine
@@ -15,9 +16,9 @@ os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test-mnema.sqlite")
 os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")
 os.environ.setdefault("APP_TZ", "Europe/Moscow")
 
-from mnema.core.schedule import (build_view, day_bounds, fetch_week,
-                                 group_by_day, item_from_job, parse_iso_date,
-                                 plural_ru, week_bounds)
+from mnema.core.schedule import (build_view, estimated_end, fetch_week,
+                                 group_by_day, parse_iso_date, plural_ru,
+                                 resolve_range, week_bounds)
 from mnema.core.tz import to_local
 
 
@@ -81,10 +82,55 @@ def test_week_bounds_are_monday_midnight_local():
     assert (end - start) == dt.timedelta(days=7)
 
 
-def test_day_bounds_are_day_midnight_local():
-    start, end = day_bounds(dt.date(2026, 12, 11))
-    assert to_local(start).hour == 0 and to_local(start).minute == 0
-    assert (end - start) == dt.timedelta(days=1)
+def test_resolve_range_day_is_source_of_truth():
+    today = dt.date(2026, 12, 11)
+    selected, monday = resolve_range("2026-12-16", "2026-11-30", today)
+    assert selected == dt.date(2026, 12, 16)
+    assert monday == dt.date(2026, 12, 14)
+
+
+def test_resolve_range_week_normalized_to_monday():
+    today = dt.date(2026, 12, 11)
+    # четверг 10.12 -> понедельник той же недели (07.12)
+    selected, monday = resolve_range(None, "2026-12-10", today)
+    assert selected == dt.date(2026, 12, 7)
+    assert monday == dt.date(2026, 12, 7)
+
+
+def test_resolve_range_week_only_selects_its_monday():
+    today = dt.date(2026, 12, 11)
+    selected, monday = resolve_range(None, "2026-12-14", today)
+    assert selected == dt.date(2026, 12, 14)
+    assert monday == dt.date(2026, 12, 14)
+
+
+def test_resolve_range_defaults_to_today():
+    today = dt.date(2026, 12, 11)
+    assert resolve_range(None, None, today) == (today, dt.date(2026, 12, 7))
+
+
+def test_resolve_range_bad_dates_fall_back_to_today():
+    today = dt.date(2026, 12, 11)
+    assert resolve_range("мусор", "2026-13-40", today) == (
+        today, dt.date(2026, 12, 7))
+
+
+def test_resolve_range_far_date_clamped_to_today():
+    today = dt.date(2026, 12, 11)
+    selected, monday = resolve_range("1999-01-05", None, today)
+    assert selected == today
+    assert monday == dt.date(2026, 12, 7)
+
+
+def test_estimated_end_for_started_or_done_meetings():
+    assert estimated_end("done") is True
+    assert estimated_end("processing") is True
+    assert estimated_end("recording") is True
+
+
+def test_estimated_end_false_for_planned_meetings():
+    assert estimated_end("scheduled") is False
+    assert estimated_end("uploading") is False
 
 
 def test_plural_ru_forms():
@@ -116,22 +162,6 @@ def test_group_by_day_skips_items_without_day():
     it = _item(1, dt.datetime(2026, 12, 11, 10, 0))
     it["day"] = None
     assert group_by_day([it]) == {}
-
-
-def test_item_from_job_estimated_end_for_past_meetings():
-    j = _mk_job(id=5, status="done",
-                start_at=_msk_day_hour(dt.date(2026, 12, 10), 10),
-                end_at=_msk_day_hour(dt.date(2026, 12, 10), 11))
-    it = item_from_job(j)
-    assert it["estimated_end"] is True
-    assert it["day"] == dt.date(2026, 12, 10)
-
-
-def test_item_from_job_scheduled_end_is_plan_not_estimate():
-    j = _mk_job(id=6, status="scheduled",
-                start_at=_msk_day_hour(dt.date(2026, 12, 11), 10),
-                end_at=_msk_day_hour(dt.date(2026, 12, 11), 11))
-    assert item_from_job(j)["estimated_end"] is False
 
 
 def test_build_view_day_and_week_navigation():
@@ -187,6 +217,19 @@ def test_build_view_day_scheduled_counts_only_scheduled():
     view = build_view(items, dt.date(2026, 12, 10), dt.date(2026, 12, 7),
                       dt.date(2026, 12, 10))
     assert view["day_scheduled"] == 1
+
+
+def test_build_view_has_estimated_end_any_item():
+    past = _item(1, dt.datetime(2026, 12, 10, 9, 0), status="done",
+                 end_l=dt.datetime(2026, 12, 10, 10, 0), estimated_end=True)
+    planned = _item(2, dt.datetime(2026, 12, 10, 11, 0),
+                    end_l=dt.datetime(2026, 12, 10, 12, 0))
+    view = build_view([planned], dt.date(2026, 12, 10), dt.date(2026, 12, 7),
+                      dt.date(2026, 12, 10))
+    assert view["has_estimated_end"] is False
+    view2 = build_view([past, planned], dt.date(2026, 12, 10),
+                       dt.date(2026, 12, 7), dt.date(2026, 12, 10))
+    assert view2["has_estimated_end"] is True
 
 
 # ---------- выборка из БД ----------
@@ -310,3 +353,68 @@ def test_schedule_more_marker_for_many_meetings(client):
                      start_at=_msk_day_hour(today, 6 + i)))
     r = client.get("/schedule")
     assert "ещё 2" in r.text
+
+
+_MONTHS_RU = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
+              'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря']
+
+
+def _ru_date(d: dt.date) -> str:
+    return f"{d.day} {_MONTHS_RU[d.month - 1]} {d.year}"
+
+
+def _titles(html: str) -> list[str]:
+    """Заголовки дня и недели: первые два <strong> страницы расписания."""
+    return re.findall(r"<strong>(.*?)</strong>", html)
+
+
+def test_schedule_week_param_normalized_to_monday(client):
+    today = _today_local()
+    monday = today - dt.timedelta(days=today.weekday())
+    thursday = monday + dt.timedelta(days=3)
+    r = client.get(f"/schedule?week={thursday.isoformat()}")
+    titles = _titles(r.text)
+    # четверг в ?week= не сдвигает сетку: день и неделя — от понедельника
+    assert titles[0] == _ru_date(monday)
+    assert titles[1] == (f"{_ru_date(monday)} — "
+                         f"{_ru_date(monday + dt.timedelta(days=6))}")
+
+
+def test_schedule_grid_first_column_is_monday(client):
+    today = _today_local()
+    monday = today - dt.timedelta(days=today.weekday())
+    thursday = monday + dt.timedelta(days=3)
+    r = client.get(f"/schedule?week={thursday.isoformat()}")
+    assert re.search(
+        r'sched-cell-dow">Пн</span>\s*<span class="sched-cell-num[^"]*">'
+        f'{monday.day}<', r.text) is not None
+
+
+def test_schedule_day_wins_over_inconsistent_week(client):
+    today = _today_local()
+    monday = today - dt.timedelta(days=today.weekday())
+    other_week = monday + dt.timedelta(days=21)
+    r = client.get(f"/schedule?day={monday.isoformat()}"
+                   f"&week={other_week.isoformat()}")
+    titles = _titles(r.text)
+    assert titles[0] == _ru_date(monday)
+    assert titles[1] == (f"{_ru_date(monday)} — "
+                         f"{_ru_date(monday + dt.timedelta(days=6))}")
+
+
+def test_schedule_star_hint_when_estimated_end(client):
+    today = _today_local()
+    _add(_mk_job(topic="Прошедшая", status="done",
+                 start_at=_msk_day_hour(today, 9),
+                 end_at=_msk_day_hour(today, 10)))
+    r = client.get("/schedule")
+    assert "плановое" in r.text
+
+
+def test_schedule_no_star_hint_for_planned_only(client):
+    today = _today_local()
+    _add(_mk_job(topic="Планируемая", status="scheduled",
+                 start_at=_msk_day_hour(today, 23),
+                 end_at=_msk_day_hour(today, 23)))
+    r = client.get("/schedule")
+    assert "плановое" not in r.text

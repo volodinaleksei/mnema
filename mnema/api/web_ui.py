@@ -126,18 +126,15 @@ def web_schedule(request: Request, day: str | None = None,
                  week: str | None = None):
     """Работа → Расписание: полоска встреч выбранного дня + недельная сетка.
 
-    `?day=YYYY-MM-DD` — выбранный день (неделя показывается от его понедельника);
-    `?week=YYYY-MM-DD` — понедельник другой недели (день тогда — сам понедельник).
-    Битые даты молча откатываются к сегодня.
+    `?day=YYYY-MM-DD` — выбранный день; неделя всегда берётся от него (день
+    приоритетнее `?week`). `?week=YYYY-MM-DD` без `?day` даёт понедельник этой
+    недели; сам параметр приводится к понедельнику. Битые даты и даты дальше
+    ±370 дней откатываются к сегодня.
     """
-    from ..core.schedule import (build_view, fetch_week, parse_iso_date,
+    from ..core.schedule import (build_view, fetch_week, resolve_range,
                                  today_local)
     today = today_local()
-    selected = parse_iso_date(day) or today
-    monday = parse_iso_date(week) or (selected - dt.timedelta(
-        days=selected.weekday()))
-    if (monday - today).days > 370 or (today - monday).days > 370:
-        monday, selected = today, today
+    selected, monday = resolve_range(day, week, today)
     items = fetch_week(monday)
     return templates.TemplateResponse(request, "schedule.html", {
         "request": request,

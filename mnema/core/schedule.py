@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import datetime as dt
 from collections import defaultdict
-from dataclasses import dataclass
 
 from sqlalchemy import select
 
@@ -42,6 +41,29 @@ def today_local(now: dt.datetime | None = None) -> dt.date:
     return to_local(ref).date()
 
 
+def resolve_range(day: str | None, week: str | None,
+                  today: dt.date) -> tuple[dt.date, dt.date]:
+    """`?day`/`?week` -> (выбранный день, понедельник его недели).
+
+    День — источник истины: если задан `?day`, неделя берётся от него, даже
+    если `?week` противоречит. `?week` без `?day` даёт понедельник этой недели
+    (параметр приводится к понедельнику: четверг 10.12 -> 07.12). Битые даты и
+    даты дальше ±370 дней от сегодня откатываются к сегодня — иначе окно
+    календаря уезжает в произвольный год.
+    """
+    day_arg = parse_iso_date(day)
+    week_arg = parse_iso_date(week)
+    if day_arg is not None:
+        selected = day_arg
+    elif week_arg is not None:
+        selected = week_arg - dt.timedelta(days=week_arg.weekday())
+    else:
+        selected = today
+    if abs((selected - today).days) > 370:
+        selected = today
+    return selected, selected - dt.timedelta(days=selected.weekday())
+
+
 def week_bounds(monday: dt.date) -> tuple[dt.datetime, dt.datetime]:
     """[пн 00:00, пн+7 00:00) локального пояса как aware UTC-границы."""
     tz = app_tz()
@@ -50,32 +72,10 @@ def week_bounds(monday: dt.date) -> tuple[dt.datetime, dt.datetime]:
         start + dt.timedelta(days=7)).astimezone(dt.timezone.utc)
 
 
-def day_bounds(day: dt.date) -> tuple[dt.datetime, dt.datetime]:
-    tz = app_tz()
-    start = dt.datetime.combine(day, dt.time.min, tzinfo=tz)
-    return start.astimezone(dt.timezone.utc), (
-        start + dt.timedelta(days=1)).astimezone(dt.timezone.utc)
-
-
-def _estimates_end(job) -> bool:
-    """end_at не факт, а план: встреча уже началась/завершилась — конец мог
-    сдвинуться (бот ждёт тишины, дедлайн duration_max_min)."""
-    return job.status not in ("scheduled", "launching", "uploading")
-
-
-def item_from_job(job, day: dt.date | None = None) -> dict:
-    start_l = to_local(job.start_at)
-    end_l = to_local(job.end_at)
-    return {
-        "id": job.id,
-        "topic": job.topic or "",
-        "status": job.status,
-        "source": job.source,
-        "start_l": start_l,
-        "end_l": end_l,
-        "estimated_end": _estimates_end(job),
-        "day": (day or (start_l.date() if start_l else None)),
-    }
+def estimated_end(status: str) -> bool:
+    """end_at — план, а не факт: у уже начавшейся/завершённой встречи конец
+    мог сдвинуться (бот ждёт тишины, дедлайн duration_max_min)."""
+    return status not in ("scheduled", "launching", "uploading")
 
 
 def _row_to_item(row) -> dict:
@@ -88,14 +88,14 @@ def _row_to_item(row) -> dict:
         "source": source,
         "start_l": start_l,
         "end_l": to_local(end_at),
-        "estimated_end": status not in ("scheduled", "launching", "uploading"),
+        "estimated_end": estimated_end(status),
         "day": start_l.date(),
     }
 
 
 def fetch_week(monday: dt.date):
-    """Встречи с известным временем начала, стартующие в [пн, пн+7), без
-    отменённых; по времени начала (None — в конце)."""
+    """Встречи с известным временем начала, стартующие в [пн, пн+7); без
+    отменённых, по времени начала."""
     start_utc, end_utc = week_bounds(monday)
     with get_session() as s:
         rows = s.execute(
@@ -160,6 +160,9 @@ def build_view(items: list[dict], selected: dt.date,
         "today": today,
         "is_today": selected == today,
         "day_items": day_items,
+        # подсказка про `*`: есть ли в полоске плановое окончание
+        "has_estimated_end": any(it["end_l"] and it["estimated_end"]
+                                 for it in day_items),
         "day_scheduled": sum(1 for it in day_items if it["status"] == "scheduled"),
         "grid": grid,
         "week_count": len(items),

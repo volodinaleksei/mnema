@@ -16,8 +16,26 @@ from ..core import vnc as vnc_svc
 from ..core.db import get_session
 from ..core.models import Job, ReviewRequest, SettingsAudit
 from ..core.notify import NotifyService
+from ..core.schedule import plural_ru
 from ..core.tz import app_tz_label, fmt_local, local_utc_offset
 from ..core.log_setup import setup_logging
+
+# человеко-читаемые подписи статусов встречи (бейджи и тултипы календаря)
+STATUS_LABELS = {
+    "scheduled": "Запланирована", "launching": "Запуск",
+    "recording": "Идёт запись", "processing": "Обработка",
+    "awaiting_llm": "Ожидает ИИ-обработку",
+    "awaiting_review": "Ожидает уточнения", "done": "Завершена",
+    "failed": "Ошибка", "cancelled": "Отменена", "uploading": "Загрузка",
+    "pending": "Ожидает", "complete": "Завершена", "upload": "Архив",
+    "configured": "Настроено", "misconfigured": "Ошибка настройки",
+    "not_configured": "Не настроено", "needs_review": "Нужно уточнение",
+    "two_voices": "Два голоса в фрагменте",
+}
+
+
+def status_label(status: str) -> str:
+    return STATUS_LABELS.get(status, status)
 
 log = setup_logging("api")
 
@@ -112,8 +130,8 @@ def stats_text(stats: dict | None) -> str:
 templates.env.globals["stats_text"] = stats_text
 templates.env.globals["app_tz_label"] = app_tz_label
 templates.env.globals["local_utc_offset"] = local_utc_offset
-from ..core.schedule import plural_ru  # noqa: E402
 templates.env.globals["plural_ru"] = plural_ru
+templates.env.globals["status_label"] = status_label
 # Человеко-читаемые причины сбоев и рекомендации (общие с письмами уведомлений).
 from ..core.email_render import action_ru, reason_ru
 templates.env.globals["reason_ru"] = reason_ru

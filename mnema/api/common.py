@@ -3,6 +3,7 @@
 (аудит 12.2026: раньше всё это было в api/main.py на 2200+ строк)."""
 from __future__ import annotations
 
+import datetime as dt
 import os
 from pathlib import Path
 
@@ -102,7 +103,18 @@ def human_duration(seconds):
     return f"{s} с"
 
 
+def _fmt_iso_local(value, fmt: str = "%d.%m.%Y %H:%M") -> str:
+    """ISO-строка (например, probe.checked_ts из /api/capabilities) -> МСК."""
+    if not value:
+        return "—"
+    try:
+        return fmt_local(dt.datetime.fromisoformat(str(value)), fmt)
+    except (TypeError, ValueError):
+        return str(value)
+
+
 templates.env.filters["msk"] = lambda v: fmt_local(v)
+templates.env.filters["msk_iso"] = _fmt_iso_local
 templates.env.filters["human_duration"] = human_duration
 templates.env.filters["msk_sec"] = lambda v: fmt_local(v, "%d.%m.%Y %H:%M:%S")
 templates.env.filters["human_size"] = human_size

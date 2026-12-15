@@ -17,7 +17,7 @@
       {%- elif l.state == 'not_configured' %}<span class="badge not_configured" id="cap-llm-badge">Не настроено</span>
       {%- else %}<span class="badge pending" id="cap-llm-badge">Не проверено</span>{% endif %}
       <span class="muted">сервер={{ l.backend or '—' }}, модель={{ l.model or '—' }}</span>
-      <span class="muted" id="cap-llm-detail">{% if l.probe %} · проверка: {{ 'в порядке' if l.probe.ok else l.probe.detail }}{% endif %}</span></td></tr>
+      <span class="muted" id="cap-llm-detail">{% if l.probe %} · проверка: {{ 'в порядке' if l.probe.ok else l.probe.detail }}{% if l.probe.checked_ts %} · проверено {{ l.probe.checked_ts|msk_iso }}{% endif %}{% endif %}</span></td></tr>
     <tr><th>Распознавание речи</th><td>
       {%- set a = caps.asr %}
       {%- if a.probe and a.probe.ok %}<span class="badge done" id="cap-asr-badge">Работает</span>
@@ -25,7 +25,7 @@
       {%- elif a.state == 'not_configured' %}<span class="badge not_configured" id="cap-asr-badge">Не настроено</span>
       {%- else %}<span class="badge pending" id="cap-asr-badge">Не проверено</span>{% endif %}
       <span class="muted">сервер={{ a.backend }}, модель={{ a.model or '—' }}</span>
-      <span class="muted" id="cap-asr-detail">{% if a.probe %} · проверка: {{ 'в порядке' if a.probe.ok else a.probe.detail }}{% endif %}</span></td></tr>
+      <span class="muted" id="cap-asr-detail">{% if a.probe %} · проверка: {{ 'в порядке' if a.probe.ok else a.probe.detail }}{% if a.probe.checked_ts %} · проверено {{ a.probe.checked_ts|msk_iso }}{% endif %}{% endif %}</span></td></tr>
     <tr><th>Почта (расписание)</th><td>
       {% set m = caps.mail %}
       <span class="badge {{ mail_health.state }}" id="mail-badge">{{ mail_health.label }}</span>
@@ -138,11 +138,14 @@
 // Проверки сервисов: зелёный = реально отвечает, а не «задан в env».
 // LLM/ASR опрашиваются фоновым fetch после загрузки (cooldown 30 с на сервере),
 // кнопка «Проверить» форсирует свежую пробу.
+// Единый формат времени проверок в панели: ДД.ММ.ГГГГ ЧЧ:ММ (как фильтр msk).
 function capTime(iso) {
   try {
-    return new Date(iso).toLocaleString('ru-RU', {
-      day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'
-    });
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    const p = function (n) { return String(n).padStart(2, '0'); };
+    return p(d.getDate()) + '.' + p(d.getMonth() + 1) + '.' + d.getFullYear() +
+      ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
   } catch (e) { return ''; }
 }
 function applyCap(name, info) {
@@ -159,7 +162,8 @@ function applyCap(name, info) {
   if (detail) {
     detail.textContent = '';
     if (info.probe) {
-      const t = info.probe.checked_ts ? ' · ' + capTime(info.probe.checked_ts) : '';
+      const ts = info.probe.checked_ts ? capTime(info.probe.checked_ts) : '';
+      const t = ts ? ' · проверено ' + ts : '';
       detail.textContent = ' · проверка: ' +
         (info.probe.ok ? 'в порядке' : (info.probe.detail || 'ошибка')) + t;
     }

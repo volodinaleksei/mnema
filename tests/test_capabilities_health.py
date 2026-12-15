@@ -79,6 +79,29 @@ def test_dashboard_shows_probe_result_not_just_configured(web):
     assert 'id="cap-llm-detail"' in html
 
 
+def test_dashboard_check_times_use_unified_format(web):
+    """Время проверок в «Состоянии сервисов» — единого вида ДД.ММ.ГГГГ ЧЧ:ММ
+    с подписью «проверено» (как у почты и Zoom), без короткого toLocaleString."""
+    import re
+    web.get("/api/capabilities", params={"force": "1"})  # прогреваем кэш
+    html = web.get("/").text
+    m = re.search(r'id="cap-llm-detail">([^<]*)<', html)
+    assert m is not None
+    assert re.search(r" · проверено \d{2}\.\d{2}\.\d{4} \d{2}:\d{2}", m.group(1))
+    # JS-обновление панели рисует то же время и ту же подпись
+    assert "toLocaleString" not in html
+    assert "' · проверено ' + ts" in html
+
+
+def test_fmt_iso_local_filter(monkeypatch):
+    """ISO-строка пробы -> локальное время единого вида; None/мусор не падают."""
+    monkeypatch.setenv("APP_TZ", "Europe/Moscow")
+    from mnema.api.common import _fmt_iso_local
+    assert _fmt_iso_local("2026-12-15T15:22:00+00:00") == "15.12.2026 18:22"
+    assert _fmt_iso_local(None) == "—"
+    assert _fmt_iso_local("not-a-date") == "not-a-date"
+
+
 def test_dashboard_configured_but_unprobed_is_pending(web, monkeypatch):
     """Заданный URL без единой пробы — не зелёный, а нейтральное «Не проверено»."""
     monkeypatch.setenv("LLM_BASE_URL", "http://llm.example/v1")

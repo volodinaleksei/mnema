@@ -483,7 +483,13 @@
   упирался в экран кода доступа. Пароль из приглашения приоритетнее.
 - `METHOD:REQUEST` создаёт встречу (`created_by=mail`, `ics_uid` = UID) или
   обновляет `scheduled` (время/тема/ссылка; `SEQUENCE` не хранится — порядок
-  задаёт UID-окно). `METHOD:CANCEL` отменяет через `cancel_job` (как planer).
+  задаёт UID-окно). Если встреча уже `launching`/`recording` и письмо реально
+  меняет время/тему/ссылку, текущая запись останавливается через `cancel_job`,
+  UID снимается со старой встречи и создаётся новая на новое время с тем же
+  UID; повтор того же приглашения без изменений ничего не трогает, прочие
+  статусы (`processing`/`uploading`/...) по-прежнему дают
+  `mail_update_ignored`. `METHOD:CANCEL` отменяет через `cancel_job`
+  (как planer).
   Событие без UID получает `mailmsg:<sha1>` от Message-ID/темы/комнаты/времени.
   Прошедшие встречи (старше `MAIL_PAST_GRACE_MIN`) не импортируются; CANCEL
   обрабатывается всегда. Чужие Job с тем же UID не трогаются.
@@ -492,7 +498,8 @@
 - API: `GET /api/mail/status`, `POST /api/mail/test`, `POST /api/mail/poll`;
   страница `GET /mail`, пункт меню «Почта», строка на дашборде; capability
   `mail` в `/health` (без сетевого probe). Тесты — `tests/test_mail_sync.py`
-  (фейковый IMAP, create/update/cancel, UID-окно, фильтры, API/веб).
+  (фейковый IMAP, create/update/cancel/перенос идущей встречи, UID-окно,
+  фильтры, API/веб).
 
 ## Окружение Chromium в web-bot и остаточный риск (P2-13)
 

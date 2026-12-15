@@ -4,7 +4,10 @@
 создаёт встречи в Mnema и обрабатывает повторные письма:
 
     METHOD:REQUEST, SEQUENCE 0  -> создать встречу (created_by=mail)
-    METHOD:REQUEST, SEQUENCE 1  -> обновить время/тему/ссылку (только scheduled)
+    METHOD:REQUEST, SEQUENCE 1  -> обновить время/тему/ссылку (scheduled);
+                                   если встреча уже launching/recording —
+                                   остановить запись и пересоздать встречу
+                                   на новое время с тем же UID
     METHOD:CANCEL               -> отменить ещё не начатую / идущую встречу
 
 Настройки — только env (см. registry.py, блок mail). Пароль не логируется.
@@ -55,6 +58,9 @@ log = logging.getLogger("mnema.mail")
 MAIL_CREATED_BY = "mail"
 # статусы, из которых CANCEL письма ещё имеет смысл (совпадает с planer_sync)
 CANCEL_STATUSES = ("scheduled", "launching", "recording", "uploading")
+# для этих статусов перенос письмом = остановить текущую запись и создать
+# новую встречу на новое время (с тем же UID)
+RESCHEDULE_RUNNING_STATUSES = ("launching", "recording")
 # защита памяти: огромное письмо (видео-вложение) не парсим
 MAX_MESSAGE_BYTES = 25 * 1024 * 1024
 # перманентно падающее письмо (битый парсинг/баг обработки) не должно
@@ -642,6 +648,55 @@ def _event_topic(mail: dict, ev: dict) -> str:
     return topic[:512]
 
 
+def _reschedule_running_job(job: Job, *, mail: dict, old_status: str,
+                            dedup_uid: str, topic: str,
+                            start: dt.datetime, end: dt.datetime | None,
+                            meeting_arg: str, pwd: str | None
+                            ) -> tuple[str, str]:
+    """Перенести уже идущую встречу: остановить запись и пересоздать на новое время.
+
+    Старая встреча отменяется через cancel_job (recording/launching получают
+    stop-команду), её ics_uid освобождается, и создаётся новая встреча с тем
+    же UID — поэтому последующие письма серии (перенос/отмена) снова находят
+    актуальную встречу, а не отменённую.
+    """
+    old_id = job.id
+    old_topic = job.topic
+    old_pwd = get_pwd(job.pwd_ref) or None
+    old_duration = job.duration_max_min
+    with get_session() as s:
+        old = s.get(Job, old_id)
+        if old is not None:
+            old.ics_uid = None
+            s.commit()
+    cancelled = cancel_job(old_id)
+    if cancelled is None or cancelled.status != "cancelled":
+        # Гонка со сменой статуса: не потеряли UID — возвращаем его старой
+        # встрече, если новая ещё не создана.
+        with get_session() as s:
+            old = s.get(Job, old_id)
+            if old is not None and old.ics_uid is None:
+                old.ics_uid = dedup_uid
+                s.commit()
+        status = "?" if cancelled is None else cancelled.status
+        _add_event(old_id, "mail_update_ignored",
+                   f"статус {status}; письмо: {mail.get('subject', '')}")
+        return "skipped", f"#{old_id} в статусе {status}"
+    _add_event(old_id, "mail_rescheduled",
+               f"перенос встречи в статусе {old_status}: запись остановлена; "
+               f"письмо: {mail.get('subject', '')}")
+    created = create_job(meeting_link=meeting_arg, pwd=pwd or old_pwd,
+                         topic=topic or old_topic, start_at=start, end_at=end,
+                         duration_max_min=old_duration,
+                         created_by=MAIL_CREATED_BY, ics_uid=dedup_uid)
+    _add_event(created.id, "mail_imported",
+               f"письмо: {mail.get('subject', '')}")
+    _add_event(created.id, "mail_rescheduled",
+               f"перенос с #{old_id} (статус {old_status}); письмо: "
+               f"{mail.get('subject', '')}")
+    return "updated", f"#{old_id} -> #{created.id}"
+
+
 def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
     """Создать/обновить/отменить одну VEVENT. Возвращает (outcome, detail).
 
@@ -744,13 +799,21 @@ def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
         if job.created_by != MAIL_CREATED_BY:
             return "skipped", (f"UID занят встречей #{job.id} "
                                f"({job.created_by})")
+        changed = not _same_event(job, topic=topic, start=start, end=end,
+                                  link=link, mid=mid, pwd=pwd)
         if job.status != "scheduled":
+            if job.status in RESCHEDULE_RUNNING_STATUSES:
+                if not changed:
+                    return "skipped", f"#{job.id} без изменений"
+                return _reschedule_running_job(
+                    job, mail=mail, old_status=job.status, dedup_uid=dedup_uid,
+                    topic=topic, start=start, end=end,
+                    meeting_arg=meeting_arg, pwd=pwd)
             _add_event(job.id, "mail_update_ignored",
                        f"статус {job.status}; письмо: "
                        f"{mail.get('subject', '')}")
             return "skipped", f"#{job.id} в статусе {job.status}"
-        if _same_event(job, topic=topic, start=start, end=end, link=link,
-                       mid=mid, pwd=pwd):
+        if not changed:
             return "skipped", f"#{job.id} без изменений"
         update_job(job.id, topic=topic or job.topic,
                    meeting_link=meeting_arg, pwd=pwd or "",

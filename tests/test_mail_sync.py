@@ -530,6 +530,119 @@ def test_poll_updates_scheduled_event_by_same_uid(db, conn):
     assert "mail_updated" in events
 
 
+@pytest.mark.parametrize("start_status", ["launching", "recording"])
+def test_poll_reschedules_running_event_stops_and_recreates(
+        db, conn, monkeypatch, start_status):
+    old = _future(hours=0)
+    new = _future(hours=2)
+    stops = []
+    monkeypatch.setattr(
+        "mnema.core.jobs_launch.request_stop",
+        lambda jid, reason=None: stops.append((jid, reason)) or True)
+    conn.messages[2] = make_email(make_ics(start=old))
+    from mnema.core.mail_sync import _as_utc, poll_once
+    from mnema.core.pipeline import transition
+    poll_once(force=True)
+    old_job = _jobs()[0]
+    transition(old_job.id, "launching")
+    if start_status == "recording":
+        transition(old_job.id, "recording")
+    conn.messages[3] = make_email(
+        make_ics(start=new, summary="Планёрка (перенесена)"),
+        message_id="<m2@example.ru>")
+    result = poll_once(force=True)
+    assert result["updated"] == 1
+    assert result["imported"] == 0
+    assert stops == [(old_job.id, None)]
+    jobs = _jobs()
+    assert len(jobs) == 2
+    cancelled, fresh = jobs
+    assert cancelled.id == old_job.id
+    assert cancelled.status == "cancelled"
+    assert cancelled.ics_uid is None
+    assert fresh.status == "scheduled"
+    assert fresh.ics_uid == "uid-1@example.ru"
+    assert fresh.topic == "Планёрка (перенесена)"
+    assert _as_utc(fresh.start_at).astimezone(MSK).strftime("%Y-%m-%d %H:%M") == \
+        new.astimezone(MSK).strftime("%Y-%m-%d %H:%M")
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+    with get_session() as s:
+        old_events = [e.event for e in s.query(SessionEvent)
+                      .filter_by(job_id=cancelled.id)]
+        new_events = [e.event for e in s.query(SessionEvent)
+                      .filter_by(job_id=fresh.id)]
+    assert "mail_rescheduled" in old_events
+    assert "mail_rescheduled" in new_events and "mail_imported" in new_events
+
+
+def test_poll_reschedule_running_preserves_old_pwd(db, conn, monkeypatch):
+    old = _future(hours=0)
+    new = _future(hours=2)
+    monkeypatch.setattr(
+        "mnema.core.jobs_launch.request_stop",
+        lambda jid, reason=None: True)
+    conn.messages[2] = make_email(make_ics(
+        start=old, url="https://us06web.zoom.us/j/9662572906?pwd=oldpw"))
+    from mnema.core.mail_sync import poll_once
+    from mnema.core.pipeline import transition
+    poll_once(force=True)
+    job = _jobs()[0]
+    transition(job.id, "launching")
+    transition(job.id, "recording")
+    conn.messages[3] = make_email(
+        make_ics(start=new, url="https://us06web.zoom.us/j/9662572906"),
+        message_id="<m2@example.ru>")
+    result = poll_once(force=True)
+    assert result["updated"] == 1
+    fresh = _jobs()[1]
+    from mnema.core.secrets_store import get_pwd
+    assert get_pwd(fresh.pwd_ref) == "oldpw"
+
+
+def test_poll_ignores_duplicate_request_while_recording(db, conn, monkeypatch):
+    old = _future(hours=0)
+    stops = []
+    monkeypatch.setattr(
+        "mnema.core.jobs_launch.request_stop",
+        lambda jid, reason=None: stops.append(jid) or True)
+    ics = make_ics(start=old)
+    conn.messages[2] = make_email(ics)
+    from mnema.core.mail_sync import poll_once
+    from mnema.core.pipeline import transition
+    poll_once(force=True)
+    job = _jobs()[0]
+    transition(job.id, "launching")
+    transition(job.id, "recording")
+    conn.messages[3] = make_email(ics, message_id="<m2@example.ru>")
+    result = poll_once(force=True)
+    assert result["updated"] == 0 and result["skipped"] == 1
+    assert stops == []
+    jobs = _jobs()
+    assert len(jobs) == 1 and jobs[0].status == "recording"
+    assert jobs[0].ics_uid == "uid-1@example.ru"
+
+
+def test_poll_reschedule_during_processing_is_ignored(db, conn):
+    old = _future(hours=0)
+    new = _future(hours=2)
+    conn.messages[2] = make_email(make_ics(start=old))
+    from mnema.core.mail_sync import poll_once
+    from mnema.core.pipeline import transition
+    poll_once(force=True)
+    job = _jobs()[0]
+    transition(job.id, "launching")
+    transition(job.id, "recording")
+    transition(job.id, "processing")
+    conn.messages[3] = make_email(
+        make_ics(start=new), message_id="<m2@example.ru>")
+    result = poll_once(force=True)
+    assert result["updated"] == 0 and result["skipped"] == 1
+    jobs = _jobs()
+    assert len(jobs) == 1 and jobs[0].status == "processing"
+    assert jobs[0].ics_uid == "uid-1@example.ru"
+
+
 def test_poll_ignores_stale_update_without_changes(db, conn):
     ics = make_ics()
     conn.messages[2] = make_email(ics)

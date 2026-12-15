@@ -48,10 +48,12 @@ export function loadConfig() {
     minFreeDiskBytes: posInt(process.env.MIN_FREE_DISK_MB, 100, 0) * 1_000_000,
     // AI-fallback нажатия кнопок: гибрид детерминированных правил и
     // DOM/set-of-marks. Секреты LLM в web-bot не передаются — запрос решения
-    // уходит на внутренний endpoint api.
+    // уходит на внутренний endpoint api. Скриншоты (vision) и визуальная
+    // проверка (verify) по умолчанию выключены из соображений приватности —
+    // включаются явно (UI_AI_VISION=1 / UI_AI_VERIFY=1).
     uiAiFallback: boolFlag(process.env.UI_AI_FALLBACK, true),
-    uiAiVision: boolFlag(process.env.UI_AI_VISION, true),
-    uiAiVerify: boolFlag(process.env.UI_AI_VERIFY, true),
+    uiAiVision: boolFlag(process.env.UI_AI_VISION, false),
+    uiAiVerify: boolFlag(process.env.UI_AI_VERIFY, false),
     uiAiTimeoutS: posFloat(process.env.UI_AI_TIMEOUT_S, 8, 1),
     uiAiMaxAttempts: posInt(process.env.UI_AI_MAX_ATTEMPTS, 2, 0),
     uiAiMaxImages: posInt(process.env.UI_AI_MAX_IMAGES, 4, 0),

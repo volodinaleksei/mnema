@@ -948,11 +948,15 @@ review закрывается (`status=skipped`) и анализ возобно�
 основным, а локальная LLM/VLM (`LLM_BASE_URL`, модели `UI_AI_MODEL`/
 `UI_AI_VISION_MODEL`, по умолчанию `LLM_MODEL`) визуально проверяет экраны и
 подсказывает действие, если стандартный поиск не сработал. Включение —
-`UI_AI_FALLBACK=1` (master kill-switch), `UI_AI_VERIFY=1` (проверка
-pre-join/входа), `UI_AI_VISION=1` (скриншоты; при `0` — только DOM-кандидаты
-текстом). Секреты LLM в web-bot не передаются: он вызывает API, а API —
-локальную модель. Оба маршрута защищены периметром `INTERNAL_API_TOKEN` (как
-`/api/alert`).
+`UI_AI_FALLBACK=1` (master kill-switch), `UI_AI_VERIFY=0` (визуальная
+проверка pre-join/входа; по умолчанию выключена, требуется явное `1`),
+`UI_AI_VISION=0` (скриншоты; по умолчанию выключены — только DOM-кандидаты
+текстом, явное `1` включает оптический режим). Скриншоты и живые кадры встречи
+отправляются на настроенный `LLM_BASE_URL` только при явных `UI_AI_VISION=1` /
+`UI_AI_VERIFY=1` (opt-in); при `UI_AI_VISION=0` текстовый DOM-fallback
+работает без изображений. Секреты LLM в web-bot не передаются: он вызывает
+API, а API — локальную модель. Оба маршрута защищены периметром
+`INTERNAL_API_TOKEN` (как `/api/alert`).
 
 ### `POST /api/internal/ui-ai/decide`
 
@@ -961,19 +965,28 @@ pre-join/входа), `UI_AI_VISION=1` (скриншоты; при `0` — то�
 более `UI_AI_MAX_IMAGES`, default 4). Тело:
 `{"scene":"prejoin|in_meeting|dialog","goal":"<id из белого списка>",
 "candidates":[{"id":1,"role":"button","label":"Join","text":"Join","tag":"button","frame":0}],
-"images":[{"mime":"image/png","b64":"..."}]}`.
+"images":[{"mime":"image/png","b64":"..."}],"value":"..."}`.
+Поле `value` опционально: доверенное значение для `goal:"fill_name"` —
+сервер использует его при заполнении и возвращает в ответе для `fill`, модель
+не может его переопределить (произвольное значение от модели не принимается).
 Допустимые `goal`: `accept_cookies`, `join_from_browser`, `join_meeting`,
 `fill_name`, `audio_route`, `mute_mic`, `leave_meeting`, `confirm_leave`,
 `exit_dialog`. Ответ:
 `{"action":"click|fill|none","candidate_id":int|null,"value":str|null,
 "confidence":0.0-1.0,"reason":str,"model":str,"vision":bool}`. `candidate_id`
-проверяется по списку; web-bot дополнительно валидирует белый список
-подписей (капча/логин/`End for all` вне выхода запрещены). Невалидные
-goal/scene/изображения → `400`, ошибка LLM → `502`, выключенный fallback или
-незаданный `LLM_BASE_URL` → `200` с `action:"none"` и `reason`.
-Таймаут запроса к модели — `UI_AI_TIMEOUT_S` (default 8 с), без ожидания
-общего LLM-замка протоколов; при отказе vision-модели принимает картинки
-запрос повторяется текстом.
+и белый список подписей (капча/логин/`End for all` вне выхода запрещены)
+проверяются и на сервере, и в web-bot. Невалидные goal/scene, недопустимый
+mime или превышение лимита суммарного размера изображений → `400` (в том
+числе когда fallback выключен или `LLM_BASE_URL` не задан — изображения
+валидируются до ранних выходов), превышение схемных лимитов (длины строк/
+списков, `MAX_IMAGE_B64_BYTES`) или неверный тип полей → `422`, ошибка
+LLM → `502`,
+выключенный fallback или незаданный `LLM_BASE_URL` → `200` с `action:"none"`
+и `reason`. Таймаут запроса к модели — `UI_AI_TIMEOUT_S` (default 8 с), без
+ожидания общего LLM-замка протоколов; общий бюджет запроса к LLM (включая
+возможный повтор) ограничен `UI_AI_TIMEOUT_S`. Если vision-модель отвергла
+картинки (`400`/`415`/`422`), запрос повторяется без изображений (только
+текстом); на другие ошибки повтора нет.
 
 ### `POST /api/internal/ui-ai/observe`
 
@@ -984,10 +997,15 @@ goal/scene/изображения → `400`, ошибка LLM → `502`, вык�
 login_required|bot_wall|wrong_password|passcode_required|meeting_ended|
 removed|unknown","confidence":0.0-1.0,"reason":str,"model":str,"vision":bool}`;
 для `expectation:"joined"` состояние не `joined` принудительно даёт `ok:false`.
-Если проверка выключена/LLM не настроен — `200` с `ok:true, skipped:true`
-(web-bot не блокирует запись). После входа web-bot подтверждает экран
-скриншотом (до 3 отказов модели → `failed(llm_screen_mismatch)`), а при
-недоступности проверки продолжает стандартный путь.
+Невалидные изображения (mime/суммарный размер) → `400` (в том числе при
+выключенной проверке/без LLM), превышение схемных лимитов/неверный тип
+полей → `422`. Когда изображений нет или vision
+недоступен (проверка выключена, LLM не настроен, модель отвергла картинки),
+возвращается `200` с `ok:true, skipped:true, reason:"no_images"|
+"vision_disabled"|"vision_rejected"` вместо текстового вердикта (web-bot не
+блокирует запись). После входа web-bot подтверждает экран скриншотом (до 3
+отказов модели, включая `llm_screen_mismatch` → `failed(llm_screen_mismatch)`),
+а при недоступности проверки продолжает стандартный путь.
 
 ---
 

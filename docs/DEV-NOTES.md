@@ -84,8 +84,8 @@
   смонтированы только `jobs/`, профили Zoom и скриншоты: БД, `secrets/`,
   биометрия и архив перекрыты пустыми read-only путями (`config/web-bot-empty`).
 - `INTERNAL_API_TOKEN` (опционально) отделяет внутренние ручки web-bot
-  (`join-info/events/status/finished/confirm-end`, `/api/alert`) от
-  операторского `API_TOKEN`.
+  (`join-info/events/status/finished/confirm-end`, `/api/alert`,
+  `/api/internal/ui-ai/decide|observe`) от операторского `API_TOKEN`.
 - Потолки ресурсов compose (`API_MEM_LIMIT`/`WORKER_MEM_LIMIT`/
   `RECORD_MEM_LIMIT`, `*_CPUS`) — это CAP, не резервация. Дефолты compose:
   api 4g/2, worker 16g/8 (ASR на GPU), web-bot 4g/4; пустое значение (ключ не

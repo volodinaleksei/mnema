@@ -3,7 +3,7 @@
 // Детерминированные правила остаются основным путём; модуль вызывается
 // только когда они не сработали, и всегда проверяет ответ модели по белому
 // списку целей/подписей перед выполнением клика.
-import { apiHeaders, apiTimeoutMs } from "./config.js";
+import { apiHeaders } from "./config.js";
 
 // Цели и допустимые подписи/роли кандидатов (defense-in-depth поверх промпта:
 // модель не может вернуть клик по «End for all»/капче/логину или произвольному
@@ -34,15 +34,20 @@ export function normalizeLabel(s) {
 
 export function goalAllows(goal, candidate) {
   if (!candidate || typeof candidate !== "object") return false;
-  const label = normalizeLabel(
-    candidate.label || candidate.text || candidate.role || "");
-  if (label && BANNED_LABEL.test(label)) return false;
-  if (goal === "mute_mic" && MIC_UNMUTE.test(label)) return false;
-  // «End for all» допустим только как подтверждение выхода, не как шаг 1.
-  if (goal !== "confirm_leave" && DANGEROUS_END.test(label)) return false;
+  const fields = [candidate.label, candidate.text, candidate.role]
+    .map((v) => normalizeLabel(v))
+    .filter(Boolean);
+  // Проверяем каждое непустое поле отдельно: разрешённая подпись кнопки не
+  // должна пропускать запрещённый текст/роль в соседнем поле кандидата.
+  for (const label of fields) {
+    if (BANNED_LABEL.test(label)) return false;
+    if (goal === "mute_mic" && MIC_UNMUTE.test(label)) return false;
+    // «End for all» допустим только как подтверждение выхода, не как шаг 1.
+    if (goal !== "confirm_leave" && DANGEROUS_END.test(label)) return false;
+  }
   const re = GOAL_ALLOW[goal];
   if (!re) return false;
-  if (re.test(label)) return true;
+  if (fields.some((label) => re.test(label))) return true;
   // Поля ввода имени могут иметь пустую подпись, но role/tag=input+text.
   if (goal === "fill_name") {
     const tag = String(candidate.tag || "").toLowerCase();
@@ -53,7 +58,8 @@ export function goalAllows(goal, candidate) {
   return false;
 }
 
-export function validateDecision(decision, candidates, goal) {
+export function validateDecision(
+  decision, candidates, goal, trustedValue = null) {
   if (!decision || typeof decision !== "object") {
     return { ok: false, reason: "bad_decision" };
   }
@@ -65,8 +71,16 @@ export function validateDecision(decision, candidates, goal) {
     return { ok: true, decision: { action: "none" } };
   }
   const byId = new Map((candidates || []).map((c) => [Number(c.id), c]));
-  const cid = Number(decision.candidate_id);
-  if (!Number.isInteger(cid) || !byId.has(cid)) {
+  const rawId = decision.candidate_id;
+  let cid;
+  if (typeof rawId === "number" && Number.isInteger(rawId)) {
+    cid = rawId;
+  } else if (typeof rawId === "string" && /^-?\d+$/.test(rawId.trim())) {
+    cid = Number(rawId.trim());
+  } else {
+    return { ok: false, reason: "bad_candidate_id" };
+  }
+  if (!byId.has(cid)) {
     return { ok: false, reason: "unknown_candidate" };
   }
   const cand = byId.get(cid);
@@ -84,8 +98,17 @@ export function validateDecision(decision, candidates, goal) {
     if (String(cand.type || "").toLowerCase() === "password") {
       return { ok: false, reason: "password_blocked" };
     }
-    value = String(decision.value || "").trim();
-    if (!value) return { ok: false, reason: "empty_fill_value" };
+    // Доверенное значение (из конфига/кода) приоритетнее ответа модели:
+    // модель не может подменить имя или требовать непустой value в ответе.
+    const trusted = typeof trustedValue === "string"
+      ? trustedValue.trim()
+      : "";
+    if (trusted) {
+      value = trusted;
+    } else {
+      value = String(decision.value || "").trim();
+      if (!value) return { ok: false, reason: "empty_fill_value" };
+    }
   }
   return {
     ok: true,
@@ -314,13 +337,15 @@ async function fillCandidate(page, candidate, value) {
 }
 
 function internalApiTimeoutMs(cfg) {
-  return Math.min(
-    apiTimeoutMs(),
-    Math.max(1000, (cfg.uiAiTimeoutS || 8) * 1000 + 2000));
+  // Не ограничиваем общим apiTimeoutMs(): серверный бюджет UI_AI_TIMEOUT_S
+  // покрывает vision+text вместе, а +2 с нужны на приём ответа.
+  return Math.max(1000, (cfg.uiAiTimeoutS || 8) * 1000 + 2000);
 }
 
-async function requestDecision(cfg, scene, goal, candidates, images) {
+async function requestDecision(
+  cfg, scene, goal, candidates, images, value = null) {
   const api = process.env.API_URL || "http://api:8000";
+  const trustedValue = typeof value === "string" ? value.trim() || null : null;
   let r;
   try {
     r = await fetch(`${api}/api/internal/ui-ai/decide`, {
@@ -329,6 +354,7 @@ async function requestDecision(cfg, scene, goal, candidates, images) {
       body: JSON.stringify({
         scene, goal, candidates,
         images: images || [],
+        value: trustedValue,
       }),
       signal: AbortSignal.timeout(internalApiTimeoutMs(cfg)),
     });
@@ -355,8 +381,14 @@ export async function aiUiObserve(page, cfg, opts, onEvent = () => {}) {
   if (!cfg || !cfg.uiAiFallback || cfg.uiAiVerify === false) {
     return { ok: true, skipped: true, checked: false, reason: "disabled" };
   }
+  if (!cfg.uiAiVision) {
+    return { ok: true, skipped: true, checked: false, reason: "vision_disabled" };
+  }
   const { expectation, domHints = "" } = opts || {};
-  const images = cfg.uiAiVision ? await screenshotPayload(page) : [];
+  const images = await screenshotPayload(page);
+  if (!images.length) {
+    return { ok: true, skipped: true, checked: false, reason: "no_images" };
+  }
   const api = process.env.API_URL || "http://api:8000";
   let r;
   try {
@@ -392,9 +424,10 @@ export async function aiUiObserve(page, cfg, opts, onEvent = () => {}) {
 }
 
 // Подтвердить вход по скриншоту: VLM должен увидеть окно идущей встречи Zoom.
-// false — только если модель реально ответила «не вижу встречу» на обеих
-// попытках (недоступность проверки не блокирует запись).
-export async function aiConfirmJoined(page, cfg, onEvent = () => {}, attempts = 2) {
+// false — только если модель реально ответила «не вижу встречу» (по умолчанию
+// одна попытка на вызов: внешний цикл считает отказы до 3; недоступность
+// проверки не блокирует запись).
+export async function aiConfirmJoined(page, cfg, onEvent = () => {}, attempts = 1) {
   if (!cfg || !cfg.uiAiFallback || cfg.uiAiVerify === false) return true;
   for (let i = 0; i < Math.max(1, attempts); i++) {
     const r = await aiUiObserve(page, cfg, { expectation: "joined" }, onEvent);
@@ -419,13 +452,16 @@ export async function aiUiFallback(page, cfg, opts, onEvent = () => {}, verify =
       await clearMarks(page);
       const cands = await collectCandidates(page);
       if (!cands.length) return false;
+      // Нет ни одного кандидата, подходящего под цель/white-list: не тратим
+      // скриншоты и запрос к модели (и не показываем приватный экран зря).
+      if (!cands.some((c) => goalAllows(goal, c))) return false;
       const images = cfg.uiAiVision
         ? await captureUiImages(page, cands, goal, cfg.uiAiMaxImages ?? 4)
         : [];
       const clickCands = cands;
       const decision = await requestDecision(
-        cfg, scene, goal, clickCands, images);
-      const check = validateDecision(decision, clickCands, goal);
+        cfg, scene, goal, clickCands, images, value);
+      const check = validateDecision(decision, clickCands, goal, value);
       if (!check.ok) {
         onEvent("ai_ui_action",
           `AI-fallback ${goal}: отклонено (${check.reason})` +
@@ -440,7 +476,7 @@ export async function aiUiFallback(page, cfg, opts, onEvent = () => {}, verify =
           (decision?.reason ? ` (${String(decision.reason).slice(0, 120)})` : ""));
         return false;
       }
-      const fillVal = act.action === "fill" ? String(act.value || value || "") : "";
+      const fillVal = act.action === "fill" ? String(act.value || "") : "";
       const ok = act.action === "click"
         ? await clickCandidate(page, act.candidate)
         : await fillCandidate(page, act.candidate, fillVal);

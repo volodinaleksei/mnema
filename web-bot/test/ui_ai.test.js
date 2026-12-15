@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   goalAllows, validateDecision, planCrops, normalizeLabel,
+  aiUiFallback, aiUiObserve, aiConfirmJoined,
 } from "../src/ui_ai.js";
 import { loadConfig } from "../src/config.js";
 
@@ -19,6 +20,68 @@ function withEnv(name, value, fn) {
   }
 }
 
+const UI_AI_ENV = [
+  "UI_AI_FALLBACK", "UI_AI_VISION", "UI_AI_VERIFY",
+  "UI_AI_TIMEOUT_S", "UI_AI_MAX_ATTEMPTS", "UI_AI_MAX_IMAGES",
+];
+
+// Изолирует все UI_AI_* переменные окружения: значения по умолчанию в тесте
+// не должны зависеть от окружения хоста/CI.
+function withUiAiEnv(overrides, fn) {
+  const saved = {};
+  for (const name of UI_AI_ENV) {
+    saved[name] = process.env[name];
+    if (Object.prototype.hasOwnProperty.call(overrides, name)) {
+      if (overrides[name] === undefined) delete process.env[name];
+      else process.env[name] = overrides[name];
+    } else {
+      delete process.env[name];
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    for (const name of UI_AI_ENV) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  }
+}
+
+function fakePage({ frames = [], screenshot } = {}) {
+  const stats = { screenshots: 0, waits: [] };
+  const page = {
+    frames: () => frames,
+    viewportSize: () => ({ width: 800, height: 600 }),
+    screenshot: async () => {
+      stats.screenshots++;
+      if (screenshot) return screenshot();
+      return Buffer.from("png");
+    },
+    waitForTimeout: async (ms) => { stats.waits.push(ms); },
+  };
+  return { page, stats };
+}
+
+function fakeFrameForCandidates(cands, { onFill } = {}) {
+  return {
+    evaluate: async (_fn, arg) => (arg !== undefined ? cands : undefined),
+    locator: () => ({
+      fill: async (value) => { if (onFill) onFill(value); },
+    }),
+  };
+}
+
+async function withFetchStub(handler, fn) {
+  const saved = globalThis.fetch;
+  globalThis.fetch = handler;
+  try {
+    return await fn();
+  } finally {
+    globalThis.fetch = saved;
+  }
+}
+
 test("normalizeLabel схлопывает пробелы и режет длину", () => {
   assert.equal(normalizeLabel("  Join   meeting \n"), "Join meeting");
   assert.equal(normalizeLabel("x".repeat(300)).length, 160);
@@ -29,6 +92,18 @@ test("goalAllows: mute_mic не нажимает Unmute и капчу", () => {
   assert.equal(goalAllows("mute_mic", { label: "Mute my microphone" }), true);
   assert.equal(goalAllows("mute_mic", { label: "Unmute my microphone" }), false);
   assert.equal(goalAllows("mute_mic", { label: "I'm not a robot" }), false);
+});
+
+test("goalAllows: запрещённое поле отклоняет кандидата даже при разрешённой подписи", () => {
+  assert.equal(goalAllows("leave_meeting", {
+    label: "Leave", text: "End meeting for all",
+  }), false);
+  assert.equal(goalAllows("mute_mic", {
+    label: "Mute", text: "Unmute my microphone",
+  }), false);
+  assert.equal(goalAllows("join_meeting", {
+    label: "Join", role: "Sign in",
+  }), false);
 });
 
 test("goalAllows: Join не путается с компьютерным звуком", () => {
@@ -68,6 +143,17 @@ test("validateDecision отклоняет чужой id и запрещённу�
     "candidate_not_allowed");
 });
 
+test("validateDecision отклоняет boolean/дробный/массивный candidate_id", () => {
+  const cands = [{ id: 1, tag: "button", label: "Join" }];
+  for (const bad of [true, false, 1.5, [1], null, { id: 1 }]) {
+    assert.equal(validateDecision(
+      { action: "click", candidate_id: bad }, cands, "join_meeting").ok,
+      false);
+  }
+  assert.equal(validateDecision(
+    { action: "click", candidate_id: "1" }, cands, "join_meeting").ok, true);
+});
+
 test("validateDecision fill только для текстового поля имени", () => {
   const cands = [{ id: 2, tag: "input", type: "text", role: "", label: "" }];
   const ok = validateDecision(
@@ -81,6 +167,28 @@ test("validateDecision fill только для текстового поля и
   assert.equal(validateDecision(
     { action: "fill", candidate_id: 3, value: "x" }, pwd, "fill_name").ok,
     false);
+});
+
+test("validateDecision fill использует доверенное значение и игнорирует значение модели", () => {
+  const cands = [{ id: 2, tag: "input", type: "text", role: "", label: "" }];
+  const pinned = validateDecision(
+    { action: "fill", candidate_id: 2, value: "MODEL" }, cands,
+    "fill_name", "  Mnema  ");
+  assert.equal(pinned.ok, true);
+  assert.equal(pinned.decision.value, "Mnema");
+  // пустой/отсутствующий value модели допустим при доверенном значении
+  const emptyModel = validateDecision(
+    { action: "fill", candidate_id: 2, value: null }, cands,
+    "fill_name", "Mnema");
+  assert.equal(emptyModel.ok, true);
+  assert.equal(emptyModel.decision.value, "Mnema");
+  // без доверенного значения сохраняется старое поведение
+  assert.equal(validateDecision(
+    { action: "fill", candidate_id: 2, value: "  Model  " }, cands,
+    "fill_name", "   ").decision.value, "Model");
+  assert.equal(validateDecision(
+    { action: "fill", candidate_id: 2, value: "" }, cands,
+    "fill_name", "   ").ok, false);
 });
 
 test("validateDecision none допустим без кандидата", () => {
@@ -114,15 +222,136 @@ test("planCrops пропускает нулевые прямоугольники
   assert.equal(crops.length, 1);
 });
 
-test("UI_AI_* конфиг: включённые по умолчанию и выключаемые env", () => {
-  const cfg = withEnv("UI_AI_FALLBACK", undefined, loadConfig);
+test("aiUiFallback передаёт доверенное значение и не даёт модели его подменить", async () => {
+  const filled = [];
+  let body = null;
+  let fetches = 0;
+  const frame = fakeFrameForCandidates([
+    { id: 5, frame: 0, tag: "input", type: "text", role: "", label: "" },
+  ], { onFill: (v) => filled.push(v) });
+  const { page } = fakePage({ frames: [frame] });
+  const cfg = {
+    uiAiFallback: true, uiAiVision: false, uiAiVerify: false,
+    uiAiMaxAttempts: 1, uiAiMaxImages: 1, uiAiTimeoutS: 8,
+  };
+  await withFetchStub(async (url, init) => {
+    fetches++;
+    assert.match(String(url), /\/api\/internal\/ui-ai\/decide$/);
+    body = JSON.parse(init.body);
+    return {
+      ok: true, status: 200,
+      json: async () => ({ action: "fill", candidate_id: 5, value: "MODEL" }),
+    };
+  }, async () => {
+    const ok = await aiUiFallback(page, cfg, {
+      scene: "prejoin", goal: "fill_name", value: "  Mnema  ",
+    });
+    assert.equal(ok, true);
+  });
+  assert.equal(fetches, 1);
+  assert.equal(body.value, "Mnema");
+  assert.deepEqual(filled, ["Mnema"]);
+});
+
+test("aiUiFallback не делает скриншоты и fetch без подходящих кандидатов", async () => {
+  const frame = fakeFrameForCandidates([
+    { id: 1, frame: 0, tag: "button", role: "button",
+      label: "Leave", text: "End meeting for all" },
+    { id: 2, frame: 0, tag: "button", role: "button",
+      label: "Mute", text: "Unmute my microphone" },
+  ]);
+  const { page, stats } = fakePage({ frames: [frame] });
+  const cfg = {
+    uiAiFallback: true, uiAiVision: true, uiAiVerify: false,
+    uiAiMaxAttempts: 2, uiAiMaxImages: 4, uiAiTimeoutS: 8,
+  };
+  let fetches = 0;
+  await withFetchStub(async () => {
+    fetches++;
+    throw new Error("fetch не должен вызываться");
+  }, async () => {
+    const ok = await aiUiFallback(page, cfg, {
+      scene: "prejoin", goal: "join_meeting",
+    });
+    assert.equal(ok, false);
+  });
+  assert.equal(fetches, 0);
+  assert.equal(stats.screenshots, 0);
+});
+
+test("aiUiObserve: vision выключен — skipped без скриншота и fetch", async () => {
+  const { page, stats } = fakePage({ frames: [] });
+  let fetches = 0;
+  await withFetchStub(async () => {
+    fetches++;
+    return null;
+  }, async () => {
+    const r = await aiUiObserve(page, {
+      uiAiFallback: true, uiAiVerify: true, uiAiVision: false, uiAiTimeoutS: 8,
+    }, { expectation: "prejoin" });
+    assert.equal(r.skipped, true);
+    assert.equal(r.checked, false);
+    assert.equal(r.reason, "vision_disabled");
+  });
+  assert.equal(fetches, 0);
+  assert.equal(stats.screenshots, 0);
+});
+
+test("aiUiObserve: пустой скриншот — skipped no_images без fetch", async () => {
+  const { page, stats } = fakePage({
+    frames: [],
+    screenshot: () => { throw new Error("no screenshot"); },
+  });
+  let fetches = 0;
+  await withFetchStub(async () => {
+    fetches++;
+    return null;
+  }, async () => {
+    const r = await aiUiObserve(page, {
+      uiAiFallback: true, uiAiVerify: true, uiAiVision: true, uiAiTimeoutS: 8,
+    }, { expectation: "prejoin" });
+    assert.equal(r.skipped, true);
+    assert.equal(r.checked, false);
+    assert.equal(r.reason, "no_images");
+  });
+  assert.equal(fetches, 0);
+  assert.equal(stats.screenshots, 1);
+});
+
+test("aiConfirmJoined по умолчанию делает одну попытку на вызов", async () => {
+  const { page, stats } = fakePage({ frames: [] });
+  let fetches = 0;
+  const cfg = {
+    uiAiFallback: true, uiAiVerify: true, uiAiVision: true, uiAiTimeoutS: 8,
+  };
+  await withFetchStub(async () => {
+    fetches++;
+    return {
+      ok: true, status: 200,
+      json: async () => ({ ok: false, state: "prejoin", confidence: 0.2 }),
+    };
+  }, async () => {
+    const r = await aiConfirmJoined(page, cfg);
+    assert.equal(r, false);
+  });
+  assert.equal(fetches, 1);
+  assert.equal(stats.screenshots, 1);
+});
+
+test("UI_AI_* конфиг: fallback включён, vision/verify выключены по умолчанию", () => {
+  const cfg = withUiAiEnv({}, loadConfig);
   assert.equal(cfg.uiAiFallback, true);
-  assert.equal(cfg.uiAiVision, true);
-  assert.equal(cfg.uiAiVerify, true);
+  assert.equal(cfg.uiAiVision, false);
+  assert.equal(cfg.uiAiVerify, false);
   assert.equal(cfg.uiAiTimeoutS, 8);
   assert.equal(cfg.uiAiMaxAttempts, 2);
   assert.equal(cfg.uiAiMaxImages, 4);
-  assert.equal(withEnv("UI_AI_FALLBACK", "0", loadConfig).uiAiFallback, false);
-  assert.equal(withEnv("UI_AI_VERIFY", "0", loadConfig).uiAiVerify, false);
-  assert.equal(withEnv("UI_AI_TIMEOUT_S", "0", loadConfig).uiAiTimeoutS, 1);
+  assert.equal(
+    withUiAiEnv({ UI_AI_FALLBACK: "0" }, loadConfig).uiAiFallback, false);
+  assert.equal(
+    withUiAiEnv({ UI_AI_VERIFY: "1" }, loadConfig).uiAiVerify, true);
+  assert.equal(
+    withUiAiEnv({ UI_AI_VISION: "1" }, loadConfig).uiAiVision, true);
+  assert.equal(
+    withUiAiEnv({ UI_AI_TIMEOUT_S: "0" }, loadConfig).uiAiTimeoutS, 1);
 });

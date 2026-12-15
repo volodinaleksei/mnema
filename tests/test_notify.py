@@ -668,6 +668,20 @@ def test_wrong_password_reason_is_explained():
     assert "парол" in reason_ru("wrong_password")
 
 
+def test_llm_screen_mismatch_reason_is_explained():
+    from mnema.core.email_render import reason_ru
+    text = reason_ru("llm_screen_mismatch")
+    assert text[0].isupper()
+    assert "LLM" in text and "скриншот" in text
+
+
+def test_llm_screen_mismatch_action_recommendation():
+    from mnema.core.email_render import action_ru
+    text = action_ru("llm_screen_mismatch")
+    assert text[0].isupper()
+    assert "UI_AI_VERIFY" in text and "VLM" in text
+
+
 def test_fail_reasons_start_with_capital():
     from mnema.core.email_render import FAIL_REASON_RU
     for code, text in FAIL_REASON_RU.items():

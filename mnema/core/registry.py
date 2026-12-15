@@ -592,14 +592,15 @@ REGISTRY: tuple[Block, ...] = (
             comment="работает только при заданном LLM_BASE_URL; LLM-секреты в "
                     "web-bot не передаются — решение принимает API через "
                     "внутренний endpoint"),
-        Key("UI_AI_VISION", DEFAULTED, "1",
+        Key("UI_AI_VISION", DEFAULTED, "0",
             readers="api/web-bot", when="передавать vision-модели скриншоты "
             "с нумерованными рамками и увеличенные кропы",
-            if_empty="1 (включено; 0 = только DOM-кандидаты текстом)"),
-        Key("UI_AI_VERIFY", DEFAULTED, "1",
+            if_empty="0 (включено только явно; 0 = только DOM-кандидаты текстом)"),
+        Key("UI_AI_VERIFY", DEFAULTED, "0",
             readers="api/web-bot", when="визуальная проверка экранов через "
             "LLM/VLM: штатный pre-join до кликов и «видим встречу Zoom» после входа",
-            if_empty="1 (включено; 0 = только AI-fallback при сбое DOM-поиска)"),
+            if_empty="0 (включено только явно; требует UI_AI_VISION=1; "
+                     "0 = без визуальной проверки)"),
         Key("UI_AI_TIMEOUT_S", DEFAULTED, "8",
             readers="api/web-bot", when="таймаут одного запроса решения UI",
             if_empty="8 s"),

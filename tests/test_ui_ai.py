@@ -1,8 +1,9 @@
 """AI-fallback UI: валидация входа/решения, вызов VLM, observe и API-роуты."""
-import os
+import json
 
 import pytest
 
+from mnema.core import llm_client as lc
 from mnema.core import ui_ai
 from mnema.core.llm_client import LLMError
 
@@ -27,6 +28,10 @@ def llm_env(monkeypatch):
     monkeypatch.setenv("UI_AI_FALLBACK", "1")
     monkeypatch.setenv("UI_AI_VISION", "1")
     monkeypatch.setenv("UI_AI_VERIFY", "1")
+    monkeypatch.setenv("UI_AI_MAX_IMAGES", "4")
+    monkeypatch.setenv("UI_AI_TIMEOUT_S", "8")
+    monkeypatch.setattr(lc, "_ollama_base", lambda: None)
+    monkeypatch.setattr(lc, "_THINK_REJECTED", False)
 
 
 def test_normalize_candidates_clips_and_dedupes():
@@ -34,11 +39,12 @@ def test_normalize_candidates_clips_and_dedupes():
         {"id": 1, "label": "x" * 500, "text": "t", "frame": "2", "extra": 1},
         {"id": 1, "label": "dup"},
         {"id": "bad"},
-        {"id": 2, "label": "Join"},
+        {"id": 2, "label": "Join", "type": "submit"},
     ])
     assert [c["id"] for c in out] == [1, 2]
     assert len(out[0]["label"]) == ui_ai.MAX_LABEL_CHARS
     assert out[0]["frame"] == 2
+    assert out[1]["type"] == "submit"
     assert "extra" not in out[0]
 
 
@@ -54,13 +60,21 @@ def test_normalize_images_rejects_bad_mime_and_oversize():
         {"mime": "image/jpeg", "b64": "BBBB"},
     ], 1)
     assert len(out) == 1 and out[0]["mime"] == "image/png"
+    # Валидируются и элементы сверх лимита / при max_images=0.
+    with pytest.raises(ValueError):
+        ui_ai.normalize_images([
+            {"mime": "image/png", "b64": "AAAA"},
+            {"mime": "image/svg+xml", "b64": "BBBB"},
+        ], 1)
+    with pytest.raises(ValueError):
+        ui_ai.normalize_images([{"mime": "image/svg+xml", "b64": "AAAA"}], 0)
 
 
 def test_validate_decision_click_and_none():
     cands = ui_ai.normalize_candidates([{"id": 5, "label": "Join"}])
     ok = ui_ai.validate_decision(
         {"action": "click", "candidate_id": 5, "confidence": 0.9,
-         "reason": "button"}, cands)
+         "reason": "button"}, cands, goal="join_meeting")
     assert ok["action"] == "click" and ok["candidate_id"] == 5
     assert ok["confidence"] == 0.9
     n = ui_ai.validate_decision({"action": "none"}, cands)
@@ -78,6 +92,61 @@ def test_validate_decision_rejects_unknown_candidate_and_bad_action():
                                  "value": ""}, cands)
 
 
+def test_validate_decision_rejects_bool_and_fractional_candidate_id():
+    cands = ui_ai.normalize_candidates([{"id": 1, "label": "Join"}])
+    with pytest.raises(LLMError):
+        ui_ai.validate_decision(
+            {"action": "click", "candidate_id": True}, cands, goal="join_meeting")
+    with pytest.raises(LLMError):
+        ui_ai.validate_decision(
+            {"action": "click", "candidate_id": 1.5}, cands, goal="join_meeting")
+    ok = ui_ai.validate_decision(
+        {"action": "click", "candidate_id": 1.0}, cands, goal="join_meeting")
+    assert ok["candidate_id"] == 1
+
+
+def test_validate_decision_server_checks_all_label_fields():
+    cands = ui_ai.normalize_candidates([
+        {"id": 1, "label": "Leave", "text": "End meeting for all"},
+        {"id": 2, "label": "Mute", "text": "Unmute my microphone"},
+    ])
+    with pytest.raises(LLMError):
+        ui_ai.validate_decision(
+            {"action": "click", "candidate_id": 1}, cands, goal="leave_meeting")
+    with pytest.raises(LLMError):
+        ui_ai.validate_decision(
+            {"action": "click", "candidate_id": 2}, cands, goal="mute_mic")
+    ok = ui_ai.validate_decision(
+        {"action": "click", "candidate_id": 1}, cands, goal="confirm_leave")
+    assert ok["candidate_id"] == 1
+
+
+def test_validate_decision_trusted_fill_value_overrides_model():
+    cands = ui_ai.normalize_candidates([
+        {"id": 1, "tag": "input", "type": "text", "role": "textbox"},
+    ])
+    ok = ui_ai.validate_decision(
+        {"action": "fill", "candidate_id": 1, "value": "Hacked"},
+        cands, goal="fill_name", trusted_value="Mnema Bot")
+    assert ok["value"] == "Mnema Bot"
+    ok2 = ui_ai.validate_decision(
+        {"action": "fill", "candidate_id": 1, "value": ""},
+        cands, goal="fill_name", trusted_value="Mnema Bot")
+    assert ok2["value"] == "Mnema Bot"
+    button = ui_ai.normalize_candidates(
+        [{"id": 2, "tag": "button", "role": "button", "label": "Name"}])
+    with pytest.raises(LLMError):
+        ui_ai.validate_decision(
+            {"action": "fill", "candidate_id": 2, "value": "x"},
+            button, goal="fill_name", trusted_value="Mnema Bot")
+    join_input = ui_ai.normalize_candidates(
+        [{"id": 3, "tag": "input", "type": "text", "label": "Join"}])
+    with pytest.raises(LLMError):
+        ui_ai.validate_decision(
+            {"action": "fill", "candidate_id": 3, "value": "x"},
+            join_input, goal="join_meeting")
+
+
 def test_decide_disabled_and_llm_not_configured(monkeypatch):
     monkeypatch.setenv("UI_AI_FALLBACK", "0")
     r = ui_ai.decide_ui_action("prejoin", "join_meeting",
@@ -90,6 +159,15 @@ def test_decide_disabled_and_llm_not_configured(monkeypatch):
     assert r["action"] == "none" and r["reason"] == "llm_not_configured"
 
 
+def test_decide_invalid_images_rejected_even_when_disabled(monkeypatch):
+    monkeypatch.setenv("UI_AI_FALLBACK", "0")
+    monkeypatch.setenv("UI_AI_VISION", "0")
+    with pytest.raises(ValueError):
+        ui_ai.decide_ui_action(
+            "prejoin", "join_meeting", [{"id": 1, "label": "Join"}],
+            [{"mime": "image/svg+xml", "b64": "AAAA"}])
+
+
 def test_decide_uses_vision_model_and_payload(llm_env, monkeypatch):
     calls = []
     monkeypatch.setenv("UI_AI_VISION_MODEL", "vlm-1")
@@ -100,7 +178,7 @@ def test_decide_uses_vision_model_and_payload(llm_env, monkeypatch):
                                '"candidate_id":1,"confidence":0.8,'
                                '"reason":"join"}\n```')
 
-    monkeypatch.setattr(ui_ai.httpx, "post", fake_post)
+    monkeypatch.setattr(lc.httpx, "post", fake_post)
     r = ui_ai.decide_ui_action(
         "prejoin", "join_meeting",
         [{"id": 1, "label": "Join", "role": "button"}],
@@ -112,11 +190,32 @@ def test_decide_uses_vision_model_and_payload(llm_env, monkeypatch):
     assert url == "http://llm.local/v1/chat/completions"
     assert payload["model"] == "vlm-1"
     assert payload["max_tokens"] == 200
+    assert payload["think"] is False
     assert timeout == 8.0
     user_msg = payload["messages"][1]
     assert isinstance(user_msg["content"], list)
     assert any(part.get("type") == "image_url"
                for part in user_msg["content"] if isinstance(part, dict))
+
+
+def test_decide_fill_name_sends_and_uses_trusted_value(llm_env, monkeypatch):
+    sent = []
+    monkeypatch.setenv("UI_AI_VISION", "0")
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        sent.append(json)
+        return FakeResp(content='{"action":"fill","candidate_id":1,'
+                               '"value":"Invented"}')
+
+    monkeypatch.setattr(lc.httpx, "post", fake_post)
+    r = ui_ai.decide_ui_action(
+        "prejoin", "fill_name",
+        [{"id": 1, "tag": "input", "type": "text", "role": "textbox"}],
+        [], value="Mnema Bot")
+    assert r["action"] == "fill" and r["value"] == "Mnema Bot"
+    payload = json.loads(sent[0]["messages"][1]["content"])
+    assert payload["value"] == "Mnema Bot"
+    assert "value" in payload["instruction"]
 
 
 def test_decide_retries_text_when_vision_rejected(llm_env, monkeypatch):
@@ -130,7 +229,7 @@ def test_decide_retries_text_when_vision_rejected(llm_env, monkeypatch):
 
     monkeypatch.setenv("UI_AI_VISION_MODEL", "text-only")
     monkeypatch.setenv("UI_AI_MODEL", "text-model")
-    monkeypatch.setattr(ui_ai.httpx, "post", fake_post)
+    monkeypatch.setattr(lc.httpx, "post", fake_post)
     r = ui_ai.decide_ui_action(
         "prejoin", "join_meeting",
         [{"id": 2, "label": "Join"}],
@@ -141,11 +240,64 @@ def test_decide_retries_text_when_vision_rejected(llm_env, monkeypatch):
     assert models == ["text-only", "text-model"]
 
 
+@pytest.mark.parametrize("status", [401, 429, 500])
+def test_decide_does_not_retry_text_on_non_image_errors(
+        llm_env, monkeypatch, status):
+    models = []
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        models.append(json["model"])
+        return FakeResp(status_code=status)
+
+    monkeypatch.setenv("UI_AI_VISION_MODEL", "text-only")
+    monkeypatch.setenv("UI_AI_MODEL", "text-model")
+    monkeypatch.setattr(lc.httpx, "post", fake_post)
+    with pytest.raises(LLMError):
+        ui_ai.decide_ui_action(
+            "prejoin", "join_meeting",
+            [{"id": 2, "label": "Join"}],
+            [{"mime": "image/png", "b64": "AAAA"}],
+        )
+    assert models == ["text-only"]
+
+
+def test_decide_content_null_is_llm_error(llm_env, monkeypatch):
+    monkeypatch.setattr(
+        lc.httpx, "post",
+        lambda *a, **k: FakeResp(payload={
+            "choices": [{"message": {"content": None}}]}))
+    with pytest.raises(LLMError):
+        ui_ai.decide_ui_action(
+            "prejoin", "join_meeting",
+            [{"id": 1, "label": "Join"}],
+        )
+
+
+def test_decide_timeout_budget_covers_retry(llm_env, monkeypatch):
+    timeouts = []
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        timeouts.append(timeout)
+        if len(timeouts) == 1:
+            return FakeResp(status_code=400)
+        return FakeResp(content='{"action":"click","candidate_id":2}')
+
+    monkeypatch.setenv("UI_AI_VISION_MODEL", "text-only")
+    monkeypatch.setenv("UI_AI_MODEL", "text-model")
+    monkeypatch.setattr(lc.httpx, "post", fake_post)
+    ui_ai.decide_ui_action(
+        "prejoin", "join_meeting",
+        [{"id": 2, "label": "Join"}],
+        [{"mime": "image/png", "b64": "AAAA"}], timeout_s=8.0)
+    assert timeouts[0] == 8.0
+    assert 0 < timeouts[1] <= 8.0
+
+
 def test_observe_joined_requires_joined_state(llm_env, monkeypatch):
     def fake_post(url, headers=None, json=None, timeout=None):
         return FakeResp(content='{"ok":true,"state":"prejoin","confidence":0.9}')
 
-    monkeypatch.setattr(ui_ai.httpx, "post", fake_post)
+    monkeypatch.setattr(lc.httpx, "post", fake_post)
     r = ui_ai.observe_ui_screen(
         "joined", [{"mime": "image/png", "b64": "AAAA"}])
     assert r["ok"] is False and r["state"] == "prejoin"
@@ -156,7 +308,7 @@ def test_observe_prejoin_blocker_and_skipped(llm_env, monkeypatch):
     def fake_post(url, headers=None, json=None, timeout=None):
         return FakeResp(content='{"ok":false,"state":"captcha","confidence":0.8}')
 
-    monkeypatch.setattr(ui_ai.httpx, "post", fake_post)
+    monkeypatch.setattr(lc.httpx, "post", fake_post)
     r = ui_ai.observe_ui_screen("prejoin", [{"mime": "image/png", "b64": "AAAA"}])
     assert r["ok"] is False and r["state"] == "captcha"
 
@@ -164,6 +316,56 @@ def test_observe_prejoin_blocker_and_skipped(llm_env, monkeypatch):
     r2 = ui_ai.observe_ui_screen("joined", [])
     assert r2["ok"] is True and r2["skipped"] is True
     assert r2["reason"] == "ui_ai_verify_disabled"
+
+
+def test_observe_skips_without_image_or_vision(llm_env, monkeypatch):
+    calls = []
+
+    def fake_post(*a, **k):
+        calls.append(1)
+        return FakeResp(content='{"ok":true,"state":"joined"}')
+
+    monkeypatch.setattr(lc.httpx, "post", fake_post)
+    r = ui_ai.observe_ui_screen("joined", [])
+    assert r["skipped"] is True and r["reason"] == "no_images"
+    assert calls == []
+
+    monkeypatch.setenv("UI_AI_VISION", "0")
+    r2 = ui_ai.observe_ui_screen(
+        "joined", [{"mime": "image/png", "b64": "AAAA"}])
+    assert r2["skipped"] is True and r2["reason"] == "vision_disabled"
+    assert calls == []
+
+
+def test_observe_vision_rejected_skips_without_text_retry(
+        llm_env, monkeypatch):
+    calls = []
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        calls.append(json)
+        return FakeResp(status_code=400)
+
+    monkeypatch.setattr(lc.httpx, "post", fake_post)
+    r = ui_ai.observe_ui_screen(
+        "joined", [{"mime": "image/png", "b64": "AAAA"}])
+    assert r["skipped"] is True and r["reason"] == "vision_rejected"
+    assert len(calls) == 1
+
+
+def test_observe_strict_ok_and_explicit_false(llm_env, monkeypatch):
+    monkeypatch.setattr(
+        lc.httpx, "post",
+        lambda *a, **k: FakeResp(content='{"ok":"false","state":"joined"}'))
+    r = ui_ai.observe_ui_screen(
+        "joined", [{"mime": "image/png", "b64": "AAAA"}])
+    assert r["ok"] is False
+
+    monkeypatch.setattr(
+        lc.httpx, "post",
+        lambda *a, **k: FakeResp(content='{"ok":false,"state":"joined"}'))
+    r2 = ui_ai.observe_ui_screen(
+        "joined", [{"mime": "image/png", "b64": "AAAA"}])
+    assert r2["ok"] is False
 
 
 def test_observe_unknown_expectation_raises(llm_env):
@@ -214,6 +416,10 @@ def test_internal_ui_ai_route_validation_and_llm_error(client, monkeypatch):
     r = client.post("/api/internal/ui-ai/observe", json={
         "expectation": "nonsense", "images": []})
     assert r.status_code == 400
+    r = client.post("/api/internal/ui-ai/observe", json={
+        "expectation": "joined",
+        "images": [{"mime": "image/svg+xml", "b64": "AAAA"}]})
+    assert r.status_code == 400
     monkeypatch.setenv("UI_AI_FALLBACK", "1")
     monkeypatch.setenv("UI_AI_VERIFY", "0")
     r = client.post("/api/internal/ui-ai/observe", json={
@@ -224,7 +430,61 @@ def test_internal_ui_ai_route_validation_and_llm_error(client, monkeypatch):
     def boom(*a, **k):
         return FakeResp(status_code=500)
     monkeypatch.setenv("UI_AI_VERIFY", "1")
-    monkeypatch.setattr(ui_ai.httpx, "post", boom)
+    monkeypatch.setenv("UI_AI_VISION", "1")
+    monkeypatch.setattr(lc, "_ollama_base", lambda: None)
+    monkeypatch.setattr(lc, "_THINK_REJECTED", False)
+    monkeypatch.setattr(lc.httpx, "post", boom)
     r = client.post("/api/internal/ui-ai/observe", json={
-        "expectation": "joined", "images": []})
+        "expectation": "joined",
+        "images": [{"mime": "image/png", "b64": "AAAA"}]})
     assert r.status_code == 502
+
+
+def test_internal_ui_ai_route_null_content_returns_502(client, monkeypatch):
+    monkeypatch.setenv("LLM_BASE_URL", "http://llm.local/v1")
+    monkeypatch.setenv("UI_AI_FALLBACK", "1")
+    monkeypatch.setenv("UI_AI_VERIFY", "1")
+    monkeypatch.setenv("UI_AI_VISION", "1")
+    monkeypatch.setattr(lc, "_ollama_base", lambda: None)
+    monkeypatch.setattr(lc, "_THINK_REJECTED", False)
+    monkeypatch.setattr(
+        lc.httpx, "post",
+        lambda *a, **k: FakeResp(payload={
+            "choices": [{"message": {"content": None}}]}))
+    r = client.post("/api/internal/ui-ai/observe", json={
+        "expectation": "joined",
+        "images": [{"mime": "image/png", "b64": "AAAA"}]})
+    assert r.status_code == 502
+
+
+def test_internal_ui_ai_route_passes_value_and_caps_lists(
+        client, monkeypatch):
+    monkeypatch.setenv("LLM_BASE_URL", "http://llm.local/v1")
+    monkeypatch.setenv("UI_AI_FALLBACK", "1")
+    monkeypatch.setenv("UI_AI_VISION", "0")
+    monkeypatch.setattr(lc, "_ollama_base", lambda: None)
+    monkeypatch.setattr(lc, "_THINK_REJECTED", False)
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        return FakeResp(content='{"action":"fill","candidate_id":1,'
+                               '"value":"Hacked"}')
+
+    monkeypatch.setattr(lc.httpx, "post", fake_post)
+    r = client.post("/api/internal/ui-ai/decide", json={
+        "scene": "prejoin", "goal": "fill_name", "value": "Mnema Bot",
+        "candidates": [{"id": 1, "tag": "input", "type": "text",
+                        "role": "textbox"}],
+        "images": []})
+    assert r.status_code == 200
+    assert r.json()["value"] == "Mnema Bot"
+
+    many = [{"id": i, "label": "Join"} for i in range(61)]
+    r2 = client.post("/api/internal/ui-ai/decide", json={
+        "scene": "prejoin", "goal": "join_meeting",
+        "candidates": many, "images": []})
+    assert r2.status_code == 422
+
+    r3 = client.post("/api/internal/ui-ai/decide", json={
+        "scene": "prejoin", "goal": "join_meeting",
+        "candidates": [{"id": True, "label": "Join"}], "images": []})
+    assert r3.status_code == 422

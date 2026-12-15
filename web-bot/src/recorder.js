@@ -543,6 +543,11 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
 // окно идущей встречи Zoom, а не зал ожидания/капчу/пред-вход. Недоступность
 // проверки не блокирует запись; явный отказ модели фиксируется в state.
 async function confirmJoinedByLlm(page, cfg, state, onEvent) {
+  // Скрытый тулбар Zoom даёт неинформативный prejoin-скриншот — будим UI
+  // движением мыши только когда визуальная проверка реально включена.
+  if (cfg && cfg.uiAiFallback && cfg.uiAiVerify !== false && cfg.uiAiVision) {
+    await wakeUi(page, onEvent);
+  }
   if (await aiConfirmJoined(page, cfg, onEvent)) return true;
   state.llmJoinFails = (state.llmJoinFails || 0) + 1;
   onEvent(EVENT.ERROR,
@@ -1120,13 +1125,28 @@ async function fillNameAndJoin(page, cfg, onEvent, state = {}) {
 // введён человеком (иначе Zoom ругается «Incorrect Password» и спамит Join).
 async function fillNameOnly(page, cfg, onEvent) {
   try {
-    await clickAnyFrame(page, /accept cookies/i, 1500);
+    if (!(await clickAnyFrame(page, /accept cookies/i, 1500))) {
+      await aiUiFallback(page, cfg, {
+        scene: "prejoin", goal: "accept_cookies",
+      }, onEvent).catch(() => false);
+    }
     if (await clickAnyFrame(page, /join from browser|войти из браузера/i, 2000)) {
       onEvent(EVENT.PREJOIN, "нажат «Join from browser»");
       await page.waitForTimeout(1500);
+    } else if (await aiUiFallback(page, cfg, {
+      scene: "prejoin", goal: "join_from_browser",
+    }, onEvent)) {
+      onEvent(EVENT.PREJOIN, "нажат «Join from browser» (AI-fallback)");
+      await page.waitForTimeout(1500);
     }
     if (!(await fillJoinField(page, "name", cfg.botName, 2000))) {
-      await fillFirstPlainField(page, cfg.botName, 2000);
+      if (!(await fillFirstPlainField(page, cfg.botName, 2000))) {
+        if (await aiUiFallback(page, cfg, {
+          scene: "prejoin", goal: "fill_name", value: cfg.botName,
+        }, onEvent)) {
+          onEvent(EVENT.PREJOIN, "поле имени заполнено через AI-fallback");
+        }
+      }
     }
   } catch (e) {
     onEvent(EVENT.ERROR, `fillNameOnly: ${redactText(e.message)}`);

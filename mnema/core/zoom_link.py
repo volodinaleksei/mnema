@@ -11,6 +11,7 @@ STRUCTURAL_FAIL_REASONS = frozenset({
 
 ALL_FAIL_REASONS = STRUCTURAL_FAIL_REASONS | frozenset({
     "not_started", "page_crash", "timeout", "wrong_password",
+    "llm_screen_mismatch",
 })
 
 _RE_DIRECT = re.compile(r"app\.zoom\.us/wc/(\d+)")

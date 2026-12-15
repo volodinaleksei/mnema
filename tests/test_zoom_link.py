@@ -52,6 +52,17 @@ def test_structural_reasons_match_tz():
     assert STRUCTURAL_FAIL_REASONS == {
         "zoom_requires_rtms", "auth_session_missing", "waiting_room_stuck"}
 
+
+def test_all_fail_reasons_contains_llm_screen_mismatch():
+    from mnema.core.zoom_link import ALL_FAIL_REASONS
+    assert "llm_screen_mismatch" in ALL_FAIL_REASONS
+
+
+def test_llm_screen_mismatch_is_not_structural():
+    from mnema.core.zoom_link import ALL_FAIL_REASONS
+    assert "llm_screen_mismatch" not in STRUCTURAL_FAIL_REASONS
+    assert "llm_screen_mismatch" in ALL_FAIL_REASONS
+
 from mnema.core.zoom_link import link_valid
 
 

@@ -184,41 +184,72 @@ def _ollama_base() -> str | None:
     return origin if _OLLAMA_NATIVE else None
 
 
-def _post_chat(payload: dict):
-    """Один POST /chat/completions в эксклюзивном LLM-замке (один анализ за
-    раз; ожидание — FIFO-очередью). Без redis замок — no-op.
-
-    Для Ollama payload перекладывается в родной /api/chat (см. _ollama_base)
-    и ответ оборачивается в форму OpenAI, чтобы вызывающие коды не менялись.
-    """
-    from .llm_gate import LLMGateTimeout, llm_turn
+def _post_once(payload: dict, timeout_s: float):
+    """Один HTTP-вызов LLM без замка/ретраев. Для Ollama payload
+    перекладывается в родной /api/chat и ответ оборачивается в OpenAI-форму."""
     base = settings.get("LLM_BASE_URL", "").rstrip("/")
     key = settings.get("LLM_API_KEY", "").strip()
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     native = _ollama_base()
     try:
+        if native:
+            p = dict(payload)
+            options: dict = {}
+            for src, dst in (("temperature", "temperature"),
+                             ("max_tokens", "num_predict")):
+                if src in p:
+                    options[dst] = p.pop(src)
+            p.pop("num_predict", None)
+            p.pop("thinking", None)  # родному /api/chat достаточно `think` bool
+            p["options"] = options
+            p.setdefault("stream", False)
+            # мыслительный формат: think=False уже в payload
+            return _native_to_openai(httpx.post(
+                f"{native}/api/chat", headers=headers, json=p,
+                timeout=timeout_s))
+        return httpx.post(f"{base}/chat/completions", headers=headers,
+                          json=payload, timeout=timeout_s)
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
+        raise LLMError(str(e)) from e
+
+
+def _post_chat(payload: dict):
+    """Один POST /chat/completions в эксклюзивном LLM-замке (один анализ за
+    раз; ожидание — FIFO-очередью). Без redis замок — no-op."""
+    from .llm_gate import LLMGateTimeout, llm_turn
+    try:
         with llm_turn():
-            if native:
-                p = dict(payload)
-                options: dict = {}
-                for src, dst in (("temperature", "temperature"),
-                                 ("max_tokens", "num_predict")):
-                    if src in p:
-                        options[dst] = p.pop(src)
-                p.pop("num_predict", None)
-                p.pop("thinking", None)  # родному /api/chat достаточно `think` bool
-                p["options"] = options
-                p.setdefault("stream", False)
-                # мыслительный формат: think=False уже в payload
-                return _native_to_openai(httpx.post(
-                    f"{native}/api/chat", headers=headers, json=p,
-                    timeout=_request_timeout_s()))
-            return httpx.post(f"{base}/chat/completions", headers=headers,
-                              json=payload, timeout=_request_timeout_s())
+            return _post_once(payload, _request_timeout_s())
     except LLMGateTimeout as e:
         # ждали очереди слишком долго: нерепетитивно (LLMGateWaitError),
         # чтобы retries не умножали часовое ожидание на каждой попытке
         raise LLMGateWaitError(str(e)) from e
+
+
+def post_chat_once(payload: dict, timeout_s: float):
+    """Короткий служебный запрос к LLM без общего замка и ретраев (UI-AI).
+
+    Использует ту же transport-логику, что и протокол: для Ollama — родной
+    /api/chat, think=false по умолчанию, fallback без `think` при строгом 400.
+    """
+    global _THINK_REJECTED
+    started = time.monotonic()
+    p = dict(payload)
+    if not _THINK_REJECTED:
+        thinking_on = _thinking_enabled()
+        # два формата одновременно: ollama (`think`) и OpenAI-style (`thinking`)
+        p["think"] = thinking_on
+        p["thinking"] = {"type": "enabled" if thinking_on else "disabled"}
+    r = _post_once(p, timeout_s)
+    if (r.status_code == 400 and "think" in p
+            and "think" in (getattr(r, "text", "") or "").lower()):
+        _THINK_REJECTED = True
+        p.pop("think", None)
+        p.pop("thinking", None)
+        remaining = timeout_s - (time.monotonic() - started)
+        if remaining > 0.05:
+            r = _post_once(p, remaining)
+    return r
 
 
 class _NativeResp:

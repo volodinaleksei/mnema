@@ -3,39 +3,47 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, StrictInt
 
 from ..core.llm_client import LLMError
-from ..core.ui_ai import decide_ui_action, observe_ui_screen
+from ..core.ui_ai import (
+    MAX_CANDIDATES, MAX_IMAGE_B64_BYTES, MAX_IMAGES_HARD, MAX_LABEL_CHARS,
+    MAX_VALUE_CHARS, decide_ui_action, observe_ui_screen,
+)
 
 router = APIRouter()
 
 
 class UiCandidateIn(BaseModel):
-    id: int
-    role: str = ""
-    label: str = ""
-    text: str = ""
-    tag: str = ""
+    id: StrictInt
+    role: str = Field("", max_length=40)
+    label: str = Field("", max_length=MAX_LABEL_CHARS)
+    text: str = Field("", max_length=MAX_LABEL_CHARS)
+    tag: str = Field("", max_length=20)
+    type: str = Field("", max_length=20)
     frame: int = 0
 
 
 class UiImageIn(BaseModel):
-    mime: str = "image/png"
-    b64: str
+    mime: str = Field("image/png", max_length=40)
+    b64: str = Field(..., max_length=MAX_IMAGE_B64_BYTES)
 
 
 class UiAiDecideIn(BaseModel):
-    scene: str
-    goal: str
-    candidates: list[UiCandidateIn] = []
-    images: list[UiImageIn] = []
+    scene: str = Field(..., max_length=40)
+    goal: str = Field(..., max_length=40)
+    candidates: list[UiCandidateIn] = Field(default_factory=list,
+                                            max_length=MAX_CANDIDATES)
+    images: list[UiImageIn] = Field(default_factory=list,
+                                    max_length=MAX_IMAGES_HARD)
+    value: str | None = Field(None, max_length=MAX_VALUE_CHARS)
 
 
 class UiAiObserveIn(BaseModel):
-    expectation: str
-    dom_hints: str = ""
-    images: list[UiImageIn] = []
+    expectation: str = Field(..., max_length=40)
+    dom_hints: str = Field("", max_length=800)
+    images: list[UiImageIn] = Field(default_factory=list,
+                                    max_length=MAX_IMAGES_HARD)
 
 
 @router.post("/api/internal/ui-ai/decide")
@@ -50,6 +58,7 @@ def api_ui_ai_decide(body: UiAiDecideIn):
             body.scene, body.goal,
             [c.model_dump() for c in body.candidates],
             [i.model_dump() for i in body.images],
+            value=body.value,
         )
         return decision
     except ValueError as e:

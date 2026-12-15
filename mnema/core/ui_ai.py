@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import json
 import logging
-
-import httpx
+import re
+import time
 
 from . import settings
-from .llm_client import LLMError, _extract_json
+from .llm_client import LLMError, _extract_json, post_chat_once
 
 log = logging.getLogger("mnema.ui_ai")
 
@@ -35,6 +35,39 @@ GOALS = {
 }
 
 ALLOWED_SCENES = ("prejoin", "in_meeting", "dialog")
+
+# Зеркало белого списка web-bot/src/ui_ai.js (defense-in-depth на сервере).
+GOAL_ALLOW = {
+    "accept_cookies": re.compile(r"cookie|принять|accept", re.I),
+    "join_from_browser": re.compile(
+        r"join from browser|войти из браузера", re.I),
+    "join_meeting": re.compile(
+        r"^(join|присоединиться)$|join meeting|присоединиться к", re.I),
+    "fill_name": re.compile(r"name|имя|display", re.I),
+    "audio_route": re.compile(
+        r"join( with)?( computer)? audio|войти с компьютер|add audio|"
+        r"добавить аудио|start audio", re.I),
+    "mute_mic": re.compile(
+        r"mute( my)? microphone|выключить микрофон|отключить микрофон|"
+        r"^mute$", re.I),
+    "leave_meeting": re.compile(
+        r"leave|выйти|покинуть|оставить|^end$|end meeting|завершить|"
+        r"закончить", re.I),
+    "confirm_leave": re.compile(
+        r"leave meeting|leave this meeting|disconnect|end meeting|"
+        r"end for all|end all meetings|выйти|покинуть|отцепиться|"
+        r"завершить|закончить", re.I),
+    "exit_dialog": re.compile(r"^(exit|выйти|выход)$", re.I),
+}
+BANNED_LABEL = re.compile(
+    r"captcha|recaptcha|robot|verify you are human|i'?m not a robot|"
+    r"sign in|log in|login|войти в аккаунт|забыли пароль", re.I)
+DANGEROUS_END = re.compile(
+    r"end for all|end all meetings|end meeting for all|"
+    r"завершить.*всех|закончить.*всех", re.I)
+MIC_UNMUTE = re.compile(
+    r"unmute|start audio|включить микрофон|подключить микрофон", re.I)
+VISION_RETRY_STATUSES = (400, 415, 422)
 
 MAX_CANDIDATES = 60
 MAX_IMAGES_HARD = 8
@@ -112,6 +145,7 @@ def normalize_candidates(candidates) -> list[dict]:
             "label": _clip(raw.get("label"), MAX_LABEL_CHARS),
             "text": _clip(raw.get("text"), MAX_LABEL_CHARS),
             "tag": _clip(raw.get("tag"), 20),
+            "type": _clip(raw.get("type"), 20),
             "frame": _int_value(raw.get("frame"), 0),
         })
         if len(out) >= MAX_CANDIDATES:
@@ -127,15 +161,15 @@ def _int_value(value, default: int) -> int:
 
 
 def normalize_images(images, max_images: int) -> list[dict]:
-    """Проверить data-URL-картинки: только разрешённые mime и лимиты размера."""
-    if max_images <= 0:
-        return []
-    max_images = min(max_images, MAX_IMAGES_HARD)
+    """Проверить data-URL-картинки: только разрешённые mime и лимиты размера.
+
+    Валидируются все присланные элементы (даже сверх лимита), чтобы
+    некорректные изображения всегда давали 400, а не тихо терялись.
+    """
+    limit = min(max(int(max_images or 0), 0), MAX_IMAGES_HARD)
     out: list[dict] = []
     total = 0
     for raw in images or []:
-        if len(out) >= max_images:
-            break
         if not isinstance(raw, dict):
             continue
         mime = _clip(raw.get("mime"), 40).lower() or "image/png"
@@ -149,7 +183,8 @@ def normalize_images(images, max_images: int) -> list[dict]:
         total += len(b64)
         if total > MAX_TOTAL_IMAGES_BYTES:
             raise ValueError("суммарный размер скриншотов слишком большой")
-        out.append({"mime": mime, "b64": b64})
+        if len(out) < limit:
+            out.append({"mime": mime, "b64": b64})
     return out
 
 
@@ -171,19 +206,58 @@ def _model_for(has_images: bool) -> str:
     return model
 
 
+def _candidate_fields(candidate: dict) -> list[str]:
+    out = []
+    for key in ("label", "text", "role"):
+        value = " ".join(str(candidate.get(key) or "").split())
+        if value:
+            out.append(value[:MAX_LABEL_CHARS])
+    return out
+
+
+def candidate_allowed(goal: str, candidate: dict) -> bool:
+    """Проверить подписи/роль кандидата по тому же белому списку, что и JS."""
+    if not isinstance(candidate, dict):
+        return False
+    fields = _candidate_fields(candidate)
+    if any(BANNED_LABEL.search(f) for f in fields):
+        return False
+    if goal == "mute_mic" and any(MIC_UNMUTE.search(f) for f in fields):
+        return False
+    if goal != "confirm_leave" and any(DANGEROUS_END.search(f) for f in fields):
+        return False
+    allow = GOAL_ALLOW.get(goal)
+    if not allow:
+        return False
+    if any(allow.search(f) for f in fields):
+        return True
+    if goal == "fill_name":
+        tag = str(candidate.get("tag") or "").lower()
+        typ = str(candidate.get("type") or "").lower()
+        return (tag == "input" or candidate.get("role") == "textbox") \
+            and typ != "password"
+    return False
+
+
 def build_messages(scene: str, goal: str, candidates: list[dict],
-                   images: list[dict]) -> list[dict]:
+                   images: list[dict], value: str | None = None) -> list[dict]:
     goal_text = GOALS[goal]
+    instruction = (
+        "Выбери одно действие строго JSON по схеме. candidate_id — только "
+        "из candidates. Если нужной кнопки нет — none."
+    )
     user_payload = {
         "scene": scene,
         "goal_id": goal,
         "goal": goal_text,
         "candidates": candidates,
-        "instruction": (
-            "Выбери одно действие строго JSON по схеме. candidate_id — только "
-            "из candidates. Если нужной кнопки нет — none."
-        ),
+        "instruction": instruction,
     }
+    if goal == "fill_name" and value:
+        user_payload["value"] = value
+        user_payload["instruction"] = (
+            instruction + " Для fill_name используй переданное значение value."
+        )
     text = json.dumps(user_payload, ensure_ascii=False)
     if images:
         content: list[dict] = [{"type": "text", "text": text}]
@@ -202,35 +276,63 @@ def build_messages(scene: str, goal: str, candidates: list[dict],
     return [{"role": "system", "content": SYSTEM_PROMPT}, user_msg]
 
 
-def validate_decision(data: dict, candidates: list[dict]) -> dict:
+def _parse_candidate_id(raw) -> int:
+    if isinstance(raw, bool) or raw is None:
+        raise LLMError("candidate_id не число")
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        if not raw.is_integer():
+            raise LLMError("candidate_id не целое число")
+        return int(raw)
+    if isinstance(raw, str) and re.fullmatch(r"-?\d+", raw.strip()):
+        return int(raw)
+    raise LLMError("candidate_id не число")
+
+
+def validate_decision(data: dict, candidates: list[dict], goal: str | None = None,
+                      trusted_value: str | None = None) -> dict:
     """Строгая проверка ответа модели против списка кандидатов."""
     if not isinstance(data, dict):
         raise LLMError("решение UI не JSON-объект")
     action = _clip(data.get("action"), 20).lower()
     if action not in ALLOWED_ACTIONS:
         raise LLMError(f"недопустимое действие UI: {action!r}")
-    ids = {c["id"] for c in candidates}
+    by_id = {c["id"]: c for c in candidates}
     cid = data.get("candidate_id")
+    candidate = None
     if action in ("click", "fill"):
         if cid is None:
             raise LLMError("candidate_id обязателен для действия")
-        try:
-            cid = int(cid)
-        except (TypeError, ValueError) as e:
-            raise LLMError("candidate_id не число") from e
-        if cid not in ids:
+        if action == "fill" and goal is not None and goal != "fill_name":
+            raise LLMError(f"fill недопустим для цели {goal}")
+        cid = _parse_candidate_id(cid)
+        candidate = by_id.get(cid)
+        if candidate is None:
             raise LLMError(f"candidate_id {cid} отсутствует в списке")
+        if goal is not None and not candidate_allowed(goal, candidate):
+            raise LLMError(f"кандидат {cid} не разрешён для цели {goal}")
     else:
         cid = None
-    value = data.get("value")
     if action == "fill":
-        value = _clip(value, MAX_VALUE_CHARS)
-        if not value:
-            raise LLMError("value обязателен для fill")
+        if candidate is not None:
+            tag = str(candidate.get("tag") or "").lower()
+            role = str(candidate.get("role") or "").lower()
+            typ = str(candidate.get("type") or "").lower()
+            if (tag != "input" and role != "textbox") or typ == "password":
+                raise LLMError("fill разрешён только для текстового поля")
+        trusted = _clip(trusted_value, MAX_VALUE_CHARS)
+        if trusted:
+            value = trusted
+        else:
+            value = _clip(data.get("value"), MAX_VALUE_CHARS)
+            if not value:
+                raise LLMError("value обязателен для fill")
     else:
         value = None
+    raw_conf = data.get("confidence", 0.0)
     try:
-        confidence = float(data.get("confidence", 0.0))
+        confidence = 0.0 if isinstance(raw_conf, bool) else float(raw_conf)
     except (TypeError, ValueError):
         confidence = 0.0
     confidence = max(0.0, min(1.0, confidence))
@@ -243,38 +345,40 @@ def validate_decision(data: dict, candidates: list[dict]) -> dict:
     }
 
 
-def _post_llm(model: str, messages: list[dict], timeout_s: float) -> httpx.Response:
-    base = settings.get("LLM_BASE_URL", "").strip().rstrip("/")
-    if not base:
+def _post_llm(model: str, messages: list[dict], timeout_s: float):
+    if not settings.get("LLM_BASE_URL", "").strip():
         raise LLMError("LLM_BASE_URL не задан")
-    key = settings.get("LLM_API_KEY", "").strip()
-    headers = {"Authorization": f"Bearer {key}"} if key else {}
     payload = {
         "model": model,
         "messages": messages,
         "temperature": 0.0,
         "max_tokens": 200,
     }
-    return httpx.post(f"{base}/chat/completions", headers=headers,
-                      json=payload, timeout=timeout_s)
+    return post_chat_once(payload, timeout_s)
 
 
-def _content_from_response(r: httpx.Response) -> str:
+def _content_from_response(r) -> str:
     if r.status_code >= 400:
         raise LLMError(f"LLM HTTP {r.status_code}: {r.text[:200]}")
     try:
-        return r.json()["choices"][0]["message"]["content"]
+        content = r.json()["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError, ValueError) as e:
         raise LLMError(f"неожиданный формат ответа LLM: {e}") from e
+    if not isinstance(content, str):
+        raise LLMError("неожиданный формат ответа LLM: content не строка")
+    return content
 
 
 def decide_ui_action(scene: str, goal: str, candidates,
-                     images=None, timeout_s: float | None = None) -> dict:
+                     images=None, timeout_s: float | None = None,
+                     value: str | None = None) -> dict:
     """Вернуть нормализованное решение модели (или none с причиной)."""
     if scene not in ALLOWED_SCENES:
         raise ValueError(f"недопустимая сцена UI: {scene!r}")
     if goal not in GOALS:
         raise ValueError(f"недопустимая цель UI: {goal!r}")
+    max_images = _int_setting("UI_AI_MAX_IMAGES", 4)
+    all_imgs = normalize_images(images, max_images)
     if not _bool_setting("UI_AI_FALLBACK", True):
         return {"action": "none", "candidate_id": None, "value": None,
                 "confidence": 0.0, "reason": "ui_ai_disabled"}
@@ -285,30 +389,32 @@ def decide_ui_action(scene: str, goal: str, candidates,
     if not cands:
         return {"action": "none", "candidate_id": None, "value": None,
                 "confidence": 0.0, "reason": "no_candidates"}
-    vision = _bool_setting("UI_AI_VISION", True)
-    max_images = _int_setting("UI_AI_MAX_IMAGES", 4)
-    imgs = normalize_images(images, max_images) if vision else []
+    vision = _bool_setting("UI_AI_VISION", False)
+    imgs = all_imgs if vision else []
     timeout = timeout_s if timeout_s is not None else _float_setting(
         "UI_AI_TIMEOUT_S", 8.0, 1.0)
+    trusted_value = _clip(value, MAX_VALUE_CHARS) or None
     tried_with_images = bool(imgs)
     model = _model_for(tried_with_images)
-    try:
-        r = _post_llm(model, build_messages(scene, goal, cands, imgs), timeout)
-        if tried_with_images and r.status_code >= 400:
-            # Модель без vision не приняла картинки — пробуем тот же запрос
-            # текстом (DOM-кандидаты остаются полноценным входом).
-            log.warning("ui_ai: vision-запрос отклонён (%s) — retry без скриншотов",
-                        r.status_code)
+    started = time.monotonic()
+    r = _post_llm(
+        model, build_messages(scene, goal, cands, imgs, trusted_value), timeout)
+    if tried_with_images and r.status_code in VISION_RETRY_STATUSES:
+        # Модель без vision не приняла картинки — пробуем тот же запрос
+        # текстом (DOM-кандидаты остаются полноценным входом), не выходя
+        # за общий бюджет timeout_s.
+        log.warning("ui_ai: vision-запрос отклонён (%s) — retry без скриншотов",
+                    r.status_code)
+        remaining = timeout - (time.monotonic() - started)
+        if remaining > 0.05:
             tried_with_images = False
             model = _model_for(False)
-            r = _post_llm(model, build_messages(scene, goal, cands, []),
-                          timeout)
-        reply = _content_from_response(r)
-    except (httpx.HTTPError, LLMError) as e:
-        if isinstance(e, ValueError):
-            raise
-        raise LLMError(str(e)) from e
-    decision = validate_decision(_extract_json(reply), cands)
+            r = _post_llm(
+                model, build_messages(scene, goal, cands, [], trusted_value),
+                remaining)
+    reply = _content_from_response(r)
+    decision = validate_decision(
+        _extract_json(reply), cands, goal, trusted_value)
     decision["model"] = model
     decision["vision"] = tried_with_images
     return decision
@@ -387,19 +493,21 @@ def validate_observe(data: dict, expectation: str) -> dict:
     state = _clip(data.get("state"), 30).lower()
     if state not in OBSERVE_STATES:
         state = "unknown"
-    ok = bool(data.get("ok"))
+    raw_ok = data.get("ok")
+    ok = raw_ok if isinstance(raw_ok, bool) else False
     if expectation == "joined":
         if state == "joined":
-            ok = True
+            pass  # явный ok:false уважаем, state сам по себе не подтверждает
         elif state in OBSERVE_BLOCKING_STATES:
             ok = False
     elif expectation == "prejoin":
         if state == "prejoin":
-            ok = True
+            pass
         elif state != "unknown":
             ok = False
+    raw_conf = data.get("confidence", 0.0)
     try:
-        confidence = float(data.get("confidence", 0.0))
+        confidence = 0.0 if isinstance(raw_conf, bool) else float(raw_conf)
     except (TypeError, ValueError):
         confidence = 0.0
     confidence = max(0.0, min(1.0, confidence))
@@ -411,41 +519,43 @@ def validate_observe(data: dict, expectation: str) -> dict:
     }
 
 
+def _observe_skipped(reason: str, **extra) -> dict:
+    out = {"ok": True, "state": "unknown", "confidence": 0.0,
+           "reason": reason, "skipped": True}
+    out.update(extra)
+    return out
+
+
 def observe_ui_screen(expectation: str, images, dom_hints: str = "",
                       timeout_s: float | None = None) -> dict:
     """Проверить скриншот экрана: штатный pre-join / видим ли встречу."""
     if expectation not in OBSERVE_EXPECTATIONS:
         raise ValueError(f"недопустимое ожидание UI: {expectation!r}")
-    if not _bool_setting("UI_AI_FALLBACK", True):
-        return {"ok": True, "state": "unknown", "confidence": 0.0,
-                "reason": "ui_ai_disabled", "skipped": True}
-    if not _bool_setting("UI_AI_VERIFY", True):
-        return {"ok": True, "state": "unknown", "confidence": 0.0,
-                "reason": "ui_ai_verify_disabled", "skipped": True}
-    if not settings.get("LLM_BASE_URL", "").strip():
-        return {"ok": True, "state": "unknown", "confidence": 0.0,
-                "reason": "llm_not_configured", "skipped": True}
-    vision = _bool_setting("UI_AI_VISION", True)
     max_images = _int_setting("UI_AI_MAX_IMAGES", 4)
-    imgs = normalize_images(images, max_images) if vision else []
+    all_imgs = normalize_images(images, max_images)
+    if not _bool_setting("UI_AI_FALLBACK", True):
+        return _observe_skipped("ui_ai_disabled")
+    if not _bool_setting("UI_AI_VERIFY", False):
+        return _observe_skipped("ui_ai_verify_disabled")
+    if not settings.get("LLM_BASE_URL", "").strip():
+        return _observe_skipped("llm_not_configured")
+    vision = _bool_setting("UI_AI_VISION", False)
+    if not vision:
+        return _observe_skipped("vision_disabled")
+    imgs = all_imgs
+    if not imgs:
+        return _observe_skipped("no_images")
     timeout = timeout_s if timeout_s is not None else _float_setting(
         "UI_AI_TIMEOUT_S", 8.0, 1.0)
-    tried_with_images = bool(imgs)
-    model = _model_for(tried_with_images)
-    try:
-        r = _post_llm(
-            model, build_observe_messages(expectation, imgs, dom_hints), timeout)
-        if tried_with_images and r.status_code >= 400:
-            log.warning("ui_ai observe: vision-запрос отклонён (%s) — retry текстом",
-                        r.status_code)
-            tried_with_images = False
-            model = _model_for(False)
-            r = _post_llm(
-                model, build_observe_messages(expectation, [], dom_hints), timeout)
-        result = validate_observe(_extract_json(_content_from_response(r)),
-                                  expectation)
-    except (httpx.HTTPError, LLMError) as e:
-        raise LLMError(str(e)) from e
+    model = _model_for(True)
+    r = _post_llm(
+        model, build_observe_messages(expectation, imgs, dom_hints), timeout)
+    if r.status_code in VISION_RETRY_STATUSES:
+        log.warning("ui_ai observe: vision-запрос отклонён (%s) — пропуск проверки",
+                    r.status_code)
+        return _observe_skipped("vision_rejected", model=model, vision=True)
+    result = validate_observe(_extract_json(_content_from_response(r)),
+                              expectation)
     result["model"] = model
-    result["vision"] = tried_with_images
+    result["vision"] = True
     return result

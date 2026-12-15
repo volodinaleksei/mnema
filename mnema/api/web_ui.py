@@ -356,6 +356,28 @@ def web_upload_page(request: Request, job_id: int | None = None):
         "upload_job_id": job_id})
 
 
+def actual_recording_stats(job, audio) -> tuple[float | None, dt.datetime | None]:
+    """Фактическая длительность записи (по аудиофайлу) и время её окончания.
+
+    Длительность берётся из AudioFile.duration_s (wav приоритетнее mp3/webm),
+    фактическое окончание = started_ts + длительность. Если данных ещё нет
+    (например, запись не начата или аудио не загружено) — (None, None)."""
+    priority = {"wav": 0, "mp3": 1, "webm": 2}
+    candidates = [a for a in audio
+                  if a.duration_s is not None and a.duration_s > 0]
+    duration = None
+    if candidates:
+        best = min(candidates, key=lambda a: priority.get(a.kind, 3))
+        duration = float(best.duration_s)
+    started = job.started_ts
+    end = None
+    if duration is not None and started is not None:
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=dt.timezone.utc)
+        end = started + dt.timedelta(seconds=duration)
+    return duration, end
+
+
 @router.get("/jobs/{jid}", response_class=HTMLResponse)
 def web_job_detail(request: Request, jid: int):
     with get_session() as s:
@@ -382,13 +404,15 @@ def web_job_detail(request: Request, jid: int):
     if vsess:
         vsess["url"] = _vnc_payload(request, vsess)
     from ..core.stages import build_stages
+    actual_duration, actual_end = actual_recording_stats(job, audio)
     return templates.TemplateResponse(request, "job_detail.html", {
         "request": request, "job": job, "events": events, "audio": audio,
         "protocol": proto, "reviews": reviews, "pwd_present": pwd_present,
         "upload": up, "stages": build_stages(jid), "vnc_session": vsess,
         "parent_job": parent, "child_jobs": children,
         "split_boundaries": boundaries,
-        "split_boundary": sj.get("boundary_t")})
+        "split_boundary": sj.get("boundary_t"),
+        "actual_duration": actual_duration, "actual_end": actual_end})
 
 
 @router.get("/jobs/{jid}/log", response_class=HTMLResponse)

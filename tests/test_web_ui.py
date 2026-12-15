@@ -117,6 +117,58 @@ def test_job_detail_has_breadcrumbs_and_em_dash_for_missing_zoom_id(web):
     assert "<th>Встреча Zoom</th><td>—</td>" in html
 
 
+def test_job_detail_shows_actual_end_and_duration(web):
+    """Фактическое окончание = started_ts + длительность аудио; длительность
+    берётся из AudioFile.duration_s (wav приоритетнее mp3/webm)."""
+    from mnema.core.db import get_session
+    from mnema.core.models import AudioFile, Job
+    started = dt.datetime(2026, 12, 15, 13, 25, tzinfo=dt.timezone.utc)
+    with get_session() as s:
+        j = Job(topic="Факт", status="processing", started_ts=started)
+        s.add(j)
+        s.flush()
+        jid = j.id
+        s.add(AudioFile(job_id=jid, kind="webm", path="/tmp/a.webm",
+                        duration_s=10.0))
+        s.add(AudioFile(job_id=jid, kind="mp3", path="/tmp/a.mp3",
+                        duration_s=3725.0))
+        s.add(AudioFile(job_id=jid, kind="wav", path="/tmp/a.wav",
+                        duration_s=3725.0))
+        s.commit()
+    html = web.get(f"/jobs/{jid}").text
+    assert "<th>Фактическое окончание (МСК)</th><td>15.12.2026 17:27</td>" in html
+    assert "<th>Длительность фактическая</th><td>1 ч 2 мин 5 с</td>" in html
+
+
+def test_job_detail_actual_stats_empty_without_audio(web):
+    jid = _mk_job(topic="Без аудио", status="processing")
+    html = web.get(f"/jobs/{jid}").text
+    assert "<th>Фактическое окончание (МСК)</th><td>—</td>" in html
+    assert "<th>Длительность фактическая</th><td>—</td>" in html
+
+
+def test_actual_recording_stats_handler_naive_start(web):
+    """Наивный started_ts из SQLite трактуется как UTC (как fmt_local)."""
+    from types import SimpleNamespace
+    from mnema.api.web_ui import actual_recording_stats
+    job = SimpleNamespace(started_ts=dt.datetime(2026, 12, 15, 13, 25))
+    audio = [SimpleNamespace(kind="mp3", duration_s=90.0)]
+    duration, end = actual_recording_stats(job, audio)
+    assert duration == 90.0
+    assert end == dt.datetime(2026, 12, 15, 13, 26, 30,
+                              tzinfo=dt.timezone.utc)
+
+
+def test_actual_recording_stats_skips_zero_and_none(web):
+    from types import SimpleNamespace
+    from mnema.api.web_ui import actual_recording_stats
+    job = SimpleNamespace(started_ts=dt.datetime(2026, 1, 1,
+                                                 tzinfo=dt.timezone.utc))
+    audio = [SimpleNamespace(kind="wav", duration_s=None),
+             SimpleNamespace(kind="mp3", duration_s=0.0)]
+    assert actual_recording_stats(job, audio) == (None, None)
+
+
 def test_empty_states_on_lists(web):
     assert "Встреч пока нет" in web.get("/jobs").text
     assert "Протоколов пока нет" in web.get("/protocols").text

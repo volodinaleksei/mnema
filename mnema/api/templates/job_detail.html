@@ -65,6 +65,8 @@
     <tr><th>Начало (МСК)</th><td>{{ job.start_at|msk }}</td></tr>
     {% if job.end_at %}<tr><th>Плановое окончание (МСК)</th><td>{{ job.end_at|msk }}</td></tr>{% endif %}
     <tr><th>Запись начата (МСК)</th><td>{{ job.started_ts|msk }}</td></tr>
+    <tr><th>Фактическое окончание (МСК)</th><td>{{ actual_end|msk }}</td></tr>
+    <tr><th>Длительность фактическая</th><td>{% if actual_duration is not none %}{{ actual_duration|human_duration }}{% else %}—{% endif %}</td></tr>
     <tr><th>Завершено (МСК)</th><td>{{ job.ended_ts|msk }}</td></tr>
     {% if job.fail_reason %}<tr><th>Причина сбоя</th><td title="{{ action_ru(job.fail_reason) }}">{{ reason_ru(job.fail_reason) }} <span class="muted">({{ job.fail_reason }})</span></td></tr>{% endif %}
     {% if job.error %}<tr><th>Ошибка</th><td>{{ job.error }}</td></tr>{% endif %}

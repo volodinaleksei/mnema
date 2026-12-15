@@ -1,5 +1,4 @@
 {% extends "base.html" %}
-{% from "_macros.html" import badge %}
 {% set MONTHS = ['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'] %}
 {% set DOWS = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'] %}
 {% macro sched_date(d) -%}{{ d.day }} {{ MONTHS[d.month - 1] }} {{ d.year }}{%- endmacro %}
@@ -26,23 +25,41 @@
        title="Следующий день" aria-label="Следующий день">›</a>
   </div>
   {% if view.day_items %}
-  <div class="sched-strip" id="schedStrip" role="region" tabindex="0" aria-label="Встречи за {{ sched_date(view.selected) }}">
-    {% for it in view.day_items %}
-    <a class="sched-chip st-{{ it.status }}" href="/jobs/{{ it.id }}"
-       title="{{ it.topic or 'Без темы' }} · {{ status_label(it.status) }}">
-      <span class="sched-chip-time">
-        {{ it.start_l|hm }}{% if it.end_l %}<span class="sched-chip-dash">–</span>{{ it.end_l|hm }}{% if it.estimated_end %}*{% endif %}{% endif %}
-      </span>
-      <span class="sched-chip-topic">{{ it.topic or 'Встреча #' ~ it.id }}</span>
-      <span class="sched-chip-foot">
-        {{ badge(it.status) }}
-        {% if it.source == 'upload' %}<span class="badge upload">Архив</span>{% endif %}
-      </span>
-    </a>
-    {% endfor %}
+  {% set span_min = view.scale_end_min - view.scale_start_min %}
+  {% set now_pct = (view.now_min - view.scale_start_min) / span_min * 100 %}
+  <div class="sched-timeline" id="schedTimeline"
+       data-now-min="{{ view.now_min }}"
+       data-start-min="{{ view.scale_start_min }}"
+       data-end-min="{{ view.scale_end_min }}"
+       aria-label="Шкала дня {{ sched_date(view.selected) }}: с {{ view.scale_start_min // 60 }} до {{ view.scale_end_min // 60 }} часов">
+    <div class="sched-scale" aria-hidden="true">
+      {% for h in range(view.scale_start_min // 60, view.scale_end_min // 60 + 1) %}
+      <span class="sched-scale-l" style="left:{{ ((h * 60 - view.scale_start_min) / span_min * 100)|round(2) }}%">{{ '%02d'|format(h) }}</span>
+      {% endfor %}
+    </div>
+    <div class="sched-lanes" style="height:{{ view.day_lanes * view.lane_px }}px">
+      {% for h in range(view.scale_start_min // 60, view.scale_end_min // 60 + 1) %}
+      <span class="sched-gridline" style="left:{{ ((h * 60 - view.scale_start_min) / span_min * 100)|round(2) }}%" aria-hidden="true"></span>
+      {% endfor %}
+      {% for b in view.day_blocks %}
+      <a class="sched-block st-{{ b.status }}{{ ' is-clamped' if b.clamped }}"
+         href="/jobs/{{ b.id }}"
+         style="left:{{ b.left_pct }}%;width:{{ b.width_pct }}%;top:{{ b.lane * view.lane_px }}px;height:{{ view.block_h_px }}px"
+         title="{{ b.topic or 'Без темы' }} · {{ b.start_l|hm }}{% if b.end_l %}–{{ b.end_l|hm }}{% endif %} · {{ status_label(b.status) }}{% if b.clamped %} · вне шкалы {{ view.scale_start_min // 60 }}–{{ view.scale_end_min // 60 }}: блок прижат к краю{% endif %}">
+        <span class="sched-block-time">{{ b.start_l|hm }}{% if b.end_l %}–{{ b.end_l|hm }}{% if b.estimated_end %}*{% endif %}{% endif %}</span>
+        <span class="sched-block-topic">{{ b.topic or 'Встреча #' ~ b.id }}</span>
+      </a>
+      {% endfor %}
+      {% if view.is_today %}
+      <div class="sched-now" id="schedNow"
+           style="left:{{ (0 if now_pct < 0 else (100 if now_pct > 100 else now_pct))|round(2) }}%"></div>
+      {% endif %}
+    </div>
   </div>
-  <p class="muted mt-md">Прокручивайте полоску колесом или стрелками ←/→.
-    {% if view.has_estimated_end %}Время окончания с <code>*</code> — плановое: встреча уже шла и могла закончиться раньше или позже.{% endif %}</p>
+  <p class="muted mt-md">Шкала {{ '%02d'|format(view.scale_start_min // 60) }}:00–{{ '%02d'|format(view.scale_end_min // 60) }}:00.
+    {% if view.is_today %}Красная линия — текущее время, двигается сама.{% endif %}
+    {% if view.has_estimated_end %}Окончание с <code>*</code> — плановое: встреча уже шла и могла закончиться раньше или позже.{% endif %}
+    {% if view.day_blocks|selectattr('clamped')|list %}Встречи вне шкалы прижаты к её краям — точное время в подсказке.{% endif %}</p>
   {% else %}
   <div class="empty">
     <span class="empty-title">На этот день встреч нет</span>
@@ -94,18 +111,23 @@
 {% block scripts %}
 <script>
 (function(){
-  var strip=document.getElementById('schedStrip');
-  if(!strip) return;
-  strip.addEventListener('wheel',function(e){
-    if(Math.abs(e.deltaY)>Math.abs(e.deltaX)){ strip.scrollLeft+=e.deltaY; e.preventDefault(); }
-  },{passive:false});
-  // стрелки листают полоску, только когда она в фокусе (иначе не мешаем
-  // прокрутке страницы и вводу в полях)
-  strip.addEventListener('keydown',function(e){
-    if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight') return;
-    strip.scrollLeft+=(e.key==='ArrowRight'?1:-1)*Math.max(160,strip.clientWidth*0.6);
-    e.preventDefault();
-  });
+  // красная линия «сейчас»: старт от серверного now_min, дальше двигается
+  // по часам браузера (каждые 30 с); вне шкалы 8–19 скрывается
+  var tl=document.getElementById('schedTimeline'),
+      now=document.getElementById('schedNow');
+  if(!tl||!now||!tl.dataset.nowMin) return;
+  var base=parseFloat(tl.dataset.nowMin),
+      start=parseFloat(tl.dataset.startMin),
+      end=parseFloat(tl.dataset.endMin),
+      t0=Date.now();
+  function tick(){
+    var m=base+(Date.now()-t0)/60000;
+    if(m<start||m>end){now.style.display='none';return;}
+    now.style.display='';
+    now.style.left=((m-start)/(end-start)*100)+'%';
+  }
+  tick();
+  setInterval(tick,30000);
 })();
 </script>
 {% endblock %}

@@ -24,6 +24,14 @@ from .tz import app_tz, to_local
 HIDDEN_STATUSES = frozenset({"cancelled"})
 # максимум чипов в ячейке недельной сетки (остальное — «+N ещё»)
 CELL_MAX = 3
+# дневная шкала: 08:00–19:00; вне шкалы встречи прижимаются к её краям
+DAY_START_MIN = 8 * 60
+DAY_END_MIN = 19 * 60
+# встреча без end_at рисуется блоком этой длительности (мин)
+MIN_BLOCK_MIN = 20
+# высота блока и шаг дорожек в пикселях (совпадает с CSS .sched-block)
+BLOCK_H_PX = 34
+LANE_PX = 40
 
 
 def parse_iso_date(value: str | None) -> dt.date | None:
@@ -128,14 +136,64 @@ def plural_ru(n: int, one: str, few: str, many: str) -> str:
     return few
 
 
+def _day_minutes(value: dt.datetime) -> int:
+    return value.hour * 60 + value.minute
+
+
+def layout_day(day_items: list[dict],
+               start_min: int = DAY_START_MIN,
+               end_min: int = DAY_END_MIN,
+               min_block_min: int = MIN_BLOCK_MIN) -> tuple[list[dict], int]:
+    """Блоки дня на временной шкале [start_min, end_min) минут.
+
+    Возвращает (blocks, lanes): left/width — проценты длины шкалы, lane —
+    номер дорожки (пересекающиеся встречи не накладываются). Встреча целиком
+    вне шкалы прижимается к ближайшему краю и помечается `clamped=True`
+    (фактическое время — в тултипе). Встреча без конца рисуется блоком
+    min_block_min минут. Число дорожек нужно для высоты контейнера.
+    """
+    span = end_min - start_min
+    blocks: list[dict] = []
+    lanes: list[int] = []  # окончание (мин) последней встречи каждой дорожки
+    for it in sorted(day_items, key=lambda x: (x["start_l"], x["id"])):
+        s = _day_minutes(it["start_l"])
+        e = _day_minutes(it["end_l"]) if it.get("end_l") else s + min_block_min
+        if e <= s:  # битые данные (конец <= начала) — рисуем короткий блок
+            e = s + min_block_min
+        if e <= start_min:
+            cs = ce = start_min
+        elif s >= end_min:
+            cs = ce = end_min
+        else:
+            cs, ce = max(s, start_min), min(e, end_min)
+        # lane считаем по фактическому времени (даже у прижатых к краю)
+        lane = next((i for i, last in enumerate(lanes) if last <= s), None)
+        if lane is None:
+            lane = len(lanes)
+            lanes.append(0)
+        lanes[lane] = max(lanes[lane], e)
+        blocks.append({
+            "id": it["id"], "topic": it.get("topic", ""),
+            "status": it["status"], "source": it.get("source", "zoom"),
+            "start_l": it["start_l"], "end_l": it.get("end_l"),
+            "estimated_end": bool(it.get("estimated_end")),
+            "left_pct": round((cs - start_min) / span * 100, 3),
+            "width_pct": round((ce - cs) / span * 100, 3),
+            "lane": lane,
+            "clamped": cs != s or ce != e,
+        })
+    return blocks, max(1, len(lanes))
+
+
 def build_view(items: list[dict], selected: dt.date,
                week_start: dt.date, today: dt.date,
                cell_max: int = CELL_MAX) -> dict:
-    """Готовая к рендеру картина недели: полоска выбранного дня + 7 ячеек."""
+    """Готовая к рендеру картина недели: шкала дня + 7 ячеек."""
     by_day = group_by_day(items)
     week_dates = [week_start + dt.timedelta(days=i) for i in range(7)]
     day_items = sorted(by_day.get(selected, []),
                        key=lambda it: (it["start_l"], it["id"]))
+    day_blocks, day_lanes = layout_day(day_items)
     grid = []
     for d in week_dates:
         di = sorted(by_day.get(d, []), key=lambda it: (it["start_l"], it["id"]))
@@ -160,7 +218,14 @@ def build_view(items: list[dict], selected: dt.date,
         "today": today,
         "is_today": selected == today,
         "day_items": day_items,
-        # подсказка про `*`: есть ли в полоске плановое окончание
+        # блоки дня на шкале 8–19 и число дорожек для высоты контейнера
+        "day_blocks": day_blocks,
+        "day_lanes": day_lanes,
+        "scale_start_min": DAY_START_MIN,
+        "scale_end_min": DAY_END_MIN,
+        "block_h_px": BLOCK_H_PX,
+        "lane_px": LANE_PX,
+        # подсказка про `*`: есть ли в дне плановое окончание
         "has_estimated_end": any(it["end_l"] and it["estimated_end"]
                                  for it in day_items),
         "day_scheduled": sum(1 for it in day_items if it["status"] == "scheduled"),

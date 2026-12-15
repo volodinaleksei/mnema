@@ -17,8 +17,8 @@ os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")
 os.environ.setdefault("APP_TZ", "Europe/Moscow")
 
 from mnema.core.schedule import (build_view, estimated_end, fetch_week,
-                                 group_by_day, parse_iso_date, plural_ru,
-                                 resolve_range, week_bounds)
+                                 group_by_day, layout_day, parse_iso_date,
+                                 plural_ru, resolve_range, week_bounds)
 from mnema.core.tz import to_local
 
 
@@ -232,6 +232,101 @@ def test_build_view_has_estimated_end_any_item():
     assert view2["has_estimated_end"] is True
 
 
+# ---------- шкала дня: layout_day ----------
+
+def test_layout_day_position_and_width():
+    # 10:00–11:00 на шкале 8:00–19:00 (660 мин): left=(600-480)/660, width=60/660
+    items = [_item(1, dt.datetime(2026, 12, 10, 10, 0),
+                   end_l=dt.datetime(2026, 12, 10, 11, 0))]
+    blocks, lanes = layout_day(items)
+    assert len(blocks) == 1
+    assert blocks[0]["left_pct"] == pytest.approx(18.182, abs=0.001)
+    assert blocks[0]["width_pct"] == pytest.approx(9.091, abs=0.001)
+    assert blocks[0]["lane"] == 0
+    assert blocks[0]["clamped"] is False
+    assert lanes == 1
+
+
+def test_layout_day_no_end_gets_min_block():
+    items = [_item(1, dt.datetime(2026, 12, 10, 10, 0))]  # end_l=None
+    blocks, _ = layout_day(items)
+    assert blocks[0]["width_pct"] == pytest.approx(20 / 660 * 100, abs=0.001)
+
+
+def test_layout_day_clamped_before_scale():
+    early = _item(1, dt.datetime(2026, 12, 10, 7, 0),
+                  end_l=dt.datetime(2026, 12, 10, 7, 30))
+    blocks, _ = layout_day([early])
+    assert blocks[0]["left_pct"] == 0.0
+    assert blocks[0]["width_pct"] == 0.0
+    assert blocks[0]["clamped"] is True
+
+
+def test_layout_day_partial_overlap_with_scale():
+    # 07:30–08:30: видна часть 8:00–8:30
+    it = _item(1, dt.datetime(2026, 12, 10, 7, 30),
+               end_l=dt.datetime(2026, 12, 10, 8, 30))
+    blocks, _ = layout_day([it])
+    assert blocks[0]["left_pct"] == 0.0
+    assert blocks[0]["width_pct"] == pytest.approx(30 / 660 * 100, abs=0.001)
+    assert blocks[0]["clamped"] is True
+
+
+def test_layout_day_clamped_after_scale():
+    late = _item(1, dt.datetime(2026, 12, 10, 20, 0),
+                 end_l=dt.datetime(2026, 12, 10, 21, 0))
+    blocks, _ = layout_day([late])
+    assert blocks[0]["left_pct"] == 100.0
+    assert blocks[0]["width_pct"] == 0.0
+    assert blocks[0]["clamped"] is True
+
+
+def test_layout_day_overlaps_get_separate_lanes():
+    a = _item(1, dt.datetime(2026, 12, 10, 10, 0),
+              end_l=dt.datetime(2026, 12, 10, 11, 0))
+    b = _item(2, dt.datetime(2026, 12, 10, 10, 30),
+              end_l=dt.datetime(2026, 12, 10, 11, 30))
+    blocks, lanes = layout_day([a, b])
+    assert lanes == 2
+    assert {blk["lane"] for blk in blocks} == {0, 1}
+
+
+def test_layout_day_sequential_share_one_lane():
+    a = _item(1, dt.datetime(2026, 12, 10, 10, 0),
+              end_l=dt.datetime(2026, 12, 10, 11, 0))
+    b = _item(2, dt.datetime(2026, 12, 10, 11, 0),
+              end_l=dt.datetime(2026, 12, 10, 12, 0))
+    blocks, lanes = layout_day([a, b])
+    assert lanes == 1
+    assert {blk["lane"] for blk in blocks} == {0}
+
+
+def test_layout_day_bad_end_before_start_is_fixed():
+    it = _item(1, dt.datetime(2026, 12, 10, 10, 0),
+               end_l=dt.datetime(2026, 12, 10, 9, 0))
+    blocks, _ = layout_day([it])
+    assert blocks[0]["width_pct"] == pytest.approx(20 / 660 * 100, abs=0.001)
+
+
+def test_layout_day_empty():
+    blocks, lanes = layout_day([])
+    assert blocks == []
+    assert lanes == 1
+
+
+def test_build_view_day_blocks_and_scale():
+    a = _item(1, dt.datetime(2026, 12, 10, 10, 0),
+              end_l=dt.datetime(2026, 12, 10, 11, 0))
+    b = _item(2, dt.datetime(2026, 12, 10, 10, 30),
+              end_l=dt.datetime(2026, 12, 10, 11, 30))
+    view = build_view([a, b], dt.date(2026, 12, 10), dt.date(2026, 12, 7),
+                      dt.date(2026, 12, 10))
+    assert len(view["day_blocks"]) == 2
+    assert view["day_lanes"] == 2
+    assert view["scale_start_min"] == 8 * 60
+    assert view["scale_end_min"] == 19 * 60
+
+
 # ---------- выборка из БД ----------
 
 def test_fetch_week_returns_only_week_starting_jobs(client):
@@ -418,3 +513,38 @@ def test_schedule_no_star_hint_for_planned_only(client):
                  end_at=_msk_day_hour(today, 23)))
     r = client.get("/schedule")
     assert "плановое" not in r.text
+
+
+def test_schedule_day_view_renders_scale(client):
+    today = _today_local()
+    _add(_mk_job(topic="Утренняя", status="scheduled",
+                 start_at=_msk_day_hour(today, 10),
+                 end_at=_msk_day_hour(today, 11)))
+    r = client.get("/schedule")
+    assert "sched-timeline" in r.text
+    assert "sched-block" in r.text
+    assert ">08<" in r.text and ">19<" in r.text  # подписи краёв шкалы
+
+
+def test_schedule_now_line_only_for_today(client):
+    today = _today_local()
+    _add(_mk_job(topic="Сейчас", start_at=_msk_day_hour(today, 10),
+                 end_at=_msk_day_hour(today, 11)))
+    r = client.get("/schedule")
+    assert 'id="schedNow"' in r.text
+    assert re.search(r'data-now-min="\d+"', r.text) is not None
+    other = today - dt.timedelta(days=10)
+    r2 = client.get(f"/schedule?day={other.isoformat()}")
+    assert 'id="schedNow"' not in r2.text
+
+
+def test_schedule_evening_job_clamped_to_scale_edge(client):
+    today = _today_local()
+    jid, = _add(_mk_job(topic="Вечерняя", status="scheduled",
+                        start_at=_msk_day_hour(today, 21),
+                        end_at=_msk_day_hour(today, 22)))
+    r = client.get("/schedule")
+    assert "Вечерняя" in r.text
+    assert "is-clamped" in r.text
+    assert "прижат к краю" in r.text
+    assert f"/jobs/{jid}" in r.text

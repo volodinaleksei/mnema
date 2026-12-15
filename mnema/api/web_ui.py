@@ -20,7 +20,7 @@ from ..core.notify import NotifyService  # noqa: F401
 from ..core.pipeline import transition  # noqa: F401
 from ..core.presets_api import add_preset, delete_preset, get_preset_join, list_presets
 from ..core.scheduler import import_ics
-from ..core.tz import local_to_utc
+from ..core.tz import local_to_utc, to_local
 from ..core.zoom_link import link_valid
 from ..core import uploads as uploads_svc
 from ..core import vnc as vnc_svc
@@ -136,9 +136,12 @@ def web_schedule(request: Request, day: str | None = None,
     today = today_local()
     selected, monday = resolve_range(day, week, today)
     items = fetch_week(monday)
+    view = build_view(items, selected, monday, today)
+    # стартовая позиция красной линии «сейчас» (JS двигает её дальше сам)
+    now_l = to_local(dt.datetime.now(dt.timezone.utc))
+    view["now_min"] = now_l.hour * 60 + now_l.minute
     return templates.TemplateResponse(request, "schedule.html", {
-        "request": request,
-        "view": build_view(items, selected, monday, today)})
+        "request": request, "view": view})
 
 
 @router.get("/jobs", response_class=HTMLResponse)

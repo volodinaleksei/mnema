@@ -226,8 +226,8 @@ def test_schedule_job_for_future_respects_prejoin(db, monkeypatch):
     assert delta < 1  # наивный datetime из SQLite = UTC, без повторного СДВИГА
 
 
-def test_schedule_job_for_default_prejoin_is_five_minutes(db, monkeypatch):
-    """Без BOT_PREJOIN_SECONDS bot подключается за 300 с до start_at."""
+def test_schedule_job_for_default_prejoin_is_seven_minutes(db, monkeypatch):
+    """Без BOT_PREJOIN_SECONDS bot подключается за 420 с до start_at."""
     from mnema.core import scheduler, jobs_launch
     called: list[tuple[int, dt.datetime]] = []
     monkeypatch.delenv("BOT_PREJOIN_SECONDS", raising=False)
@@ -237,7 +237,7 @@ def test_schedule_job_for_default_prejoin_is_five_minutes(db, monkeypatch):
     jid = _mk_job("scheduled", _mk_naive_utc(expected))
     scheduler.schedule_job_for(jid)
     assert len(called) == 1
-    delta = abs((called[0][1] - (expected - dt.timedelta(seconds=300))).total_seconds())
+    delta = abs((called[0][1] - (expected - dt.timedelta(seconds=420))).total_seconds())
     assert delta < 1
 
 

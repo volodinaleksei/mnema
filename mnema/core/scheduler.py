@@ -201,7 +201,7 @@ def schedule_job_for(job_id: int) -> None:
         except Exception:  # noqa: BLE001 — статус мог уже смениться
             pass
         return
-    prejoin = int(settings.get("BOT_PREJOIN_SECONDS", "300") or 300)
+    prejoin = int(settings.get("BOT_PREJOIN_SECONDS", "420") or 420)
     nowts = dt.datetime.now(dt.timezone.utc)
     if start_at is None:
         run_at = nowts

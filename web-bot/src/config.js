@@ -7,8 +7,8 @@ export function loadConfig() {
     botName: process.env.BOT_NAME || "Mnema",
     urlTemplate: process.env.RECORDER_URL_TEMPLATE ||
       "https://app.zoom.us/wc/{meeting_id}/join?pwd={pwd}",
-    prejoinSeconds: posInt(process.env.BOT_PREJOIN_SECONDS, 300, 1),
-    joinDeadlineMin: posInt(process.env.JOIN_DEADLINE_MIN, 10, 1),
+    prejoinSeconds: posInt(process.env.BOT_PREJOIN_SECONDS, 420, 1),
+    joinDeadlineMin: posInt(process.env.JOIN_DEADLINE_MIN, 15, 1),
     silenceEndTimeoutMin: posInt(process.env.SILENCE_END_TIMEOUT_MIN, 5, 1),
     // ранний alert оператору: измеренная тишина >= это время после входа
     // (или последнего звука) -> письмо, чтобы успеть вмешаться; 0 — выключено

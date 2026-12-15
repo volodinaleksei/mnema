@@ -7,7 +7,11 @@
     METHOD:REQUEST, SEQUENCE 1  -> обновить время/тему/ссылку (scheduled);
                                    если встреча уже launching/recording —
                                    остановить запись и пересоздать встречу
-                                   на новое время с тем же UID
+                                   на новое время с тем же UID;
+                                   если старая встреча завершена/отменена/
+                                   ждёт LLM или ревью — снять UID со старой,
+                                   создать новую на новое время (или привязать
+                                   к уже заведённой вручную scheduled-встрече)
     METHOD:CANCEL               -> отменить ещё не начатую / идущую встречу
 
 Настройки — только env (см. registry.py, блок mail). Пароль не логируется.
@@ -61,6 +65,13 @@ CANCEL_STATUSES = ("scheduled", "launching", "recording", "uploading")
 # для этих статусов перенос письмом = остановить текущую запись и создать
 # новую встречу на новое время (с тем же UID)
 RESCHEDULE_RUNNING_STATUSES = ("launching", "recording")
+# статусы, в которых старая встреча уже не идёт и её запись/обработка не
+# прерывается: перенос письмом создаёт новую встречу на будущее время (UID
+# снимается со старой), а не теряется как mail_update_ignored
+RESCHEDULE_DETACH_STATUSES = ("done", "failed", "cancelled",
+                              "awaiting_llm", "awaiting_review")
+# ручные встречи, которые можно привязать к почтовому UID вместо дубля
+MANUAL_CREATED_BY = ("web", "api")
 # защита памяти: огромное письмо (видео-вложение) не парсим
 MAX_MESSAGE_BYTES = 25 * 1024 * 1024
 # перманентно падающее письмо (битый парсинг/баг обработки) не должно
@@ -697,6 +708,123 @@ def _reschedule_running_job(job: Job, *, mail: dict, old_status: str,
     return "updated", f"#{old_id} -> #{created.id}"
 
 
+def _find_manual_match(*, topic: str, start: dt.datetime,
+                       end: dt.datetime | None, link: str | None,
+                       mid: str | None) -> Job | None:
+    """Ручная scheduled-встреча, совпадающая с событием письма.
+
+    Нужна, чтобы перенос/повторное приглашение не создавало дубль рядом с
+    встречей, которую оператор уже завёл вручную (web-UI или API).
+    """
+    with get_session() as s:
+        candidates = list(s.scalars(select(Job).where(
+            Job.status == "scheduled",
+            Job.ics_uid.is_(None),
+            Job.created_by.in_(MANUAL_CREATED_BY),
+            Job.source == "zoom",
+        ).order_by(Job.id)).all())
+    for job in candidates:
+        if _same_event(job, topic=topic, start=start, end=end,
+                       link=link, mid=mid, pwd=None):
+            return job
+    return None
+
+
+def _adopt_manual_job(job: Job, *, mail: dict, dedup_uid: str,
+                      topic: str, start: dt.datetime,
+                      end: dt.datetime | None, meeting_arg: str,
+                      pwd: str | None,
+                      old_job_id: int | None = None) -> tuple[str, str]:
+    """Привязать ручную scheduled-встречу к почтовому UID и владению mail."""
+    old_creator = job.created_by
+    target_topic = topic or job.topic or f"Meeting {job.zoom_meeting_id or job.id}"
+    try:
+        update_job(job.id, topic=target_topic, meeting_link=meeting_arg,
+                   pwd=pwd or "", start_at=start,
+                   end_at=end if end is not None else _KEEP)
+    except (KeyError, ValueError):
+        return "skipped", f"#{job.id} уже нельзя изменить"
+    with get_session() as s:
+        current = s.get(Job, job.id)
+        if current is None or current.status != "scheduled":
+            return "skipped", f"#{job.id} изменилась во время привязки"
+        if current.ics_uid not in (None, dedup_uid):
+            return "skipped", f"#{job.id} уже привязана к {current.ics_uid}"
+        current.ics_uid = dedup_uid
+        current.created_by = MAIL_CREATED_BY
+        s.commit()
+    detail = (f"письмо: {mail.get('subject', '')}; ручная встреча "
+              f"({old_creator}) привязана к UID")
+    if old_job_id is not None:
+        _add_event(job.id, "mail_rescheduled", f"перенос с #{old_job_id}; "
+                                                f"{detail}")
+    else:
+        _add_event(job.id, "mail_updated", detail)
+    return "updated", f"#{job.id}"
+
+
+def _reschedule_detached_job(job: Job, *, mail: dict, old_status: str,
+                             dedup_uid: str, topic: str,
+                             start: dt.datetime, end: dt.datetime | None,
+                             link: str | None, mid: str | None,
+                             meeting_arg: str, pwd: str | None
+                             ) -> tuple[str, str]:
+    """Перенести завершённую старую встречу на новое время.
+
+    Старая встреча не отменяется (её запись/протокол уже готовы или
+    обработка завершилась ошибкой/отменой), но освобождает UID. Дальше
+    привязываемся к совпавшей ручной встрече либо создаём новую.
+    """
+    old_id = job.id
+    old_mid = job.zoom_meeting_id
+    old_pwd = get_pwd(job.pwd_ref) or None
+    old_duration = job.duration_max_min
+    with get_session() as s:
+        old = s.get(Job, old_id)
+        if old is not None:
+            old.ics_uid = None
+            s.commit()
+
+    def restore_uid() -> None:
+        with get_session() as s:
+            old = s.get(Job, old_id)
+            if old is not None and old.ics_uid is None:
+                old.ics_uid = dedup_uid
+                s.commit()
+
+    keep_pwd = pwd or (old_pwd if old_mid and mid and old_mid == mid else None)
+    try:
+        manual = _find_manual_match(topic=topic, start=start, end=end,
+                                    link=link, mid=mid)
+        if manual is not None:
+            adopted = _adopt_manual_job(
+                manual, mail=mail, dedup_uid=dedup_uid, topic=topic,
+                start=start, end=end, meeting_arg=meeting_arg, pwd=keep_pwd,
+                old_job_id=old_id)
+            if adopted[0] == "updated":
+                _add_event(old_id, "mail_rescheduled",
+                           f"перенос встречи в статусе {old_status}: "
+                           f"привязана ручная встреча #{manual.id}; письмо: "
+                           f"{mail.get('subject', '')}")
+                return adopted
+        created = create_job(meeting_link=meeting_arg, pwd=keep_pwd,
+                             topic=topic, start_at=start, end_at=end,
+                             duration_max_min=old_duration,
+                             created_by=MAIL_CREATED_BY, ics_uid=dedup_uid)
+    except Exception:
+        restore_uid()
+        raise
+    _add_event(old_id, "mail_rescheduled",
+               f"перенос встречи в статусе {old_status}: создана новая встреча; "
+               f"письмо: {mail.get('subject', '')}")
+    _add_event(created.id, "mail_imported",
+               f"письмо: {mail.get('subject', '')}")
+    _add_event(created.id, "mail_rescheduled",
+               f"перенос с #{old_id} (статус {old_status}); письмо: "
+               f"{mail.get('subject', '')}")
+    return "updated", f"#{old_id} -> #{created.id}"
+
+
 def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
     """Создать/обновить/отменить одну VEVENT. Возвращает (outcome, detail).
 
@@ -809,6 +937,13 @@ def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
                     job, mail=mail, old_status=job.status, dedup_uid=dedup_uid,
                     topic=topic, start=start, end=end,
                     meeting_arg=meeting_arg, pwd=pwd)
+            if job.status in RESCHEDULE_DETACH_STATUSES:
+                if not changed:
+                    return "skipped", f"#{job.id} без изменений"
+                return _reschedule_detached_job(
+                    job, mail=mail, old_status=job.status, dedup_uid=dedup_uid,
+                    topic=topic, start=start, end=end, link=link, mid=mid,
+                    meeting_arg=meeting_arg, pwd=pwd)
             _add_event(job.id, "mail_update_ignored",
                        f"статус {job.status}; письмо: "
                        f"{mail.get('subject', '')}")
@@ -823,6 +958,12 @@ def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
                    f"письмо: {mail.get('subject', '')}")
         return "updated", f"#{job.id}"
 
+    manual = _find_manual_match(topic=topic, start=start, end=end,
+                                link=link, mid=mid)
+    if manual is not None:
+        return _adopt_manual_job(manual, mail=mail, dedup_uid=dedup_uid,
+                                 topic=topic, start=start, end=end,
+                                 meeting_arg=meeting_arg, pwd=pwd)
     created = create_job(meeting_link=meeting_arg, pwd=pwd,
                          topic=topic, start_at=start, end_at=end,
                          created_by=MAIL_CREATED_BY, ics_uid=dedup_uid)

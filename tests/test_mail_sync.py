@@ -216,6 +216,22 @@ def _jobs():
         return list(s.scalars(select(Job).order_by(Job.id)).all())
 
 
+def _set_status(job_id: int, status: str) -> None:
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    with get_session() as s:
+        job = s.get(Job, job_id)
+        job.status = status
+        s.commit()
+
+
+def _events(job_id: int) -> list[str]:
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+    with get_session() as s:
+        return [e.event for e in s.query(SessionEvent).filter_by(job_id=job_id)]
+
+
 # ------------------------------------------------------------------ config
 
 def test_config_uses_smtp_host_when_imap_empty(monkeypatch):
@@ -652,6 +668,143 @@ def test_poll_ignores_stale_update_without_changes(db, conn):
     result = poll_once(force=True)
     assert result["updated"] == 0
     assert result["skipped"] == 1
+
+
+@pytest.mark.parametrize("old_status", [
+    "done", "failed", "cancelled", "awaiting_llm", "awaiting_review"])
+def test_poll_reschedules_finished_event_to_new_job(db, conn, old_status):
+    """Перенос/повторное приглашение после завершения старой встречи не
+    теряется как mail_update_ignored: UID снимается со старой и создаётся
+    новая встреча на будущее время (кейс АХД 9 -> 16 декабря)."""
+    old = _future(hours=0)
+    new = _future(hours=2)
+    conn.messages[2] = make_email(make_ics(start=old))
+    from mnema.core.mail_sync import _as_utc, poll_once
+    poll_once(force=True)
+    old_job = _jobs()[0]
+    _set_status(old_job.id, old_status)
+    conn.messages[3] = make_email(
+        make_ics(start=new, summary="АХД"),
+        subject="Приглашение на встречу: АХД",
+        message_id="<m2@example.ru>")
+    result = poll_once(force=True)
+    assert result["updated"] == 1
+    jobs = _jobs()
+    assert len(jobs) == 2
+    finished, fresh = jobs
+    assert finished.id == old_job.id
+    assert finished.status == old_status
+    assert finished.ics_uid is None
+    assert fresh.status == "scheduled"
+    assert fresh.created_by == "mail"
+    assert fresh.ics_uid == "uid-1@example.ru"
+    assert fresh.topic == "АХД"
+    assert _as_utc(fresh.start_at) == _as_utc(new)
+    assert "mail_rescheduled" in _events(finished.id)
+    assert {"mail_imported", "mail_rescheduled"} <= set(_events(fresh.id))
+
+
+def test_poll_updates_new_job_after_finished_reschedule(db, conn):
+    old = _future(hours=0)
+    new = _future(hours=2)
+    newer = _future(hours=4)
+    conn.messages[2] = make_email(make_ics(start=old))
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    _set_status(_jobs()[0].id, "done")
+    conn.messages[3] = make_email(
+        make_ics(start=new, summary="АХД"), message_id="<m2@example.ru>")
+    poll_once(force=True)
+    conn.messages[4] = make_email(
+        make_ics(start=newer, summary="АХД (ещё перенос)"),
+        message_id="<m3@example.ru>")
+    result = poll_once(force=True)
+    assert result["updated"] == 1
+    jobs = _jobs()
+    assert len(jobs) == 2
+    assert jobs[0].ics_uid is None
+    assert jobs[1].ics_uid == "uid-1@example.ru"
+    assert jobs[1].topic == "АХД (ещё перенос)"
+
+
+def test_poll_ignores_unchanged_finished_event(db, conn):
+    ics = make_ics()
+    conn.messages[2] = make_email(ics)
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    job = _jobs()[0]
+    _set_status(job.id, "done")
+    conn.messages[3] = make_email(ics, message_id="<m2@example.ru>")
+    result = poll_once(force=True)
+    assert result["updated"] == 0 and result["skipped"] == 1
+    jobs = _jobs()
+    assert len(jobs) == 1
+    assert jobs[0].ics_uid == "uid-1@example.ru"
+
+
+def test_poll_finished_reschedule_adopts_manual_future_job(db, conn):
+    old = _future(hours=0)
+    new = _future(hours=2)
+    conn.messages[2] = make_email(make_ics(start=old))
+    from mnema.core.jobs_api import create_job
+    from mnema.core.mail_sync import _as_utc, poll_once
+    poll_once(force=True)
+    old_job = _jobs()[0]
+    _set_status(old_job.id, "done")
+    manual = create_job(
+        meeting_link="https://us06web.zoom.us/j/9662572906",
+        topic="АХД", start_at=new,
+        end_at=new + dt.timedelta(minutes=30), created_by="web")
+    conn.messages[3] = make_email(
+        make_ics(start=new, summary="АХД"), message_id="<m2@example.ru>")
+    result = poll_once(force=True)
+    assert result["updated"] == 1 and result["imported"] == 0
+    jobs = _jobs()
+    assert len(jobs) == 2
+    finished, adopted = jobs
+    assert finished.id == old_job.id and finished.ics_uid is None
+    assert adopted.id == manual.id
+    assert adopted.status == "scheduled"
+    assert adopted.ics_uid == "uid-1@example.ru"
+    assert adopted.created_by == "mail"
+    assert _as_utc(adopted.start_at) == _as_utc(new)
+    assert "mail_rescheduled" in _events(adopted.id)
+
+
+def test_poll_adopts_manual_job_without_existing_mail_job(db, conn):
+    start = _future()
+    from mnema.core.jobs_api import create_job
+    manual = create_job(
+        meeting_link="https://us06web.zoom.us/j/9662572906",
+        topic="Планёрка", start_at=start,
+        end_at=start + dt.timedelta(minutes=30), created_by="web")
+    conn.messages[2] = make_email(make_ics(start=start))
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["updated"] == 1 and result["imported"] == 0
+    jobs = _jobs()
+    assert len(jobs) == 1
+    assert jobs[0].id == manual.id
+    assert jobs[0].ics_uid == "uid-1@example.ru"
+    assert jobs[0].created_by == "mail"
+    assert "mail_updated" in _events(manual.id)
+
+
+def test_poll_creates_new_job_after_old_deleted(db, conn):
+    old = _future(hours=0)
+    new = _future(hours=2)
+    conn.messages[2] = make_email(make_ics(start=old))
+    from mnema.core.jobs_api import delete_job
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    delete_job(_jobs()[0].id)
+    conn.messages[3] = make_email(
+        make_ics(start=new), message_id="<m2@example.ru>")
+    result = poll_once(force=True)
+    assert result["imported"] == 1
+    jobs = _jobs()
+    assert len(jobs) == 1
+    assert jobs[0].ics_uid == "uid-1@example.ru"
 
 
 def test_poll_cancels_by_method_cancel(db, conn):

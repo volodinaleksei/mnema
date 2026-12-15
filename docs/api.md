@@ -85,8 +85,8 @@ REST API сервиса `api` (FastAPI). Маршруты разнесены п�
 `POST /api/alert` (web-bot и deploy guard передают `X-API-Key`).
 Дополнительно можно задать `INTERNAL_API_TOKEN`: тогда внутренние ручки
 web-bot (`/api/jobs/{id}/join-info|events|status|finished|confirm-end`,
-`/api/alert`) требуют именно его, а операторский `API_TOKEN` к ним доступа не
-даёт.
+`/api/alert`, `/api/internal/ui-ai/decide|observe`) требуют именно его, а
+операторский `API_TOKEN` к ним доступа не даёт.
 
 ## Статусы встречи (Job)
 
@@ -942,6 +942,55 @@ review закрывается (`status=skipped`) и анализ возобно�
 
 ---
 
+## AI-контроль UI (внутренние ручки web-bot)
+
+Гибридная автоматизация браузера Zoom: детерминированный поиск/клик остаётся
+основным, а локальная LLM/VLM (`LLM_BASE_URL`, модели `UI_AI_MODEL`/
+`UI_AI_VISION_MODEL`, по умолчанию `LLM_MODEL`) визуально проверяет экраны и
+подсказывает действие, если стандартный поиск не сработал. Включение —
+`UI_AI_FALLBACK=1` (master kill-switch), `UI_AI_VERIFY=1` (проверка
+pre-join/входа), `UI_AI_VISION=1` (скриншоты; при `0` — только DOM-кандидаты
+текстом). Секреты LLM в web-bot не передаются: он вызывает API, а API —
+локальную модель. Оба маршрута защищены периметром `INTERNAL_API_TOKEN` (как
+`/api/alert`).
+
+### `POST /api/internal/ui-ai/decide`
+
+Выбрать одно действие по DOM-кандидатам и (опционально) нескольким скриншотам
+(set-of-marks: общий экран + увеличенные кропы областей с кандидатами, не
+более `UI_AI_MAX_IMAGES`, default 4). Тело:
+`{"scene":"prejoin|in_meeting|dialog","goal":"<id из белого списка>",
+"candidates":[{"id":1,"role":"button","label":"Join","text":"Join","tag":"button","frame":0}],
+"images":[{"mime":"image/png","b64":"..."}]}`.
+Допустимые `goal`: `accept_cookies`, `join_from_browser`, `join_meeting`,
+`fill_name`, `audio_route`, `mute_mic`, `leave_meeting`, `confirm_leave`,
+`exit_dialog`. Ответ:
+`{"action":"click|fill|none","candidate_id":int|null,"value":str|null,
+"confidence":0.0-1.0,"reason":str,"model":str,"vision":bool}`. `candidate_id`
+проверяется по списку; web-bot дополнительно валидирует белый список
+подписей (капча/логин/`End for all` вне выхода запрещены). Невалидные
+goal/scene/изображения → `400`, ошибка LLM → `502`, выключенный fallback или
+незаданный `LLM_BASE_URL` → `200` с `action:"none"` и `reason`.
+Таймаут запроса к модели — `UI_AI_TIMEOUT_S` (default 8 с), без ожидания
+общего LLM-замка протоколов; при отказе vision-модели принимает картинки
+запрос повторяется текстом.
+
+### `POST /api/internal/ui-ai/observe`
+
+Визуальная проверка экрана: штатный pre-join до кликов и «реально видим окно
+идущей встречи Zoom» после входа. Тело:
+`{"expectation":"prejoin|joined","dom_hints":"...","images":[{"mime":"image/png","b64":"..."}]}`.
+Ответ: `{"ok":bool,"state":"joined|prejoin|waiting_room|captcha|
+login_required|bot_wall|wrong_password|passcode_required|meeting_ended|
+removed|unknown","confidence":0.0-1.0,"reason":str,"model":str,"vision":bool}`;
+для `expectation:"joined"` состояние не `joined` принудительно даёт `ok:false`.
+Если проверка выключена/LLM не настроен — `200` с `ok:true, skipped:true`
+(web-bot не блокирует запись). После входа web-bot подтверждает экран
+скриншотом (до 3 отказов модели → `failed(llm_screen_mismatch)`), а при
+недоступности проверки продолжает стандартный путь.
+
+---
+
 ## Health
 
 ### `GET /health`
@@ -1031,7 +1080,7 @@ writable либо маркера нет — retention fail-closed приоста
 |---|---|
 | `GET /static/*` | Статика (css/js) |
 | `GET /` | Дашборд: активные встречи, ошибки, здоровье очередей/Zoom, VNC. Сервисы показывают фактический результат проверки (`Работает`/`Не отвечает`/`Не проверено`), а не только «задано в env»; кнопки «Проверить» для LLM/ASR (проба), почты (IMAP-тест) и Zoom-сессии (health-check через web-bot) |
-| `GET /schedule` | Расписание (`Работа → Расписание`): сверху интерактивная полоска встреч выбранного дня, ниже — недельная сетка с встречами. `?day=YYYY-MM-DD` — выбранный день (неделя берётся от его понедельника), `?week=YYYY-MM-DD` — понедельник другой недели; битые даты и даты дальше ±370 дней откатываются к сегодня. Встречи с пустым `start_at` на календарь не выносятся; `cancelled` скрывается; время окончания прошедших встреч помечается `*` (план, а не факт) |
+| `GET /schedule` | Расписание (`Работа → Расписание`): сверху интерактивная полоска встреч выбранного дня, ниже — недельная сетка с встречами. `?day=YYYY-MM-DD` — выбранный день, неделя всегда от его понедельника и приоритетнее `?week`; `?week=YYYY-MM-DD` без `?day` выбирает понедельник этой недели (параметр приводится к понедельнику). Битые даты и даты дальше ±370 дней откатываются к сегодня. Встречи с пустым `start_at` на календарь не выносятся; `cancelled` скрывается; время окончания прошедших встреч помечается `*` (план, а не факт) |
 | `GET /jobs` | Список встреч (`?status=` фильтр) |
 | `POST /jobs/create` | Форма создания встречи (preset_id / meeting_link / pwd / topic / start_at / end_at / start_now); ошибки — redirect `?error=link|date|preset|end_before_start` |
 | `POST /jobs/{jid}/cancel` | Отмена встречи |

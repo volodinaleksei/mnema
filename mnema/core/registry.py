@@ -585,6 +585,39 @@ REGISTRY: tuple[Block, ...] = (
             comment="держать ниже RQ default_timeout (4 ч), чтобы job не убивались "
                     "SIGKILL посреди обработки; раньше retry × часовое ожидание "
                     "замка выходили за таймаут"),
+        Key("UI_AI_FALLBACK", DEFAULTED, "1",
+            readers="api/web-bot", when="AI-fallback нажатия кнопок в браузере "
+            "(гибрид DOM + set-of-marks)",
+            if_empty="1 (включён; 0 = только детерминированные правила)",
+            comment="работает только при заданном LLM_BASE_URL; LLM-секреты в "
+                    "web-bot не передаются — решение принимает API через "
+                    "внутренний endpoint"),
+        Key("UI_AI_VISION", DEFAULTED, "1",
+            readers="api/web-bot", when="передавать vision-модели скриншоты "
+            "с нумерованными рамками и увеличенные кропы",
+            if_empty="1 (включено; 0 = только DOM-кандидаты текстом)"),
+        Key("UI_AI_VERIFY", DEFAULTED, "1",
+            readers="api/web-bot", when="визуальная проверка экранов через "
+            "LLM/VLM: штатный pre-join до кликов и «видим встречу Zoom» после входа",
+            if_empty="1 (включено; 0 = только AI-fallback при сбое DOM-поиска)"),
+        Key("UI_AI_TIMEOUT_S", DEFAULTED, "8",
+            readers="api/web-bot", when="таймаут одного запроса решения UI",
+            if_empty="8 s"),
+        Key("UI_AI_MAX_ATTEMPTS", DEFAULTED, "2",
+            readers="web-bot", when="попыток AI-fallback на один переход "
+            "состояния страницы",
+            if_empty="2"),
+        Key("UI_AI_MAX_IMAGES", DEFAULTED, "4",
+            readers="api/web-bot", when="максимум скриншотов в одном запросе",
+            if_empty="4",
+            comment="полный экран с set-of-marks + увеличенные кропы областей "
+                    "с кандидатами"),
+        Key("UI_AI_MODEL", DEFAULTED, "",
+            readers="api", when="модель для UI-решений",
+            if_empty="LLM_MODEL"),
+        Key("UI_AI_VISION_MODEL", DEFAULTED, "",
+            readers="api", when="vision-модель для UI-решений",
+            if_empty="UI_AI_MODEL или LLM_MODEL"),
     )),
     Block("разделение встреч (этап split)", (
         Key("SPLIT_MEETINGS", DEFAULTED, "1",

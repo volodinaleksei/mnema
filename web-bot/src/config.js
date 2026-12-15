@@ -46,6 +46,15 @@ export function loadConfig() {
     // disk-guard: меньше этого свободного места на томе /data -> alert, запись
     // продолжается пока может (данные важнее; чанки копятся в памяти)
     minFreeDiskBytes: posInt(process.env.MIN_FREE_DISK_MB, 100, 0) * 1_000_000,
+    // AI-fallback нажатия кнопок: гибрид детерминированных правил и
+    // DOM/set-of-marks. Секреты LLM в web-bot не передаются — запрос решения
+    // уходит на внутренний endpoint api.
+    uiAiFallback: boolFlag(process.env.UI_AI_FALLBACK, true),
+    uiAiVision: boolFlag(process.env.UI_AI_VISION, true),
+    uiAiVerify: boolFlag(process.env.UI_AI_VERIFY, true),
+    uiAiTimeoutS: posFloat(process.env.UI_AI_TIMEOUT_S, 8, 1),
+    uiAiMaxAttempts: posInt(process.env.UI_AI_MAX_ATTEMPTS, 2, 0),
+    uiAiMaxImages: posInt(process.env.UI_AI_MAX_IMAGES, 4, 0),
     // P1-4: X-API-Key во всех HTTP-запросах к api — в apiHeaders(), там же
     // и чтение API_TOKEN (поле cfg.apiKey никто не читал — удалено)
   };
@@ -72,6 +81,12 @@ function int(v, d) {
 // Валидное число — clamp к границе; NaN — default.
 function posInt(v, d, min) {
   const n = parseInt(v, 10);
+  if (!Number.isFinite(n)) return d;
+  return Math.max(min, n);
+}
+
+function posFloat(v, d, min) {
+  const n = parseFloat(v);
   if (!Number.isFinite(n)) return d;
   return Math.max(min, n);
 }

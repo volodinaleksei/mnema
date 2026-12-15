@@ -25,6 +25,7 @@ import {
 } from "./zoom_labels.js";
 import { freshProfileCopy, profilesRoot, publicVncPort } from "./vnc_manager.js";
 import { chromiumEnv } from "./chromium_env.js";
+import { aiUiFallback, aiUiObserve, aiConfirmJoined } from "./ui_ai.js";
 
 const log = createLogger("recorder");
 const API_TIMEOUT = apiTimeoutMs();
@@ -452,7 +453,7 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     await wakeUi(page, onEvent);
     // если Zoom показал баннер "Подключить аудио" (аудио не сразу) —
     // подключаем маршрут, иначе запись будет без звука.
-    await ensureAudioRoute(page, onEvent);
+    await ensureAudioRoute(page, cfg, onEvent);
 
     // Аудио-объявление (FT-10) сыграет ДО записи: pre-arm окно 0 в каждом
     // фрейме вытрясывается; после окончания фразы __mnemaArm открывает
@@ -465,7 +466,7 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     }
     // приветствие сыграно — выключаем микрофон, чтобы фейк-микрофон
     // не шумел в конференции до конца записи.
-    await muteMicrophone(page, onEvent);
+    await muteMicrophone(page, cfg, onEvent);
     for (const fr of page.frames()) {
       await withTimeout(fr.evaluate(() => {
         try { if (window.__mnemaArm) window.__mnemaArm(); } catch (e) { /* */ }
@@ -538,6 +539,17 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
 
 // ------------------------------------------------------------------ заход
 // Опрос классификатора пока что-то не распознано (DOM загружается долго).
+// LLM/VLM-подтверждение входа: по скриншоту проверяем, что реально видим
+// окно идущей встречи Zoom, а не зал ожидания/капчу/пред-вход. Недоступность
+// проверки не блокирует запись; явный отказ модели фиксируется в state.
+async function confirmJoinedByLlm(page, cfg, state, onEvent) {
+  if (await aiConfirmJoined(page, cfg, onEvent)) return true;
+  state.llmJoinFails = (state.llmJoinFails || 0) + 1;
+  onEvent(EVENT.ERROR,
+    `LLM не подтвердил окно встречи Zoom по скриншоту (${state.llmJoinFails}/3)`);
+  return false;
+}
+
 async function pollClassify(page, timeoutMs, intervalMs = 2000) {
   const until = Date.now() + timeoutMs;
   let last = "pending";
@@ -607,8 +619,16 @@ async function joinMeeting(page, cfg, state, onEvent, jobId) {
       onEvent(EVENT.WAITING_ROOM, "ожидание ведущего");
       // host выпускает Mnema вручную; ждём до deadline
       if (await waitForLeaveButton(page, deadlineMs, onEvent, state)) {
-        onEvent(EVENT.JOINED, "из комнаты ожидания");
-        return { ok: true };
+        if (await confirmJoinedByLlm(page, cfg, state, onEvent)) {
+          onEvent(EVENT.JOINED, "из комнаты ожидания (подтверждено LLM)");
+          return { ok: true };
+        }
+        if ((state.llmJoinFails || 0) >= 3) {
+          return { ok: false, reason: "llm_screen_mismatch",
+                   error: "LLM/VLM не подтвердил окно встречи Zoom по скриншоту" };
+        }
+        await page.waitForTimeout(2000);
+        continue;
       }
       if (state.stopRequested)
         return { ok: false, reason: "cancelled", error: "остановлено вручную" };
@@ -645,8 +665,15 @@ async function joinMeeting(page, cfg, state, onEvent, jobId) {
       await requestPasscodeHelp(cfg, state.vnc, jobId, onEvent, state);
       if (await waitForLeaveOrCaptcha(page, deadlineMs, cfg, onEvent,
                                       state.vnc, jobId, state)) {
-        onEvent(EVENT.JOINED, "с экрана пароля после помощи оператора");
-        return { ok: true };
+        if (await confirmJoinedByLlm(page, cfg, state, onEvent)) {
+          onEvent(EVENT.JOINED, "с экрана пароля после помощи оператора (подтверждено LLM)");
+          return { ok: true };
+        }
+        if ((state.llmJoinFails || 0) >= 3) {
+          return { ok: false, reason: "llm_screen_mismatch",
+                   error: "LLM/VLM не подтвердил окно встречи Zoom по скриншоту" };
+        }
+        continue;
       }
       continue;
     }
@@ -658,24 +685,56 @@ async function joinMeeting(page, cfg, state, onEvent, jobId) {
         : verdict === "passcode_required"
           ? "поле пароля — ввожу сохранённый код"
           : "имя + Join");
+      // Визуальная проверка «всё штатно» до стандартных кликов: VLM смотрит
+      // скриншот pre-join и сообщает, если видит капчу/ошибку/не тот экран.
+      const pre = await aiUiObserve(page, cfg, { expectation: "prejoin" }, onEvent);
+      if (pre.checked && !pre.ok) {
+        onEvent(EVENT.ERROR,
+          `LLM: pre-join экран не штатный (state=${pre.state || "unknown"})` +
+          (pre.reason ? ` — ${String(pre.reason).slice(0, 160)}` : ""));
+      }
       await fillNameAndJoin(page, cfg, onEvent, state);
       // reCAPTCHA/неверный пароль: решает только человек (§12). Ждём
       // ручной проход через noVNC (MAX CAPTCHA_WAIT_MIN), без автоматики.
       if (await waitForLeaveOrCaptcha(page, deadlineMs, cfg, onEvent, state.vnc, jobId, state)) {
-        onEvent(EVENT.JOINED, "с пред-join экрана");
-        return { ok: true };
+        if (await confirmJoinedByLlm(page, cfg, state, onEvent)) {
+          onEvent(EVENT.JOINED, "с пред-join экрана (подтверждено LLM)");
+          return { ok: true };
+        }
+        if ((state.llmJoinFails || 0) >= 3) {
+          return { ok: false, reason: "llm_screen_mismatch",
+                   error: "LLM/VLM не подтвердил окно встречи Zoom по скриншоту" };
+        }
+        await page.waitForTimeout(2000);
+        continue;
       }
       continue; // ещё раз проитерировать и попытаться
     }
     if (verdict === "joined") {
-      onEvent(EVENT.JOINED, "уже в зоне");
-      return { ok: true };
+      if (await confirmJoinedByLlm(page, cfg, state, onEvent)) {
+        onEvent(EVENT.JOINED, "уже в зоне (подтверждено LLM)");
+        return { ok: true };
+      }
+      if ((state.llmJoinFails || 0) >= 3) {
+        return { ok: false, reason: "llm_screen_mismatch",
+                 error: "LLM/VLM не подтвердил окно встречи Zoom по скриншоту" };
+      }
+      await page.waitForTimeout(2000);
+      continue;
     }
     // pending: возможно мы уже в зале, но тулбар скрыт — будим UI и
     // переклассифицируем; если 1.5 min без изменений — один reload для страховки
     if (await classifyJoined(page, onEvent)) {
-      onEvent(EVENT.JOINED, "в зоне после пробуждения тулбара");
-      return { ok: true };
+      if (await confirmJoinedByLlm(page, cfg, state, onEvent)) {
+        onEvent(EVENT.JOINED, "в зоне после пробуждения тулбара (подтверждено LLM)");
+        return { ok: true };
+      }
+      if ((state.llmJoinFails || 0) >= 3) {
+        return { ok: false, reason: "llm_screen_mismatch",
+                 error: "LLM/VLM не подтвердил окно встречи Zoom по скриншоту" };
+      }
+      await page.waitForTimeout(2000);
+      continue;
     }
     if (Date.now() - state.lastNavTs > 90000) {
       onEvent(EVENT.RELOAD, "зависший pending — перезагрузка");
@@ -971,7 +1030,7 @@ async function fillFirstPlainField(page, value, waitMs = 2000) {
 // После включения в созвон Zoom может выкинуть баннер подключения аудио
 // (встреча 40): без него звуковой маршрут не подключён и запись пуста.
 // Кнопка живёт в главном фрейме по `data-tid`, но не всегда видима без мыши.
-async function ensureAudioRoute(page, onEvent) {
+async function ensureAudioRoute(page, cfg, onEvent) {
   try {
     if (await clickAnyFrame(page,
       /join( with)?( computer)? audio|войти с компьютер|add audio|добавить аудио/i, 4000)) {
@@ -980,20 +1039,42 @@ async function ensureAudioRoute(page, onEvent) {
       return true;
     }
   } catch (e) { /* нет баннера — нормально */ }
+  if (cfg && await aiUiFallback(page, cfg, {
+    scene: "in_meeting", goal: "audio_route",
+  }, onEvent)) {
+    onEvent("audio_route", "подключил аудиомаршрут через AI-fallback");
+    await page.waitForTimeout(2000);
+    return true;
+  }
   return false;
 }
 
 async function fillNameAndJoin(page, cfg, onEvent, state = {}) {
   try {
-    await clickAnyFrame(page, /accept cookies/i, 2500);
+    if (!(await clickAnyFrame(page, /accept cookies/i, 2500))) {
+      await aiUiFallback(page, cfg, {
+        scene: "prejoin", goal: "accept_cookies",
+      }, onEvent).catch(() => false);
+    }
     // экран «Join meeting» -> «Join from browser»
     if (await clickAnyFrame(page, /join from browser|войти из браузера/i, 4000)) {
       onEvent(EVENT.PREJOIN, "нажат «Join from browser»");
       await page.waitForTimeout(4000);
+    } else if (await aiUiFallback(page, cfg, {
+      scene: "prejoin", goal: "join_from_browser",
+    }, onEvent)) {
+      onEvent(EVENT.PREJOIN, "нажат «Join from browser» (AI-fallback)");
+      await page.waitForTimeout(4000);
     }
     // pred-join: имя (+ код доступа, если Zoom его всё же спрашивает) + Join
     if (!(await fillJoinField(page, "name", cfg.botName, 2500))) {
-      await fillFirstPlainField(page, cfg.botName, 4000);
+      if (!(await fillFirstPlainField(page, cfg.botName, 4000))) {
+        if (await aiUiFallback(page, cfg, {
+          scene: "prejoin", goal: "fill_name", value: cfg.botName,
+        }, onEvent)) {
+          onEvent(EVENT.PREJOIN, "поле имени заполнено через AI-fallback");
+        }
+      }
     }
     if (state.pwd && await fillJoinField(page, "passcode", state.pwd, 1200)) {
       onEvent(EVENT.PREJOIN, "введён код доступа");
@@ -1005,6 +1086,11 @@ async function fillNameAndJoin(page, cfg, onEvent, state = {}) {
     // человек через noVNC (wait даже это и предусматривает).
     if (await clickJoinButton(page)) {
       onEvent(EVENT.PREJOIN, "нажат «Join»");
+      await page.waitForTimeout(3000);
+    } else if (await aiUiFallback(page, cfg, {
+      scene: "prejoin", goal: "join_meeting",
+    }, onEvent)) {
+      onEvent(EVENT.PREJOIN, "нажат «Join» (AI-fallback)");
       await page.waitForTimeout(3000);
     } else {
       onEvent(EVENT.ERROR, "кнопка Join не найдена/перкрыта — ждём VNC");
@@ -1319,9 +1405,18 @@ async function clickMarkedElement(fr, attr) {
   return ok;
 }
 
-async function muteMicrophone(page, onEvent) {
+async function micMutedAnywhere(page) {
+  for (const fr of page.frames()) {
+    const st = await micState(fr, false);
+    if (st.found && st.muted) return true;
+  }
+  return false;
+}
+
+async function muteMicrophone(page, cfg, onEvent) {
   const until = Date.now() + 30000;
   let seenAny = false;
+  let aiTried = false;
   while (Date.now() < until) {
     let tried = false;
     // скрытый тулбар: offsetParent === null — разбиваем его мышью
@@ -1346,6 +1441,15 @@ async function muteMicrophone(page, onEvent) {
       }
       onEvent("mute", `клик по микрофону не подтвердился (${after.label})` +
         `${clicked ? "" : " — элемент не кликается"} — повтор`);
+      if (!aiTried && cfg) {
+        aiTried = true;
+        if (await aiUiFallback(page, cfg, {
+          scene: "in_meeting", goal: "mute_mic",
+        }, onEvent, () => micMutedAnywhere(page))) {
+          onEvent("mute", "микрофон выключен через AI-fallback");
+          return true;
+        }
+      }
       break; // пробуем в другой раз, не кликаем повторно в этой пассе
     }
     if (!tried && seenAny) {
@@ -1367,6 +1471,15 @@ async function muteMicrophone(page, onEvent) {
         onEvent("mute", `слепой клик не подтвердился (mic=${st.label}, ` +
           `клик=${clicked ? "да" : "нет"})`);
         break;
+      }
+    }
+    if (!aiTried && !seenAny && cfg) {
+      aiTried = true;
+      if (await aiUiFallback(page, cfg, {
+        scene: "in_meeting", goal: "mute_mic",
+      }, onEvent, () => micMutedAnywhere(page))) {
+        onEvent("mute", "микрофон выключен через AI-fallback");
+        return true;
       }
     }
     await page.waitForTimeout(2000);
@@ -1430,8 +1543,9 @@ async function dispatchClickByLabel(page, srcs, maxLabelLen = 40, waitMs = 12000
   return false;
 }
 
-async function leaveMeetingGracefully(page, state, onEvent) {
+async function leaveMeetingGracefully(page, cfg, state, onEvent) {
   let leaveClicked = false;
+  let confirmed = false;
   try {
     // шаг 1: красная кнопка "Leave" (скрытый тулбар — сначала разбудить;
     // клик через dispatch: Zoom не реагирует на обычный click)
@@ -1439,21 +1553,33 @@ async function leaveMeetingGracefully(page, state, onEvent) {
     leaveClicked = await dispatchClickByLabel(page, LEAVE_SRCS, 12, 8000);
     onEvent("leaving", leaveClicked ? "нажата кнопка Leave/End (шаг 1/2)"
                                     : "кнопка Leave/End не найдена");
+    if (!leaveClicked && cfg && await aiUiFallback(page, cfg, {
+      scene: "in_meeting", goal: "leave_meeting",
+    }, onEvent)) {
+      leaveClicked = true;
+      onEvent("leaving", "нажата кнопка Leave/End через AI-fallback (шаг 1/2)");
+    }
     if (leaveClicked) {
       // шаг 2: выскакивает диалог с второй кнопкой «Leave meeting»
       // (для хоста — «End meeting for all»)
       await page.waitForTimeout(1500);
-      const confirmed = await dispatchClickByLabel(page, LEAVE_DIALOG_SRCS, 40, 12000);
+      confirmed = await dispatchClickByLabel(page, LEAVE_DIALOG_SRCS, 40, 12000);
       onEvent("leaving", confirmed ? "подтверждён выход в диалоге (шаг 2/2)"
                                    : "диалог не найден — вторая попытка шага 1");
       if (!confirmed) {
         leaveClicked = await dispatchClickByLabel(page, LEAVE_SRCS, 12, 4000);
         if (leaveClicked) {
           await page.waitForTimeout(1500);
-          const c2 = await dispatchClickByLabel(page, LEAVE_DIALOG_SRCS, 40, 8000);
-          onEvent("leaving", c2 ? "подтверждён выход со второй попытки"
-                                : "диалог не подтверждён — закрываем окно");
+          confirmed = await dispatchClickByLabel(page, LEAVE_DIALOG_SRCS, 40, 8000);
+          onEvent("leaving", confirmed ? "подтверждён выход со второй попытки"
+                                       : "диалог не подтверждён — закрываем окно");
         }
+      }
+      if (!confirmed && cfg && await aiUiFallback(page, cfg, {
+        scene: "dialog", goal: "confirm_leave",
+      }, onEvent)) {
+        confirmed = true;
+        onEvent("leaving", "выход подтверждён через AI-fallback (шаг 2/2)");
       }
     }
   } catch (e) {
@@ -1505,7 +1631,13 @@ async function waitForEnd(page, cfg, state, onEvent) {
       // не ждём таймера тишины, выходим сразу и сохраняем собранное.
       // В диалоге есть кнопка Exit — закрываем её, чтобы освободить slot.
       onEvent(EVENT.ENDED, "ведущий удалил бота из встречи — завершение записи");
-      await dispatchClickByLabel(page, EXIT_DIALOG_SRCS, 12, 5000).catch(() => false);
+      const exited = await dispatchClickByLabel(page, EXIT_DIALOG_SRCS, 12, 5000)
+        .catch(() => false);
+      if (!exited) {
+        await aiUiFallback(page, cfg, {
+          scene: "dialog", goal: "exit_dialog",
+        }, onEvent).catch(() => false);
+      }
       return { reason: "removed_by_host" };
     }
     if (v === "pending") {
@@ -1587,7 +1719,7 @@ async function waitForEnd(page, cfg, state, onEvent) {
       onEvent(EVENT.ENDED,
         `тишина ${d.silenceMin.toFixed(1)} мин подряд (> ${cfg.silenceEndTimeoutMin}) — автовыход`);
       await state.stopRecorders?.();
-      await leaveMeetingGracefully(page, state, onEvent);
+      await leaveMeetingGracefully(page, cfg, state, onEvent);
       return { reason: "silent_leave" };
     }
     // тишина: если чанки не идут дольше SILENCE_END_TIMEOUT — проверить стр.
@@ -1609,7 +1741,7 @@ async function waitForEnd(page, cfg, state, onEvent) {
   // соберёт запись.
   if (state.stopReason === "manual_leave") {
     await state.stopRecorders?.();
-    await leaveMeetingGracefully(page, state, onEvent);
+    await leaveMeetingGracefully(page, cfg, state, onEvent);
     onEvent(EVENT.ENDED, "ручное завершение: выход из созвона");
     return { reason: "manual_leave" };
   }

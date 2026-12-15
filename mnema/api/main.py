@@ -35,7 +35,7 @@ from .common import (CSRF_COOKIE, csrf_match, request_scheme, same_origin,
                      stats_text, templates, log)
 from .voices import sample_max_bytes  # noqa: F401 — совместимость импортов тестов
 from . import (auth, confirm_end, health, jobs, mail, planer, protocols,
-               reviews, settings_api, uploads, vnc, voices, web_ui)
+               reviews, settings_api, ui_ai, uploads, vnc, voices, web_ui)
 
 log_child = setup_logging("api")  # noqa: F401 — историческое имя модуля логов
 # P2-5: токен confirm-end не должен утекать в access-log (json-file на хосте).
@@ -125,6 +125,7 @@ app.include_router(vnc.router)
 app.include_router(protocols.router)
 app.include_router(planer.router)
 app.include_router(mail.router)
+app.include_router(ui_ai.router)
 app.include_router(settings_api.router)
 app.include_router(reviews.router)
 app.include_router(voices.router)
@@ -199,7 +200,8 @@ def _token_ok(request: Request) -> bool:
 
 _INTERNAL_PATH_RE = re.compile(
     r"^/api/jobs/\d+/(?:join-info|events|status|finished|confirm-end)$"
-    r"|^/api/alert$")
+    r"|^/api/alert$"
+    r"|^/api/internal/ui-ai/(?:decide|observe)$")
 
 
 def _internal_token_configured() -> bool:

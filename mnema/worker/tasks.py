@@ -51,8 +51,14 @@ def run_orchestrate(job_id: int) -> None:
             if ja is None or js is None:
                 raise RuntimeError(
                     "не удалось поставить asr/speaker в очередь (redis?)")
+            # H3: backfill phrase_resort после ОБЕИХ веток (см. комментарий
+            # в run_speaker_id); если гонки не было — no-op по wait-событию.
+            jb = enqueue_job("speaker",
+                             "mnema.worker.tasks.run_phrase_backfill", job_id,
+                             depends_on=[ja, js])
+            deps = [ja, js] + ([jb] if jb is not None else [])
             enqueue_job("structure", "mnema.worker.tasks.run_join", job_id,
-                        depends_on=[ja, js])
+                        depends_on=deps)
         else:
             run_asr_text(job_id)
             run_speaker_id(job_id)
@@ -235,13 +241,14 @@ def run_speaker_id(job_id: int) -> None:
                            "нужен повторный запуск после починки batch/GPU; "
                            f"review-заявок: {n_reviews}"))
             s.commit()
-        # H3 (известное ограничение): _run_speaker здесь читает seg.asr_json,
-        # который коммитит ПАРАЛЛЕЛЬНАЯ asr-ветка; если матчинг старше
-        # записи asr — _phrase_resort молча остаётся no-op. Полного
-        # переноса в run_join этот test-suit не допускает (split+review-routing
-        # идёт в join до разрешения кластеров); решение требует ремонта
-        # оркестрации. Сходящий вариант: PHRASE_VERIFY=0 и посторонний
-        # rerun `_run_speaker` (backfill) после asr_done.
+        # H3: гонка чтения asr_json устранена переносом resort в backfill:
+        # если speaker-ветка дошла до phrase_resort раньше, чем asr-ветка
+        # закоммитила asr_json, _resort_pass откладывает resort (событие
+        # phrase_resort_wait), а задача run_phrase_backfill повторяет его
+        # ПОСЛЕ asr_done и ДО run_join (зависимости ниже). Старое поведение
+        # (молчаливый no-op resort) оставляло перебивания доминантному
+        # говорящему. Смягчение-заглушка PHRASE_VERIFY=0 больше не нужна
+        # для этой гонки.
         if not diar_failed:
             _run_speaker(job_id)
         # Повторная диаризация могла переименовать кластеры: pending-вопросы
@@ -253,6 +260,31 @@ def run_speaker_id(job_id: int) -> None:
     except Exception as e:  # noqa: BLE001
         _fail_branch(job_id, e, "speaker_error")
         raise
+
+
+def run_phrase_backfill(job_id: int) -> None:
+    """H3: повторный phrase_resort, когда speaker-ветка обогнала asr.
+
+    Ставится run_orchestrate с depends_on=[asr, speaker] — к этому моменту
+    asr_json записан гарантированно. resorts_backfill сам решает, была ли
+    гонка (событие phrase_resort_wait от первого прохода), и сам не роняет
+    job: resort — улучшение качества поверх уже записанных данных."""
+    settings.refresh_if_stale()
+    try:
+        from ..core.speaker_match import resort_backfill
+        resort_backfill(job_id)
+    except Exception as e:  # noqa: BLE001 — backfill не роняет job
+        from ..core.log_setup import setup_logging
+        log = setup_logging("worker")
+        log.exception("phrase backfill %s failed (non-fatal)", job_id)
+        try:
+            with get_session() as s:
+                s.add(SessionEvent(
+                    job_id=job_id, event="phrase_backfill_error",
+                    detail=str(e)[:500]))
+                s.commit()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def run_join(job_id: int) -> None:

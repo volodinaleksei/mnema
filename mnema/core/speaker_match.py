@@ -164,6 +164,39 @@ def _merge_similar_clusters(s, job_id, segs, by_cluster, centroids, locked,
     return new_by, centroids, turns
 
 
+def _build_centroids(s, job_id: int, wav: Path,
+                     locked_labels: set[str]) -> tuple[dict, dict, list | None]:
+    """pass 1 run_speaker: центроиды кластеров по diar-меткам + слияние
+    похожих кластеров. Общая для run_speaker и resort_backfill (H3):
+    backfill повторяет только этот дешёвый проход, диаризация не запускается.
+    Пишет job.diar_turns при слиянии. Возвращает (by_cluster, centroids, turns)."""
+    job = s.get(Job, job_id)
+    turns = job.diar_turns if job is not None else None
+    segs = s.scalars(select(Segment).where(
+        Segment.job_id == job_id).order_by(Segment.t_start)).all()
+    by_cluster: dict[str, list] = {}
+    for seg in segs:
+        by_cluster.setdefault(seg.diar_label or "unknown", []).append(seg)
+
+    centroids: dict[str, list[float] | None] = {}
+    for label, cl in by_cluster.items():
+        existing = _find_review(s, job_id, label)
+        if (existing is not None and existing.status == "confirmed"
+                and existing.answered_by not in (None, "voiceprint")):
+            locked_labels.add(label)
+        clean = [x for x in cl
+                 if x.speaker_source not in ("multi_voice", "voice_mix",
+                                             "voice_skip")]
+        centroids[label] = cluster_embedding(wav, clean, turns=turns)
+
+    # переразбиение диаризации: похожие кластеры одного голоса сливаем
+    by_cluster, centroids, turns = _merge_similar_clusters(
+        s, job_id, segs, by_cluster, centroids, locked_labels, turns)
+    if job is not None and turns is not None:
+        job.diar_turns = turns
+    return by_cluster, centroids, turns
+
+
 def run_speaker(job_id: int) -> None:
     """FT-25..28: embedding кластеров + матчинг + review заполнение.
 
@@ -176,33 +209,10 @@ def run_speaker(job_id: int) -> None:
     with get_session() as s:
         s.add(SessionEvent(job_id=job_id, event="voiceprint_start"))
         s.commit()
-    centroids: dict[str, list[float] | None] = {}
     locked_labels: set[str] = set()
     with get_session() as s:
-        job = s.get(Job, job_id)
-        turns = job.diar_turns if job is not None else None
-        segs = s.scalars(select(Segment).where(
-            Segment.job_id == job_id).order_by(Segment.t_start)).all()
-        by_cluster: dict[str, list] = {}
-        for seg in segs:
-            by_cluster.setdefault(seg.diar_label or "unknown", []).append(seg)
-
-        # pass 1: центроиды и кластеры, замоченные ответом оператора
-        for label, cl in by_cluster.items():
-            existing = _find_review(s, job_id, label)
-            if (existing is not None and existing.status == "confirmed"
-                    and existing.answered_by not in (None, "voiceprint")):
-                locked_labels.add(label)
-            clean = [x for x in cl
-                     if x.speaker_source not in ("multi_voice", "voice_mix",
-                                                 "voice_skip")]
-            centroids[label] = cluster_embedding(wav, clean, turns=turns)
-
-        # переразбиение диаризации: похожие кластеры одного голоса сливаем
-        by_cluster, centroids, turns = _merge_similar_clusters(
-            s, job_id, segs, by_cluster, centroids, locked_labels, turns)
-        if job is not None and turns is not None:
-            job.diar_turns = turns
+        by_cluster, centroids, turns = _build_centroids(
+            s, job_id, wav, locked_labels)
 
         min_review_s = speaker_min_review_s()
         # pass 2: матчинг/имена/review по (объединённым) кластерам
@@ -291,8 +301,36 @@ def run_speaker(job_id: int) -> None:
                 if auto:
                     _bump_auto_confirmed(s, profile)
             s.commit()
+    _resort_pass(job_id, wav, centroids, locked_labels)
+    with get_session() as s:
+        s.add(SessionEvent(job_id=job_id, event="voiceprint_done"))
+        s.commit()
+
+
+def _asr_committed(s, job_id: int) -> bool:
+    """H3: asr_json коммитит ПАРАЛЛЕЛЬНАЯ asr-ветка тем же коммитом, что и
+    событие asr_done (tasks.run_asr_text). Наличие события — точный признак,
+    что resort увидит полный asr_json, а не его часть."""
+    return s.scalar(select(SessionEvent.id).where(
+        SessionEvent.job_id == job_id,
+        SessionEvent.event == "asr_done").limit(1)) is not None
+
+
+def _resort_pass(job_id: int, wav: Path, centroids: dict,
+                 locked_labels: set[str]) -> None:
+    """phrase_resort одной свежей сессией; общий хвост run_speaker и
+    resort_backfill (H3). Если asr-ветка ещё не закоммитила asr_json —
+    resort откладывается: ставится событие phrase_resort_wait, повторный
+    прогон делает задача run_phrase_backfill (после asr_done, до run_join)."""
     from ..core.db import get_session as _gs
     with _gs() as s:
+        if not _asr_committed(s, job_id):
+            s.add(SessionEvent(
+                job_id=job_id, event="phrase_resort_wait",
+                detail="speaker-ветка обогнала asr: resort отложен до "
+                       "backfill-прохода после asr_done"))
+            s.commit()
+            return
         try:
             n = phrase_resort(s, job_id, wav, list(s.scalars(select(Segment).where(
                 Segment.job_id == job_id).order_by(Segment.t_start)).all()),
@@ -306,8 +344,37 @@ def run_speaker(job_id: int) -> None:
         except Exception as e:  # noqa: BLE001 — resort не ронит speaker-этап
             log.warning("phrase_resort failed (%r) — skip", e)
             s.rollback()  # не коммитить половину переносов/новых Segment
-        s.add(SessionEvent(job_id=job_id, event="voiceprint_done"))
         s.commit()
+
+
+def resort_backfill(job_id: int) -> None:
+    """H3: повторный phrase_resort, если speaker-ветка обогнала asr
+    (см. _resort_pass): run_phrase_backfill ставится после asr_done и
+    ДО run_join, чтобы переносы фраз попали в стенограмму/протокол.
+
+    Центроиды и замочки пересобираются той же pass-1 логикой, что и в
+    run_speaker (диаризация НЕ повторяется — дорогая на GPU). Гарды:
+    job должен быть в processing; без wait-события — no-op (первый проход
+    уже сделал resort). Ошибки не роняют job: resort — улучшение качества,
+    базовые данные уже записаны."""
+    with get_session() as s:
+        job = s.get(Job, job_id)
+        if job is None or job.status != "processing":
+            log.info("phrase backfill %s: job в статусе %s — пропущено",
+                     job_id, job.status if job else "нет job")
+            return
+        wait = s.scalar(select(SessionEvent.id).where(
+            SessionEvent.job_id == job_id,
+            SessionEvent.event == "phrase_resort_wait").limit(1))
+        if wait is None:
+            return  # первый проход отработал штатно
+    p = job_paths(job_id)
+    locked_labels: set[str] = set()
+    with get_session() as s:
+        _, centroids, _turns = _build_centroids(s, job_id, p["wav"],
+                                                locked_labels)
+    log.info("phrase backfill %s: повторный resort после asr_done", job_id)
+    _resort_pass(job_id, p["wav"], centroids, locked_labels)
 
 
 def _bump_auto_confirmed(s, profile) -> None:

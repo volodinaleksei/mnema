@@ -619,6 +619,12 @@ def test_run_speaker_invokes_resort(db, monkeypatch):
     ids = _mk_job(130, [(0.0, 8.0, [{"s": 1.0, "e": 3.0, "t": "moya"},
                                     {"s": 4.0, "e": 8.0, "t": "ne moya"}],
                         "SPEAKER_00")])
+    # H3: asr-ветка уже закоммитила asr_json (событие asr_done) — иначе
+    # resort теперь откладывается до backfill (см. phrase_resort_wait)
+    with get_session() as s:
+        s.add(SessionEvent(job_id=130, event="asr_done",
+                           detail="движок: fake"))
+        s.commit()
     import mnema.core.speaker as sp
     monkeypatch.setattr("mnema.core.speaker_match.cluster_embedding",
                         lambda wav, segs, turns=None:
@@ -648,3 +654,160 @@ def test_run_speaker_invokes_resort(db, monkeypatch):
             ReviewRequest.job_id == 130,
             ReviewRequest.cluster_label == segs[1].speaker_id)).first()
         assert rv is not None and rv.status == "pending"
+
+
+# ---- H3: гонка speaker/asr — дефер resort и backfill ------------------------
+
+def _resort_env(db, monkeypatch, job_id):
+    """Минимальный сценарий resort: один VAD-сегмент с двумя фразами, фраза
+    (4.0, 6.0) звучит как другой голос (уходит в синтетический кластер)."""
+    _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
+                                     (4.0, 6.0): [0.0, 1.0]})
+    _mk_job(job_id, [(0.0, 6.0, [{"s": 1.0, "e": 3.0, "t": "moya fraza"},
+                                 {"s": 4.0, "e": 6.0, "t": "chuuzaya"}],
+                      "SPEAKER_00")])
+
+
+def _unresolved_matching(monkeypatch):
+    import mnema.core.speaker as sp
+    monkeypatch.setattr("mnema.core.speaker_match.cluster_embedding",
+                        lambda wav, segs, turns=None: [1.0, 0.0])
+    monkeypatch.setattr(sp, "match_cluster",
+                        lambda emb: ("unresolved", None, 0.0))
+
+
+def test_run_speaker_defers_resort_without_asr_done(db, monkeypatch):
+    """H3: speaker-ветка дошла до resort раньше, чем asr-ветка закоммитила
+    asr_json (нет события asr_done). Resort откладывается с событием
+    phrase_resort_wait вместо прежнего молчаливого no-op."""
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+    from mnema.worker.tasks import _run_speaker
+    _resort_env(db, monkeypatch, 140)
+    _unresolved_matching(monkeypatch)
+    _run_speaker(140)
+    assert len(_all_segs(140)) == 1, "resort не должен применяться до asr_done"
+    with get_session() as s:
+        waits = s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == 140,
+            SessionEvent.event == "phrase_resort_wait")).all()
+        assert len(waits) == 1
+        assert s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == 140,
+            SessionEvent.event == "phrase_resort")).first() is None
+
+
+def test_resort_backfill_applies_deferred_resort(db, monkeypatch):
+    """H3: backfill-проход (run_phrase_backfill) после asr_done доводит
+    отложенный resort: фраза переносится, событие phrase_resort пишется."""
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+    from mnema.worker.tasks import _run_speaker
+    from mnema.core.speaker_match import resort_backfill
+    _resort_env(db, monkeypatch, 141)
+    _unresolved_matching(monkeypatch)
+    _run_speaker(141)  # дефер + phrase_resort_wait
+    assert len(_all_segs(141)) == 1
+    # asr-ветка закончилась (asr_done коммитится вместе с asr_json)
+    with get_session() as s:
+        s.add(SessionEvent(job_id=141, event="asr_done", detail="движок: fake"))
+        s.commit()
+    resort_backfill(141)
+    segs = _all_segs(141)
+    assert len(segs) == 2
+    assert segs[1].speaker_id == "SPEAKER_00-p%s" % segs[0].id
+    assert segs[1].text == "chuuzaya"
+    with get_session() as s:
+        assert s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == 141,
+            SessionEvent.event == "phrase_resort")).first() is not None
+
+
+def test_resort_backfill_noop_without_wait_event(db, monkeypatch):
+    """Без гонки (первый проход сделал resort или wait-события нет)
+    backfill — дешёвый no-op."""
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+    from mnema.core.speaker_match import resort_backfill
+    _resort_env(db, monkeypatch, 142)
+    with get_session() as s:
+        s.add(SessionEvent(job_id=142, event="asr_done", detail=""))
+        s.commit()
+    resort_backfill(142)
+    assert len(_all_segs(142)) == 1
+    with get_session() as s:
+        assert s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == 142,
+            SessionEvent.event == "phrase_resort")).first() is None
+
+
+def test_resort_backfill_skips_when_not_processing(db, monkeypatch):
+    """Гард статуса: job не в processing (отменён/завершён) — backfill no-op."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, SessionEvent
+    from mnema.core.speaker_match import resort_backfill
+    _resort_env(db, monkeypatch, 143)
+    with get_session() as s:
+        j = s.get(Job, 143)
+        j.status = "done"
+        s.add(SessionEvent(job_id=143, event="phrase_resort_wait", detail=""))
+        s.commit()
+    resort_backfill(143)
+    assert len(_all_segs(143)) == 1
+    with get_session() as s:
+        assert s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == 143,
+            SessionEvent.event == "phrase_resort")).first() is None
+
+
+def test_run_phrase_backfill_task_swallows_error(db, monkeypatch):
+    """Задача run_phrase_backfill не роняет job: сбой пишется событием
+    phrase_backfill_error, исключение не выходит наружу (RQ не отметит
+    ветку упавшей)."""
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+    from mnema.worker.tasks import run_phrase_backfill
+
+    def boom(job_id):
+        raise RuntimeError("embedding backend down")
+
+    monkeypatch.setattr("mnema.core.speaker_match.resort_backfill", boom)
+    _resort_env(db, monkeypatch, 144)
+    run_phrase_backfill(144)  # не бросает
+    with get_session() as s:
+        ev = s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == 144,
+            SessionEvent.event == "phrase_backfill_error")).first()
+        assert ev is not None and "embedding backend" in (ev.detail or "")
+
+
+def test_orchestrate_rq_enqueues_backfill_and_join_depends_on_it(monkeypatch):
+    """H3: в rq-режиме run_orchestrate ставит run_phrase_backfill после
+    asr и speaker, а run_join зависит и от backfill — иначе resort мог бы
+    опоздать к стенограмме."""
+    from mnema.worker import tasks as T
+    from mnema.core import queue as Q
+
+    captured = []
+    returned = []
+
+    def fake_enqueue(name, func, *args, depends_on=None, **kw):
+        job = {"name": name, "n": len(captured)}
+        captured.append((name, func, args, depends_on))
+        returned.append(job)
+        return job
+
+    monkeypatch.setattr(Q, "get_queue", lambda name: (object(), "rq"))
+    monkeypatch.setattr(Q, "enqueue_job", fake_enqueue)
+    monkeypatch.setattr(T, "run_prep", lambda job_id: [])
+    T.run_orchestrate(501)
+    assert [c[1] for c in captured] == [
+        "mnema.worker.tasks.run_asr_text",
+        "mnema.worker.tasks.run_speaker_id",
+        "mnema.worker.tasks.run_phrase_backfill",
+        "mnema.worker.tasks.run_join",
+    ]
+    ja, js, jb = returned[0], returned[1], returned[2]
+    assert captured[2][3] == [ja, js], "backfill — после ОБЕИХ веток"
+    assert captured[3][3] == [ja, js, jb], "join ждёт и backfill"
+    assert captured[2][0] == "speaker" and captured[3][0] == "structure"

@@ -8,7 +8,10 @@ import path from "node:path";
 import { apiHeaders, apiTimeoutMs, metaRetryDelayMs } from "./config.js";
 import { joinUrlFromMeta, classifyTextInput } from "./join_form.js";
 import { createLogger } from "./log.js";
-import { decideSilence, shouldAskConfirmEnd, shouldAlertSilence } from "./silence.js";
+import {
+  decideSilence, shouldAskConfirmEnd, shouldAlertSilence,
+  plannedSilenceGateMs,
+} from "./silence.js";
 import { durationDeadlineMs } from "./deadline.js";
 import { segKey, MIN_SEGMENT_BYTES } from "./seg_key.js";
 import { finalize } from "./salvage.js";
@@ -199,7 +202,8 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
       stopRequested: false, stopReason: null, reloads: 0, joinedAt: null,
       lastChunksTs: Date.now(), lastSoundTs: Date.now(),
       lastNavTs: Date.now(), chunksSaved: 0, vnc, endAtMs: null,
-      startAtMs: null, durationMaxMin: null, hardEndMs: null,
+      silenceGateMs: null, startAtMs: null, durationMaxMin: null,
+      hardEndMs: null,
       jobId, confirmAskedTs: null, silenceAlerted: false, browserTotal: {},
       wrongPasswordSeen: false,
       passcodeSeen: false, passcodeResolveTried: false, passcodeAlerted: false,
@@ -478,6 +482,14 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     // Жёсткий лимит job.duration_max_min (P2-10): стоп не позже
     // start_at + duration, а если end_at раньше — по end_at. 0/пусто —
     // лимита нет (end_at остаётся мягким: выход по тишине после окончания).
+    // Автовыход по тишине для плановой встречи разрешаем с её середины
+    // (start_at..end_at), а не только с end_at: совещание, закончившееся
+    // раньше плана, не держит бота до конца слота. Продолжающийся звук всё
+    // равно сбрасывает таймер тишины и позволяет переработку/следующую встречу.
+    state.silenceGateMs = plannedSilenceGateMs({
+      startMs: state.startAtMs,
+      endAtMs: state.endAtMs,
+    });
     state.hardEndMs = durationDeadlineMs({
       startMs: state.startAtMs ?? state.joinedAt,
       durationMaxMin: state.durationMaxMin,
@@ -1704,7 +1716,7 @@ async function waitForEnd(page, cfg, state, onEvent) {
     const d = decideSilence({
       nowMs: Date.now(), joinedAtMs: state.joinedAt, lastSoundTsMs: state.lastSoundTs,
       levelDb, thresholdDb: cfg.silenceLevelDb, graceMs, silenceMs: silenceLimitMs,
-      endAtMs: state.endAtMs,
+      endAtMs: state.silenceGateMs,
     });
     state.lastSoundTs = d.lastSoundTs;
     // ранний alert: тишина идёт долго, но встреча могла быть живой —
@@ -1727,13 +1739,14 @@ async function waitForEnd(page, cfg, state, onEvent) {
         "останется пустым.",
         `silence:${state.jobId}`, state.jobId);
     }
-    // плановое окончание прошло, но звук не измеряется (слепой детектор) —
-    // не выходим сами, а спрашиваем оператора (письмо: «Завершить» + VNC + shot)
-    if (shouldAskConfirmEnd({ nowMs: Date.now(), endAtMs: state.endAtMs,
+    // контрольная точка плановой встречи прошла, но звук не измеряется
+    // (слепой детектор) — не выходим сами, а спрашиваем оператора
+    // (письмо: «Завершить» + VNC + shot)
+    if (shouldAskConfirmEnd({ nowMs: Date.now(), endAtMs: state.silenceGateMs,
                               nullStreak, blindMin: CONFIRM_END_BLIND_WINDOWS,
                               confirmAskedTs: state.confirmAskedTs })) {
       await askConfirmEnd(page, cfg, state, onEvent,
-        `уровень звука недоступен ${nullStreak * 10} с после планового окончания — непонятно, идёт ли совещание`);
+        `уровень звука недоступен ${nullStreak * 10} с после середины плановой встречи — непонятно, идёт ли совещание`);
     }
     if (d.leave) {
       onEvent(EVENT.ENDED,

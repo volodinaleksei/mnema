@@ -588,13 +588,18 @@ def boundaries_windows(transcript: str, window_chars: int | None = None
 
 
 def detect_meeting_boundaries(transcript: str, topic: str = "",
-                              duration_s: float = 0.0) -> list[dict]:
+                              duration_s: float = 0.0,
+                              planned: list[float] | None = None) -> list[dict]:
     """Одна запись -> список границ между встречами (LLM по стенограмме).
 
     Возвращает [] если границы не найдены. Каждая граница:
     {t: сек, confidence: 0..1, topic_after: str}. При стенограмме же
     SPLIT_WINDOW_CHARS — скользящие окна с перекрытием, кандидаты
-    мерятся по близости (<60 с — берётся с большей confidence)."""
+    мерятся по близости (<60 с — берётся с большей confidence).
+
+    planned — плановые времена границ по расписанию (сек): подсказка LLM,
+    что граница где-то рядом, но фактический момент может сдвинуться
+    (переработка/ранний конец) и его надо взять из стенограммы."""
     max_chars = int(settings.get("SPLIT_WINDOW_CHARS", "40000") or 40000)
     lines = [_compress_line(ln) for ln in transcript.splitlines() if ln.strip()]
     body = "\n".join(lines) or (transcript or "")
@@ -602,10 +607,19 @@ def detect_meeting_boundaries(transcript: str, topic: str = "",
     windows = boundaries_windows(body, max_chars)
     ok_windows = 0
     last_err: LLMError | None = None
+    hint = ""
+    if planned:
+        from .fmt import fmt_ts
+        hints = ", ".join(fmt_ts(float(t)) for t in sorted(planned))
+        hint = (f"ПЛАНОВЫЕ ГРАНИЦЫ (по расписанию, приблизительно): {hints}. "
+                "Фактическая граница может сдвинуться (переработка или "
+                "ранний конец) — укажи фактическое время начала новой "
+                "встречи по стенограмме.\n")
     for lo, hi in windows:
         chunk = body[lo:hi]
         user = (f"ТЕМА ПРЕДПОЛОЖИТЕЛЬНО: {topic or '(неизвестна)'}\n"
-                f"ДЛИТЕЛЬНОСТЬ ЗАПИСИ: {duration_s:.0f} s\n\n"
+                f"ДЛИТЕЛЬНОСТЬ ЗАПИСИ: {duration_s:.0f} s\n"
+                f"{hint}\n"
                 f"СТЕНОГРАММА (фрагмент):\n{chunk}")
         try:
             reply = _chat([{"role": "system", "content": SPLIT_SYSTEM_PROMPT},

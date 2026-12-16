@@ -416,9 +416,13 @@ def import_ics(text: str, events: list[dict] | None = None) -> int:
             skipped += 1
             continue
         try:
+            # DTEND из календаря — плановый конец, а не жёсткий лимит записи:
+            # совещание может идти дольше, а web-bot должен остаться в комнате
+            # при звуке (для .ics duration_max_min раньше обрывал запись в
+            # DTEND). Жёсткий лимит задаётся отдельно через API.
             job = create_job(meeting_id=ev["meeting_id"], pwd=ev["pwd"],
                              topic=ev["topic"], start_at=ev["start_at"],
-                             duration_max_min=ev["duration_max_min"],
+                             end_at=ev.get("end_at"),
                              created_by="ics", ics_uid=uid)
             if uid:
                 known_uids.add(uid)

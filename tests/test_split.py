@@ -999,6 +999,22 @@ def test_ensure_full_copy_keeps_complete_copy(tmp_path):
     assert full_wav.read_bytes() == b"F" * 1000
 
 
+def test_detect_boundaries_includes_planned_hint(monkeypatch):
+    from mnema.core import llm_client
+    seen = {}
+
+    def fake_chat(messages, retries=2):
+        seen["user"] = messages[1]["content"]
+        return '{"boundaries": []}'
+
+    monkeypatch.setattr(llm_client, "_chat", fake_chat)
+    res = llm_client.detect_meeting_boundaries(
+        "00:00:00 S0: привет", "Тема", 3600.0, planned=[1800.0])
+    assert res == []
+    assert "ПЛАНОВЫЕ ГРАНИЦЫ" in seen["user"]
+    assert "00:30:00" in seen["user"]
+
+
 def test_detect_with_budget_sets_deadline(monkeypatch):
     from mnema.core import llm_client, split as sp
     seen = {}

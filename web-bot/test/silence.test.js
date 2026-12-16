@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { isSoundLevel, decideSilence, shouldAskConfirmEnd,
-          shouldAlertSilence } from "../src/silence.js";
+          shouldAlertSilence, plannedSilenceGateMs } from "../src/silence.js";
 
 const MIN = 60 * 1000;
 const GRACE = 30 * MIN;
@@ -127,7 +127,58 @@ test("на секунду раньше порога — не leave", () => {
   assert.equal(d.leave, false);
 });
 
-// --- endAtMs: активация проверки тишины от предполагаемого окончания ---
+// --- plannedSilenceGateMs: контрольная точка = середина плановой встречи ---
+
+test("plannedSilenceGateMs: середина интервала start_at..end_at", () => {
+  const start = 1_000_000;
+  const end = start + 60 * MIN;
+  assert.equal(plannedSilenceGateMs({ startMs: start, endAtMs: end }),
+               start + 30 * MIN);
+});
+
+test("plannedSilenceGateMs: нет start — берём end_at; нет end_at — null", () => {
+  assert.equal(plannedSilenceGateMs({ startMs: null, endAtMs: 5000 }), 5000);
+  assert.equal(plannedSilenceGateMs({ startMs: 1000, endAtMs: null }), null);
+  assert.equal(plannedSilenceGateMs({ startMs: 1000, endAtMs: undefined }), null);
+});
+
+test("plannedSilenceGateMs: end_at не позже start_at — fallback на end_at", () => {
+  assert.equal(plannedSilenceGateMs({ startMs: 5000, endAtMs: 5000 }), 5000);
+  assert.equal(plannedSilenceGateMs({ startMs: 6000, endAtMs: 5000 }), 5000);
+});
+
+test("сценарий 12:00-13:00, речь до 12:30: выход по тишине в 12:35", () => {
+  const joined = 1_000_000;
+  const start = joined, end = joined + 60 * MIN;
+  const gate = plannedSilenceGateMs({ startMs: start, endAtMs: end });
+  const lastSound = joined + 30 * MIN; // закончили говорить ровно в середине
+  const before = decideSilence(base({
+    nowMs: lastSound + SILENCE - 1, joinedAtMs: joined, endAtMs: gate,
+    lastSoundTsMs: lastSound, levelDb: -80,
+  }));
+  assert.equal(before.leave, false);
+  const at = decideSilence(base({
+    nowMs: lastSound + SILENCE, joinedAtMs: joined, endAtMs: gate,
+    lastSoundTsMs: lastSound, levelDb: -80,
+  }));
+  assert.equal(at.leave, true);
+});
+
+test("сценарий переработки: звук после середины не даёт выйти", () => {
+  const joined = 1_000_000;
+  const start = joined, end = joined + 60 * MIN;
+  const gate = plannedSilenceGateMs({ startMs: start, endAtMs: end });
+  const now = joined + 70 * MIN; // 13:10, уже 10 мин после планового конца
+  const d = decideSilence(base({
+    nowMs: now, joinedAtMs: joined, endAtMs: gate,
+    lastSoundTsMs: now - 10_000, levelDb: -20,
+  }));
+  assert.equal(d.sound, true);
+  assert.equal(d.leave, false);
+  assert.equal(d.lastSoundTs, now);
+});
+
+// --- endAtMs: активация проверки тишины от контрольной точки (midpoint) ---
 
 test("endAt: до окончания проверка не активна, даже после грейса", () => {
   const joined = 1_000_000;

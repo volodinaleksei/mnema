@@ -205,9 +205,10 @@ REGISTRY: tuple[Block, ...] = (
                     "автовыход по SILENCE_END_TIMEOUT_MIN)"),
         Key("SILENCE_GRACE_MIN", DEFAULTED, "30",
             readers="web-bot", when="автовыход по тишине", if_empty="30 min",
-            comment="после включения записи ждём это время; RMS ниже "
-                    "SILENCE_LEVEL_DB >= SILENCE_END_TIMEOUT_MIN непрерывно -> "
-                    "вывод из конференции (Leave + подтверждение)"),
+            comment="после включения записи ждём это время (для плановой "
+                    "встречи с start_at/end_at грейс начинается с её середины); "
+                    "RMS ниже SILENCE_LEVEL_DB >= SILENCE_END_TIMEOUT_MIN "
+                    "непрерывно -> вывод из конференции (Leave + подтверждение)"),
         Key("SILENCE_LEVEL_DB", DEFAULTED, "-50",
             readers="web-bot", when="порог звука в dBFS для детектора тишины",
             if_empty="-50",
@@ -641,7 +642,9 @@ REGISTRY: tuple[Block, ...] = (
             if_empty="60 s"),
         Key("SPLIT_BY_SCHEDULE", DEFAULTED, "1",
             readers="worker:structure", when="приоритет плана/расписания: "
-            "границы и темы частей из запланированных встреч той же комнаты",
+            "темы и planned_job_id частей из запланированных встреч той же "
+            "комнаты; фактическая граница уточняется LLM по стенограмме, "
+            "если LLM настроен, иначе берётся плановая",
             if_empty="включён (0 = только LLM-детекция)"),
     )),
     Block("storage", (

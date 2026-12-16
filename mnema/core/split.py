@@ -57,6 +57,9 @@ def min_confidence() -> float:
 
 MIN_SEGMENTS = 10          # меньше реплик — делить нечего
 MIN_TAIL_S = 120.0         # хвост короче двух минут — потомок не создаём
+# Окно, в котором уточнённая LLM граница сопоставляется плановому start_at:
+# переработка/ранний конец сдвигают фактическую границу, но не на часы.
+PLANNED_MATCH_WINDOW_S = 1800.0
 
 
 class SplitApplyError(Exception):
@@ -106,6 +109,14 @@ def _split_precheck(job, segs: list) -> str | None:
     return None
 
 
+def _llm_configured() -> bool:
+    try:
+        from .capabilities import capability_status
+        return capability_status()["llm"]["state"] == "configured"
+    except Exception:  # noqa: BLE001 — недоступная проверка = LLM не настроен
+        return False
+
+
 def should_try_split(job, segs: list,
                      planned: list[dict] | None = None) -> str | None:
     """None — можно пробовать разделить; иначе — причина пропуска.
@@ -121,8 +132,7 @@ def should_try_split(job, segs: list,
     dur = max((s.t_end for s in segs), default=0.0)
     if dur < _min_minutes() * 60.0:
         return "too_short"
-    from .capabilities import capability_status
-    if capability_status()["llm"]["state"] != "configured":
+    if not _llm_configured():
         return "llm_not_configured"
     return None
 
@@ -552,17 +562,86 @@ def _trim_straddlers(s, job_id: int, b: float) -> None:
 
 
 def _detect_with_budget(transcript: str, topic: str,
-                        duration_s: float) -> list[dict]:
+                        duration_s: float,
+                        planned: list[float] | None = None) -> list[dict]:
     """Детекция границ под общим LLM-бюджетом (иначе каждое окно живёт
-    отдельно и суммарно выходит за RQ-таймаут)."""
+    отдельно и суммарно выходит за RQ-таймаут). planned — подсказка LLM
+    о плановых временах границ (уточнение по стенограмме)."""
     from .llm_client import detect_meeting_boundaries, llm_budget
     try:
         seconds = float(settings.get("LLM_JOB_BUDGET_S", "10800") or 10800)
     except ValueError:
         seconds = 10800.0
     with llm_budget(seconds):
+        if planned is not None:
+            return detect_meeting_boundaries(
+                transcript, topic=topic, duration_s=duration_s,
+                planned=planned)
         return detect_meeting_boundaries(transcript, topic=topic,
                                         duration_s=duration_s)
+
+
+def refine_planned_boundaries(planned: list[dict],
+                              candidates: list[dict],
+                              segs: list,
+                              cutoff: float,
+                              window_s: float = PLANNED_MATCH_WINDOW_S,
+                              ) -> list[dict]:
+    """Уточнить плановые границы фактическими кандидатами LLM.
+
+    Кандидаты и плановые границы сопоставляются глобально по близости
+    (ближайшая пара первой), чтобы пропущенная LLM граница не «увела»
+    соседний кандидат. Кандидат уверенный (>= cutoff), в пределах window_s
+    и «прищёлкивается» к паузе (snap_boundary). Если кандидата нет или он
+    даёт слишком короткий хвост — остаётся плановое время (с темой и
+    planned_job_id из расписания). Кандидаты не переиспользуются.
+    """
+    if not planned:
+        return []
+    ordered = [dict(b) for b in sorted(planned, key=lambda b: float(b["t"]))]
+    usable: list[tuple[int, float, float]] = []
+    for i, c in enumerate(candidates):
+        try:
+            c_t = float(c.get("t"))
+            conf = float(c.get("confidence", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if conf >= cutoff:
+            usable.append((i, c_t, conf))
+    pairs: list[tuple[float, int, int, float]] = []
+    for pi, b in enumerate(ordered):
+        p_t = float(b["t"])
+        for ci, c_t, conf in usable:
+            d = abs(c_t - p_t)
+            if d <= window_s:
+                pairs.append((d, pi, ci, conf))
+    pairs.sort(key=lambda x: (x[0], x[1], x[2]))
+    matched: dict[int, tuple[float, float]] = {}
+    used_p: set[int] = set()
+    used_c: set[int] = set()
+    for _d, pi, ci, conf in pairs:
+        if pi in used_p or ci in used_c:
+            continue
+        used_p.add(pi)
+        used_c.add(ci)
+        matched[pi] = (usable[ci][1], conf)
+    duration_s = max((float(getattr(s, "t_end", 0.0)) for s in segs),
+                     default=0.0)
+    out: list[dict] = []
+    prev_t = 0.0
+    for pi, item in enumerate(ordered):
+        p_t = float(item["t"])
+        if pi in matched:
+            c_t, conf = matched[pi]
+            new_t = snap_boundary(segs, c_t)
+            if new_t > prev_t and (
+                    duration_s <= 0.0 or duration_s - new_t >= MIN_TAIL_S):
+                item["t"] = new_t
+                item["confidence"] = max(
+                    float(item.get("confidence", 0.0)), conf)
+        out.append(item)
+        prev_t = float(item["t"])
+    return out
 
 
 def _claim_child(s, job_id: int, part: dict, idx: int, parent_topic: str,
@@ -656,6 +735,24 @@ def split_job(job_id: int) -> list[int]:
     _event(job_id, "split_start", detail)
     if schedule_mode:
         found = [dict(b) for b in planned]
+        # Расписание задаёт число частей, их темы и planned_job_id, но
+        # фактический момент границы уточняется по стенограмме: встреча могла
+        # переработать (12:00–13:00 -> разговор до 13:10) или закончиться
+        # раньше. Ошибка/недоступность LLM не должна ломать плановое
+        # разделение — остаётся плановая граница.
+        if _llm_configured():
+            transcript = _transcript_for_split(job_id)
+            try:
+                candidates = _detect_with_budget(
+                    transcript, job_topic, duration_s,
+                    planned=[float(b["t"]) for b in planned])
+            except Exception as e:  # noqa: BLE001 — fallback на расписание
+                _event(job_id, "split_llm_fallback",
+                       f"уточнение границ по стенограмме недоступно: "
+                       f"{str(e)[:300]}")
+            else:
+                found = _dedupe_boundaries(refine_planned_boundaries(
+                    planned, candidates, segs, min_confidence()))
     else:
         transcript = _transcript_for_split(job_id)
         found = _detect_with_budget(transcript, job_topic, duration_s)

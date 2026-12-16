@@ -91,6 +91,70 @@ def _stub_no_llm(monkeypatch):
                         lambda force=False: {"llm": {"state": "misconfigured"}})
 
 
+# ------------------------------------------------------------ refine_planned_boundaries
+def test_refine_planned_boundaries_matches_llm_candidate_and_keeps_plan_topic():
+    from mnema.core import split as sp
+    segs = [type("S", (), {"t_start": 0.0, "t_end": 1000.0})(),
+            type("S", (), {"t_start": 1000.0, "t_end": 1900.0})(),
+            type("S", (), {"t_start": 1960.0, "t_end": 2200.0})()]
+    planned = [{"t": 1800.0, "confidence": 1.0, "topic_after": "Вторая",
+                "planned_job_id": 7}]
+    # переработка: фактическая граница сместилась на +160 с (в паузу 1900..1960)
+    cands = [{"t": 1940.0, "confidence": 0.9, "topic_after": "Из LLM"}]
+    out = sp.refine_planned_boundaries(planned, cands, segs, 0.7)
+    assert out[0]["t"] == 1960.0
+    assert out[0]["topic_after"] == "Вторая"
+    assert out[0]["planned_job_id"] == 7
+    assert out[0]["confidence"] == 1.0
+
+
+def test_refine_planned_boundaries_falls_back_without_confident_candidate():
+    from mnema.core import split as sp
+    segs = [type("S", (), {"t_start": 0.0, "t_end": 1000.0})()]
+    planned = [{"t": 1800.0, "confidence": 1.0, "topic_after": "Вторая",
+                "planned_job_id": 7}]
+    # кандидат ниже порога и слишком далеко — плановая граница остаётся
+    cands = [{"t": 1810.0, "confidence": 0.3, "topic_after": "Из LLM"},
+             {"t": 9000.0, "confidence": 0.9, "topic_after": "Из LLM"}]
+    out = sp.refine_planned_boundaries(planned, cands, segs, 0.7)
+    assert out[0]["t"] == 1800.0
+    assert out[0]["topic_after"] == "Вторая"
+
+
+def test_refine_planned_boundaries_does_not_reuse_candidate():
+    from mnema.core import split as sp
+    segs = [type("S", (), {"t_start": 0.0, "t_end": 1800.0})(),
+            type("S", (), {"t_start": 1840.0, "t_end": 5000.0})()]
+    planned = [
+        {"t": 1800.0, "confidence": 1.0, "topic_after": "Вторая",
+         "planned_job_id": 7},
+        {"t": 1860.0, "confidence": 1.0, "topic_after": "Третья",
+         "planned_job_id": 8},
+    ]
+    cands = [{"t": 1810.0, "confidence": 0.9, "topic_after": "Из LLM"}]
+    out = sp.refine_planned_boundaries(planned, cands, segs, 0.7)
+    assert out[0]["t"] == 1840.0
+    assert out[1]["t"] == 1860.0
+
+
+def test_refine_planned_boundaries_assigns_candidate_to_nearest_plan():
+    """Пропущенная LLM граница не перетягивает кандидата соседней встречи."""
+    from mnema.core import split as sp
+    segs = [type("S", (), {"t_start": 0.0, "t_end": 1800.0})(),
+            type("S", (), {"t_start": 1840.0, "t_end": 3600.0})(),
+            type("S", (), {"t_start": 3640.0, "t_end": 5000.0})()]
+    planned = [
+        {"t": 1800.0, "confidence": 1.0, "topic_after": "Вторая",
+         "planned_job_id": 7},
+        {"t": 3600.0, "confidence": 1.0, "topic_after": "Третья",
+         "planned_job_id": 8},
+    ]
+    cands = [{"t": 3620.0, "confidence": 0.9, "topic_after": "Из LLM"}]
+    out = sp.refine_planned_boundaries(planned, cands, segs, 0.7)
+    assert out[0]["t"] == 1800.0
+    assert out[1]["t"] == 3640.0
+
+
 # ------------------------------------------------------------ snap_planned_boundary
 def test_snap_planned_boundary_keeps_time_inside_gap():
     from mnema.core import split as sp
@@ -362,6 +426,78 @@ def test_split_by_schedule_is_idempotent(env, monkeypatch):
     assert _count_jobs() == before
     with get_session() as s:
         assert s.get(Job, parent).split_json["children"] == [second]
+
+
+def test_split_by_schedule_refines_boundary_with_llm_overrun(env, monkeypatch):
+    """План 30 мин, но первая встреча переработала: LLM видит кандидата
+    позже планового start_at — режем по фактической границе (пауза 2400)."""
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+
+    import mnema.core.capabilities as caps
+    monkeypatch.setattr(caps, "capability_status",
+                        lambda force=False: {"llm": {"state": "configured"}})
+    calls = {}
+
+    def fake_detect(transcript, topic, duration_s, planned=None):
+        calls["planned"] = planned
+        return [{"t": 2388.0, "confidence": 0.9, "topic_after": "Из LLM"}]
+    monkeypatch.setattr(sp, "_detect_with_budget", fake_detect)
+    import mnema.core.export as export
+    monkeypatch.setattr(export, "export_recording", lambda job_id: True)
+
+    parent = _mk_job(topic="Первая", started_ts=START)
+    second = _mk_job(topic="Вторая", status="failed",
+                     fail_reason="room_busy",
+                     start_at=START + dt.timedelta(minutes=30),
+                     end_at=START + dt.timedelta(minutes=60))
+    _mk_segments(parent, count=60, step=120.0)
+
+    kids = sp.split_job(parent)
+
+    assert kids == [second]
+    assert calls["planned"] == [1800.0]
+    with get_session() as s:
+        p = s.get(Job, parent)
+        b = p.split_json["boundaries"][0]
+        assert p.split_json["mode"] == "schedule"
+        assert b["t"] == 2400.0          # 13:10 в шкале записи, не плановые 13:00
+        assert b["topic_after"] == "Вторая"
+        assert b["planned_job_id"] == second
+        c = s.get(Job, second)
+        assert c.status == "processing" and c.parent_job_id == parent
+
+
+def test_split_by_schedule_llm_error_falls_back_to_plan(env, monkeypatch):
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, SessionEvent
+
+    import mnema.core.capabilities as caps
+    monkeypatch.setattr(caps, "capability_status",
+                        lambda force=False: {"llm": {"state": "configured"}})
+
+    def boom(*a, **k):
+        raise RuntimeError("llm down")
+    monkeypatch.setattr(sp, "_detect_with_budget", boom)
+    import mnema.core.export as export
+    monkeypatch.setattr(export, "export_recording", lambda job_id: True)
+
+    parent = _mk_job(topic="Первая", started_ts=START)
+    second = _mk_job(topic="Вторая", status="failed",
+                     fail_reason="room_busy",
+                     start_at=START + dt.timedelta(minutes=30))
+    _mk_segments(parent, count=60, step=120.0)
+
+    assert sp.split_job(parent) == [second]
+    with get_session() as s:
+        p = s.get(Job, parent)
+        assert p.split_json["boundaries"][0]["t"] == 1800.0
+        assert p.split_json["mode"] == "schedule"
+        evs = [e.event for e in s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == parent)).all()]
+    assert "split_llm_fallback" in evs
 
 
 def test_split_falls_back_to_llm_without_planned_parts(env, monkeypatch):

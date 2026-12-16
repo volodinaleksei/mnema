@@ -41,6 +41,21 @@ export function isSoundLevel(levelDb, thresholdDb) {
   return levelDb > thresholdDb;
 }
 
+// Контрольная точка плановой встречи: середина интервала start_at..end_at.
+// После неё тишина >= silenceEndTimeoutMin разрешает автовыход: встреча,
+// запланированная 12:00–13:00 и закончившаяся в 12:30, освободит комнату
+// в 12:35, но продолжающийся звук/переработка не даст боту выйти.
+// Нет start — используем end_at; нет end_at — null (обычный grace-режим).
+export function plannedSilenceGateMs({ startMs, endAtMs }) {
+  if (endAtMs === null || endAtMs === undefined) return null;
+  const end = Number(endAtMs);
+  if (!Number.isFinite(end)) return null;
+  if (startMs === null || startMs === undefined) return end;
+  const start = Number(startMs);
+  if (!Number.isFinite(start) || end <= start) return end;
+  return start + (end - start) / 2;
+}
+
 // Безопасный ручной выход (после теста job 14/15): если плановое окончание
 // (endAtMs) уже прошло, но детектор СЛЕПОЙ (ни одного доступного измерения
 // за последние nullStreak окон), выход по собственному решению запрещён —
@@ -74,8 +89,9 @@ export function shouldAlertSilence({ nowMs, joinedAtMs, lastSoundTsMs, levelDb,
 // leave = прошёл грейс от момента включения записи И звук отсутствует
 // непрерывно >= silenceMs. Тишина может набегать во время грейса — тогда
 // выход возможен сразу по его окончании.
-// endAtMs (optional) — предполагаемое окончание встречи: если задано,
-// проверка тишины активируется не по грейсу, а с момента endAtMs.
+// endAtMs (optional) — контрольная точка плановой встречи (обычно середина
+// start_at..end_at из plannedSilenceGateMs): если задана, проверка тишины
+// активируется не по grace от входа, а с этой точки.
 export function decideSilence({ nowMs, joinedAtMs, lastSoundTsMs,
                                 levelDb, thresholdDb, graceMs, silenceMs,
                                 endAtMs }) {

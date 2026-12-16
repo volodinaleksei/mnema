@@ -71,6 +71,17 @@ def test_import_request_creates_job(db):
     assert jobs[0].created_by == "ics"
 
 
+def test_import_request_uses_planned_end_not_hard_duration_limit(db):
+    """DTEND календаря — мягкий плановый конец (встреча может переработать),
+    а не жёсткий duration_max_min, который обрывает запись ровно в DTEND."""
+    from mnema.core.scheduler import import_ics
+    assert import_ics(_ics("req-end@host")) == 1
+    job = _jobs()[0]
+    assert job.end_at.replace(tzinfo=dt.timezone.utc) == dt.datetime(
+        2030, 1, 13, 15, 0, tzinfo=dt.timezone.utc)
+    assert job.duration_max_min is None
+
+
 def test_import_cancel_without_link_creates_nothing(db):
     from mnema.core.scheduler import import_ics
     assert import_ics(_ics("cancel-1@host", method="CANCEL",

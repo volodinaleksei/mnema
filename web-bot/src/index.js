@@ -181,83 +181,96 @@ async function main() {
   }
   startHeartbeat();
 
-  let processing = new Set();
-  let hcBusy = false;
+  const pollState = makePollState();
 
   while (true) {
     try {
-      // 1. новые задачи старта
-      const item = await redis.brPop("mnema:launch", 2);
-      if (item) {
-        const task = parseJob(item.element, redis, "mnema:launch");
-        if (task && !processing.has(task.job_id)) {
-          if (inFlight.size >= MAX_CONCURRENT) {
-            // не теряем задачу: возврат в очередь (LPUSH = в голову), отдадим
-            // попозже когда освободится slot; отрыв не будет, но и OOM нет
-            await redis.lPush("mnema:launch", item.element);
-            log.warn("recording backlog (cap", MAX_CONCURRENT, ") — back to queue");
-            await sleep(3000);
-          } else {
-            processing.add(task.job_id);
-            inFlight.add(task.job_id);
-            runTask(task, redis).finally(() => {
-              processing.delete(task.job_id);
-              inFlight.delete(task.job_id);
-            });
-          }
-        }
-      }
-      const stop = await redis.rPop("mnema:stop");
-      if (stop) {
-        const s = parseJob(stop, redis, "mnema:stop");
-        if (s) {
-          log.info("stop requested for", s.job_id, s.reason || "");
-          const h = recorders.get(s.job_id);
-          if (h?.requestStop) h.requestStop(s.reason);
-          else if (h) h.pendingStop = s.reason; // ещё не готов (recorder запускается)
-        }
-      }
-      const salv = await redis.rPop("mnema:salvage");
-      if (salv) {
-        const s = parseJob(salv, redis, "mnema:salvage");
-        if (s) {
-          log.info("salvage requested for", s.job_id, s.reason || "");
-          handleSalvage(s).catch((e) => log.error("salvage:", e.message));
-        }
-      }
-      const vncCmd = await redis.rPop(VNC_QUEUE);
-      if (vncCmd) {
-        let obj = null;
-        try { obj = JSON.parse(vncCmd); } catch {
-          log.error("vnc command: unparseable JSON");
-        }
-        if (obj) {
-          // vnc-команды ключаются не только по job_id (есть setup-команды)
-          if (obj.job_id !== undefined && obj.job_id !== null && !validJobId(obj.job_id)) {
-            log.error("vnc command: rejected job_id", obj.job_id);
-          } else if (shouldIgnoreVncClose(obj.action, obj.job_id,
-                                          recorders.has(obj.job_id))) {
-            log.warn(`vnc close ${obj.job_id}: запись активна — команда проигнорирована`);
-          } else {
-            handleVncCommand(obj).catch((e) => log.error("vnc command:", e.message));
-          }
-        }
-      }
-      const hc = await redis.rPop("mnema:session_healthcheck");
-      if (hc && !hcBusy) {
-        // health-check запускает живой Chromium (до ~45 с) — будучи здесь,
-        // он блокировал всю очередь (launch/stop stalling). Отделяем.
-        hcBusy = true;
-        healthCheckSession(cfg).then(async (ok) => {
-          await redis.lPush("mnema:session_health",
-            JSON.stringify({ ok, ts: new Date().toISOString() }));
-        }).catch((e) => log.error("healthcheck:", e.message))
-          .finally(() => { hcBusy = false; });
-      }
+      await pollOnce(redis, pollState);
     } catch (e) {
       log.error("loop error:", e.message);
       await sleep(3000);
     }
+  }
+}
+
+// Один оборот чтения очередей (аудит 12.2026: вынесен из main, чтобы
+// dispatch-логика — backpressure, dedupe, stop/salvage/vnc/healthcheck —
+// была исполняемо протестирована, а не только статически).
+// Состояние оборота (processing/hcBusy) держится в замыкании makePollState.
+function makePollState() {
+  const state = { processing: new Set(), hcBusy: false };
+  return state;
+}
+
+async function pollOnce(redis, state) {
+  const { processing } = state;
+  // 1. новые задачи старта
+  const item = await redis.brPop("mnema:launch", 2);
+  if (item) {
+    const task = parseJob(item.element, redis, "mnema:launch");
+    if (task && !processing.has(task.job_id)) {
+      if (inFlight.size >= MAX_CONCURRENT) {
+        // не теряем задачу: возврат в очередь (LPUSH = в голову), отдадим
+        // попозже когда освободится slot; отрыв не будет, но и OOM нет
+        await redis.lPush("mnema:launch", item.element);
+        log.warn("recording backlog (cap", MAX_CONCURRENT, ") — back to queue");
+        await sleep(3000);
+      } else {
+        processing.add(task.job_id);
+        inFlight.add(task.job_id);
+        runTask(task, redis).finally(() => {
+          processing.delete(task.job_id);
+          inFlight.delete(task.job_id);
+        });
+      }
+    }
+  }
+  const stop = await redis.rPop("mnema:stop");
+  if (stop) {
+    const s = parseJob(stop, redis, "mnema:stop");
+    if (s) {
+      log.info("stop requested for", s.job_id, s.reason || "");
+      const h = recorders.get(s.job_id);
+      if (h?.requestStop) h.requestStop(s.reason);
+      else if (h) h.pendingStop = s.reason; // ещё не готов (recorder запускается)
+    }
+  }
+  const salv = await redis.rPop("mnema:salvage");
+  if (salv) {
+    const s = parseJob(salv, redis, "mnema:salvage");
+    if (s) {
+      log.info("salvage requested for", s.job_id, s.reason || "");
+      handleSalvage(s).catch((e) => log.error("salvage:", e.message));
+    }
+  }
+  const vncCmd = await redis.rPop(VNC_QUEUE);
+  if (vncCmd) {
+    let obj = null;
+    try { obj = JSON.parse(vncCmd); } catch {
+      log.error("vnc command: unparseable JSON");
+    }
+    if (obj) {
+      // vnc-команды ключаются не только по job_id (есть setup-команды)
+      if (obj.job_id !== undefined && obj.job_id !== null && !validJobId(obj.job_id)) {
+        log.error("vnc command: rejected job_id", obj.job_id);
+      } else if (shouldIgnoreVncClose(obj.action, obj.job_id,
+                                      recorders.has(obj.job_id))) {
+        log.warn(`vnc close ${obj.job_id}: запись активна — команда проигнорирована`);
+      } else {
+        handleVncCommand(obj).catch((e) => log.error("vnc command:", e.message));
+      }
+    }
+  }
+  const hc = await redis.rPop("mnema:session_healthcheck");
+  if (hc && !state.hcBusy) {
+    // health-check запускает живой Chromium (до ~45 с) — будучи здесь,
+    // он блокировал всю очередь (launch/stop stalling). Отделяем.
+    state.hcBusy = true;
+    healthCheckSession(cfg).then(async (ok) => {
+      await redis.lPush("mnema:session_health",
+        JSON.stringify({ ok, ts: new Date().toISOString() }));
+    }).catch((e) => log.error("healthcheck:", e.message))
+      .finally(() => { state.hcBusy = false; });
   }
 }
 

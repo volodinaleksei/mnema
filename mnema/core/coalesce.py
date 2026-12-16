@@ -76,7 +76,8 @@ def max_gap_s() -> float:
 
 def split_turns_enabled() -> bool:
     """Разбивать VAD-строку на реплики по границам говорящих (diar turns)."""
-    return settings.get("COALESCE_SPLIT_TURNS", "1").strip() != "0"
+    # get_bool: честный false/off/no, а не только "0" (аудит 12.2026)
+    return settings.get_bool("COALESCE_SPLIT_TURNS", True)
 
 
 def word_split_enabled() -> bool:
@@ -85,7 +86,7 @@ def word_split_enabled() -> bool:
     При частых перебиваниях смена голоса происходит внутри одной ASR-фразы;
     пословные таймстампы (asr_json[].w) позволяют разделить её на реплики
     разных говорящих. 0 = выключить (остаётся пофразовая резка)."""
-    return settings.get("DIAR_WORD_SPLIT", "1").strip() != "0"
+    return settings.get_bool("DIAR_WORD_SPLIT", True)
 
 
 def split_parts_by_turns(parts: list[dict], tl, min_cov: float) -> list[dict]:

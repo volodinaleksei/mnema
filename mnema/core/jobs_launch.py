@@ -25,7 +25,7 @@ SALVAGE_QUEUE_KEY = "mnema:salvage"
 
 def room_busy_gate_enabled() -> bool:
     """kill-switch ROOM_BUSY_GATE (по умолчанию включён)."""
-    return settings.get("ROOM_BUSY_GATE", "1").strip() != "0"
+    return settings.get_bool("ROOM_BUSY_GATE", True)
 
 
 def find_room_busy(job_id: int) -> tuple[int, str] | None:

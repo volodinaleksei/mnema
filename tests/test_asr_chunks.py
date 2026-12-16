@@ -334,6 +334,46 @@ def test_gigastt_post_falls_back_without_word_granularities(monkeypatch):
     assert "timestamp_granularities[]" not in seen[1]
 
 
+def test_gigastt_post_no_retry_on_other_400(monkeypatch):
+    """Аудит 12.2026: ретрай без granularity — только для отказа от неё.
+    Прочие 400 (напр. «тело слишком большое») не маскируются повтором."""
+    import httpx
+    from mnema.core import asr_client
+    seen = []
+
+    def fake_post(url, headers=None, files=None, data=None, timeout=None):
+        seen.append(dict(data or {}))
+        resp = _Resp(400, {"error": "request body too large"})
+        resp.text = '{"error": "request body too large"}'
+        return resp
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    try:
+        asr_client._gigastt_post("http://x", {}, "m", b"wav")
+    except RuntimeError:
+        pass
+    assert len(seen) == 1
+    assert "timestamp_granularities[]" in seen[0]
+
+
+def test_gigastt_post_retries_on_granularity_error_text(monkeypatch):
+    import httpx
+    from mnema.core import asr_client
+    seen = []
+
+    def fake_post(url, headers=None, files=None, data=None, timeout=None):
+        seen.append(dict(data or {}))
+        if len(seen) == 1:
+            return _Resp(422, {"error": "unknown field "
+                                        "'timestamp_granularities[]'"})
+        return _Resp(200, {"segments": [], "text": ""})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    asr_client._gigastt_post("http://x", {}, "m", b"wav")
+    assert len(seen) == 2
+    assert "timestamp_granularities[]" not in seen[1]
+
+
 def test_gigastt_transcribe_uses_top_level_words(tmp_path, monkeypatch):
     from mnema.core import asr_client
     payload = {"text": "a b c d",

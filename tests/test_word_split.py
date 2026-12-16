@@ -149,6 +149,22 @@ def test_word_split_kill_switch(monkeypatch):
     assert word_split_enabled() is False
 
 
+def test_word_split_kill_switch_understands_false(monkeypatch):
+    """Аудит 12.2026: раньше отключало только "0" — "false"/"off"/"no"/""
+    молча оставались включёнными."""
+    from mnema.core.coalesce import word_split_enabled, split_turns_enabled
+    for value in ("false", "off", "no", "", "Off", "FALSE"):
+        monkeypatch.setenv("DIAR_WORD_SPLIT", value)
+        assert word_split_enabled() is False, value
+    for value in ("1", "true", "yes", "on", "YES"):
+        monkeypatch.setenv("DIAR_WORD_SPLIT", value)
+        assert word_split_enabled() is True, value
+    monkeypatch.delenv("COALESCE_SPLIT_TURNS", raising=False)
+    assert split_turns_enabled() is True
+    monkeypatch.setenv("COALESCE_SPLIT_TURNS", "false")
+    assert split_turns_enabled() is False
+
+
 # ---- expand_segments: пословная резка при рендере --------------------------
 
 def _line_with_words():

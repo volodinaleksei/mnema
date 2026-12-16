@@ -47,14 +47,14 @@ def export_dir() -> Path | None:
 def trim_silence_enabled() -> bool:
     """kill-switch EXPORT_TRIM_SILENCE (по умолчанию включён): обрезка ведущей
     и хвостовой тишины в копии шарами (оригиналы в /data не трогаются)."""
-    return settings.get("EXPORT_TRIM_SILENCE", "1").strip() != "0"
+    return settings.get_bool("EXPORT_TRIM_SILENCE", True)
 
 
 def split_audio_enabled() -> bool:
     """kill-switch EXPORT_SPLIT_AUDIO (по умолчанию включён): выгружать звук
     каждой части разделённой встречи отдельным файлом. Выключено — в шару
     попадает один файл исходной записи, аудио дочерних встреч не выгружается."""
-    return settings.get("EXPORT_SPLIT_AUDIO", "1").strip() != "0"
+    return settings.get_bool("EXPORT_SPLIT_AUDIO", True)
 
 
 def _env_float(name: str, default: float) -> float:
@@ -207,7 +207,9 @@ def _fail(job_id: int, exc: Exception) -> None:
     except Exception as e:
         # noqa: BLE001 — ошибка выгрузки не должна ломать maintenance, но
         # тихо глотать её тоже нельзя: экспорт молча перестанет обновляться
-        log.warning("export marker write failed (job %s): %s", job_id, e)
+        # (аудит 12.2026: раньше здесь была копипаст «marker write failed»
+        # при ЛЮБОЙ ошибке — вводила в заблуждение при разборе инцидентов)
+        log.warning("export failure record failed (job %s): %s", job_id, e)
 
 
 def _event(job_id: int, event: str, detail: str) -> None:
@@ -450,6 +452,9 @@ def export_protocol_files(job_id: int) -> bool:
 
 
 def _reload(job_id: int) -> Job:
+    """Проверка существования сделана раньше; при гонке с delete_job может
+    вернуть None — вызов ниже под unique_stem() отбрасывает его так же, как
+    отсутствующий job (аудит 12.2026: аннотация не обещает not-None)."""
     with get_session() as s:
         return s.get(Job, job_id)
 

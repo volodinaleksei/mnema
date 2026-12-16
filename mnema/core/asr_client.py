@@ -244,6 +244,18 @@ def _retrofit_punctuation(payload: dict) -> dict:
     return out
 
 
+def _granularity_rejected(text: str) -> bool:
+    """True если 400/422 похож на отказ от timestamp_granularities (аудит
+    12.2026): ретрай без word-granularity оправдан только для этого случая.
+    Пустой текст ответа — ретраим по-старому (причину различить нельзя),
+    прочие 400 с текстом («тело слишком большое» и т.п.) остаются ошибкой."""
+    t = (text or "").strip().lower()
+    if not t:
+        return True
+    return any(marker in t for marker in
+               ("granularit", "timestamp_granularities", "word"))
+
+
 def _gigastt_post(base: str, headers: dict, model: str, body: bytes,
                   timeout: float = 600.0) -> dict:
     import httpx
@@ -253,9 +265,11 @@ def _gigastt_post(base: str, headers: dict, model: str, body: bytes,
             "timestamp_granularities[]": ["word", "segment"]}
     r = httpx.post(f"{base}/v1/audio/transcriptions", headers=headers,
                    files=files, data=data, timeout=timeout)
-    if r.status_code in (400, 422):
+    if r.status_code in (400, 422) and _granularity_rejected(r.text):
         # сервер без поддержки word granularity: повторяем без неё,
-        # иначе весь ASR упал бы в дорогой faster-whisper fallback
+        # иначе весь ASR упал бы в дорогой faster-whisper fallback.
+        # Аудит 12.2026: раньше ретрай выполнялся при ЛЮБОЙ 400/422
+        # (в т.ч. «тело слишком большое») — маскируя настоящую причину.
         data.pop("timestamp_granularities[]", None)
         r = httpx.post(f"{base}/v1/audio/transcriptions", headers=headers,
                        files={"file": ("chunk.wav", io.BytesIO(body), "audio/wav")},

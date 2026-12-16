@@ -717,3 +717,19 @@ def test_retry_reexports_parent_after_split_truncates_source(env, monkeypatch,
     assert export.retry_pending_exports() == 1
     assert dst.read_bytes() == b"PART" * 4
     assert _job_export(jid)["audio_mode"] == "split"
+
+
+def test_export_kill_switches_understand_false(monkeypatch):
+    """Аудит 12.2026: раньше отключало только "0"; "false"/"off"/"no"/""
+    молча оставались включёнными. Теперь — единый settings.get_bool."""
+    from mnema.core import export
+    for key, fn in (("EXPORT_TRIM_SILENCE", export.trim_silence_enabled),
+                    ("EXPORT_SPLIT_AUDIO", export.split_audio_enabled)):
+        monkeypatch.delenv(key, raising=False)
+        assert fn() is True, key
+        for value in ("0", "false", "off", "no", "", "FALSE", "Off"):
+            monkeypatch.setenv(key, value)
+            assert fn() is False, (key, value)
+        for value in ("1", "true", "yes", "on"):
+            monkeypatch.setenv(key, value)
+            assert fn() is True, (key, value)

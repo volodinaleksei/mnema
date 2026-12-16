@@ -65,8 +65,7 @@ def chunk_mb() -> int:
 
 
 def keep_source() -> bool:
-    return (settings.get("KEEP_UPLOADED_SOURCE", "1") or "1").strip().lower() \
-        not in ("0", "false", "no")
+    return settings.get_bool("KEEP_UPLOADED_SOURCE", True)
 
 
 def _uploads_dir() -> Path:
@@ -200,7 +199,7 @@ def append_chunk(upload_id: int, data: bytes, offset: int | None = None) -> Uplo
     При обрыве client всегда сашивает /offset, поэтому offset всегда должен
     совпадать с полученным; любое расхождение = ошибка, чтобы не испортить
     файл пропуском или дублированием байтов."""
-    if not data:
+    if len(data) == 0:  # не bool(data): принимаем и memoryview (аудит 12.2026)
         raise ValueError("Пустые данные фрагмента")
     with _upload_lock(upload_id), get_session() as s:
         up = s.get(Upload, upload_id)

@@ -469,7 +469,11 @@ def _prepare_wav(job_id: int, p: dict) -> None:
             media_to_wav16k(raw, tmp_wav)
             dur = wav_duration_s(tmp_wav)
             if not p["mp3"].exists():
-                media_to_mp3(raw, p["mp3"]) or _wav_to_mp3(p)
+                ok = media_to_mp3(raw, p["mp3"]) or _wav_to_mp3(p)
+                if not ok:
+                    # mp3 enc недоступен — выдаём wav как дистрибутив (FT-41a)
+                    log.warning("mp3 encode failed for %s (archived wav) — "
+                                "serving wav as distribution", raw)
         elif raw.suffix.lower() == ".mp3":
             from ..core.audio import ffprobe_duration
             if raw != p["mp3"]:

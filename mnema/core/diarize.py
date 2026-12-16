@@ -15,13 +15,29 @@ import logging
 import os
 import time
 import warnings
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import settings
 
 log = logging.getLogger("mnema.diarize")
 
-warnings.filterwarnings("ignore")
+
+@contextmanager
+def quiet_warnings():
+    """Подавление шума сторонних библиотек (torch/pyannote) на время загрузки
+    и прогона pipeline.
+
+    Аудит 12.2026: прежний `warnings.filterwarnings("ignore")` на уровне
+    модуля глушил ВСЕ предупреждения процесса worker, включая diagnostics —
+    «Model was trained with pyannote.audio 0.0.1, yours is 3.4.0»
+    (канонический признак устаревшего кэша весов). Теперь подавление
+    действует только внутри загрузки/прогона pyannote, а подсказку о
+    несоответствии версий pyannote оставляем видимой (action=default)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        warnings.filterwarnings("default", message=r".*pyannote\.audio.*")
+        yield
 
 
 def _retry_sec() -> float:
@@ -138,16 +154,17 @@ def _get_pyannote():
     if _pipe is False and time.monotonic() - _failed_ts < _retry_sec():
         return None
     try:
-        from pyannote.audio import Pipeline
-        import torch
-        tok = settings.get("HF_TOKEN", "") or settings.get("HUGGINGFACE_TOKEN", "")
-        if not tok:
-            log.warning("pyannote: HF_TOKEN not set — loading gated model "
-                        "pyannote/speaker-diarization-3.1 may fail")
-        use_gpu = (settings.get("ASR_DEVICE", "cpu").startswith("cuda")
-                   and torch.cuda.is_available())
-        pipe = Pipeline.from_pretrained("pyannote/speaker-diarization-3.1",
-                                        use_auth_token=tok)
+        with quiet_warnings():
+            from pyannote.audio import Pipeline
+            import torch
+            tok = settings.get("HF_TOKEN", "") or settings.get("HUGGINGFACE_TOKEN", "")
+            if not tok:
+                log.warning("pyannote: HF_TOKEN not set — loading gated model "
+                            "pyannote/speaker-diarization-3.1 may fail")
+            use_gpu = (settings.get("ASR_DEVICE", "cpu").startswith("cuda")
+                       and torch.cuda.is_available())
+            pipe = Pipeline.from_pretrained("pyannote/speaker-diarization-3.1",
+                                            use_auth_token=tok)
         if pipe is None:
             raise RuntimeError("Pipeline.from_pretrained вернул None "
                                "(нет HF_TOKEN / нет доступа к gated-модели)")
@@ -197,7 +214,8 @@ def _seg_step() -> float:
 
 
 def _fp16_enabled() -> bool:
-    return (settings.get("DIAR_FP16", "1") not in ("0", "off", "false")
+    # get_bool: понимает и False/Off (без lower() раньше не распознавались)
+    return (settings.get_bool("DIAR_FP16", True)
             and settings.get("ASR_DEVICE", "cpu").startswith("cuda"))
 
 
@@ -205,13 +223,14 @@ def _run_pipeline(pipe, wav: Path):
     """Запуск в fp16 через autocast (tensor cores): в pyannote 3.x вход всегда
     float32, поэтому half() на весах падает — autocast конвертит активации сам."""
     import torch
-    if _fp16_enabled() and torch.cuda.is_available():
-        try:
-            with torch.autocast(device_type="cuda", dtype=torch.float16):
-                return pipe(str(wav))
-        except Exception as e:  # noqa: BLE001
-            log.warning("fp16 diarization failed (%s); falling back to fp32", e)
-    return pipe(str(wav))
+    with quiet_warnings():
+        if _fp16_enabled() and torch.cuda.is_available():
+            try:
+                with torch.autocast(device_type="cuda", dtype=torch.float16):
+                    return pipe(str(wav))
+            except Exception as e:  # noqa: BLE001
+                log.warning("fp16 diarization failed (%s); falling back to fp32", e)
+        return pipe(str(wav))
 
 
 def _pyannote_labels(pipe, wav: Path,

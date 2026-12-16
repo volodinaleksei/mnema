@@ -33,12 +33,12 @@ from .models import AudioFile, Job, Segment
 
 def split_enabled() -> bool:
     """kill-switch SPLIT_MEETINGS (по умолчанию включён)."""
-    return settings.get("SPLIT_MEETINGS", "1").strip() != "0"
+    return settings.get_bool("SPLIT_MEETINGS", True)
 
 
 def split_by_schedule_enabled() -> bool:
     """kill-switch SPLIT_BY_SCHEDULE (по умолчанию включён)."""
-    return settings.get("SPLIT_BY_SCHEDULE", "1").strip() != "0"
+    return settings.get_bool("SPLIT_BY_SCHEDULE", True)
 
 
 def _min_minutes() -> float:

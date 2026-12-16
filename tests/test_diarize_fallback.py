@@ -161,3 +161,42 @@ def test_run_with_batch_retry_propagates_non_oom(monkeypatch):
     monkeypatch.setattr(dz, "_run_pipeline", fake_run)
     with pytest.raises(ValueError):
         dz._run_with_batch_retry(object(), "x.wav", 4)
+
+
+def test_fp16_flag_understands_false(monkeypatch):
+    """Аудит 12.2026: _fp16_enabled сравнивал с ("0","off","false") без
+    lower() — DIAR_FP16=False/Off не распознавались. Единый get_bool."""
+    monkeypatch.setenv("ASR_DEVICE", "cuda:0")
+    monkeypatch.delenv("DIAR_FP16", raising=False)
+    assert dz._fp16_enabled() is True
+    for value in ("0", "false", "off", "no", "False", "OFF"):
+        monkeypatch.setenv("DIAR_FP16", value)
+        assert dz._fp16_enabled() is False, value
+    for value in ("1", "true", "yes", "on", "TRUE"):
+        monkeypatch.setenv("DIAR_FP16", value)
+        assert dz._fp16_enabled() is True, value
+    # без CUDA fp16 не включается в любом случае
+    monkeypatch.setenv("ASR_DEVICE", "cpu")
+    monkeypatch.delenv("DIAR_FP16", raising=False)
+    assert dz._fp16_enabled() is False
+
+
+def test_quiet_warnings_scope():
+    """Аудит 12.2026: прежний модульный filterwarnings("ignore") глушил все
+    предупреждения процесса, в т.ч. diagnostics устаревших весов pyannote.
+    Теперь подавление только внутри quiet_warnings(), а pyannote-сообщения
+    о версиях остаются видимыми."""
+    import warnings
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        warnings.warn("torch deprecation noise", UserWarning)
+        with dz.quiet_warnings():
+            warnings.warn("suppressed noise", UserWarning)
+            warnings.warn("Model was trained with pyannote.audio 0.0.1, "
+                          "yours is 3.4.0", UserWarning)
+        warnings.warn("visible outside", UserWarning)
+    texts = [str(w.message) for w in caught]
+    assert "suppressed noise" not in texts
+    assert any("pyannote.audio" in t for t in texts)
+    assert "visible outside" in texts
+    assert "torch deprecation noise" in texts

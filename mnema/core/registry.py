@@ -799,8 +799,7 @@ def state_for(capability: str) -> dict:
     if capability == "mail":
         # Почта — опциональная интеграция: без MAIL_SCAN=1 не трогаем ящик,
         # даже если SMTP_HOST/учётка заданы (иначе опрос включился бы сам).
-        enabled = settings.get("MAIL_SCAN", "0").strip().lower() in (
-            "1", "true", "yes", "on")
+        enabled = settings.get_bool("MAIL_SCAN")
         host = (settings.get("MAIL_IMAP_HOST", "").strip()
                 or settings.get("SMTP_HOST", "").strip())
         mailbox = settings.get("MAIL_IMAP_MAILBOX", "INBOX").strip() or "INBOX"

@@ -120,8 +120,7 @@ class MailConfig:
 # ------------------------------------------------------------------ config
 
 def _truthy(name: str, default: str = "0") -> bool:
-    return (settings.get(name, default) or "").strip().lower() in (
-        "1", "true", "yes", "on")
+    return settings.get_bool(name, default not in ("0", "false", "no", "off", ""))
 
 
 def _env_int(name: str, default: int, minimum: int = 0) -> int:

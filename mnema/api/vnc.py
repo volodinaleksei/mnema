@@ -60,5 +60,10 @@ def api_job_vnc(jid: int, request: Request):
 
 @router.delete("/api/jobs/{jid}/vnc")
 def api_job_vnc_close(jid: int):
+    # Согласовано с POST: несуществующая встреча — 404, а не тихий ok
+    # (аудит 12.2026).
+    with get_session() as s:
+        if s.get(Job, jid) is None:
+            raise HTTPException(404)
     queued = vnc_svc.request_close(jid)
     return {"ok": True, "queued": queued}

@@ -16,12 +16,8 @@ from ..core.db import get_session
 from ..core.models import AudioFile, Job, Protocol, ReviewRequest, Segment, VoiceProfile
 from ..core.validation import (EMPLOYEE_ID_MAX, EMPLOYEE_NAME_MAX,
                                POSITION_MAX, clip_str, normalize_name)
-from ..core import uploads as uploads_svc  # noqa: F401
 from .common import log
 from .media import SAMPLE_MIME, path_in_data_dir, serve_path as _serve_path
-from ..core.log_setup import setup_logging
-
-log = setup_logging("api")
 
 router = APIRouter()
 

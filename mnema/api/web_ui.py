@@ -16,8 +16,6 @@ from ..core.jobs_api import (JobBusy, cancel_job, create_job, delete_job,
 from ..core.models import (AudioFile, Job, Notification, PresetLink, Protocol,
                            ReviewRequest, Segment, SessionEvent, SessionHealth,
                            Upload, VoiceProfile)
-from ..core.notify import NotifyService  # noqa: F401
-from ..core.pipeline import transition  # noqa: F401
 from ..core.presets_api import add_preset, delete_preset, get_preset_join, list_presets
 from ..core.scheduler import import_ics
 from ..core.tz import local_to_utc, to_local

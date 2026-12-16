@@ -65,13 +65,14 @@ async def api_upload_chunk(uid: int, request: Request, offset: int | None = None
     if declared and declared.isdigit() and int(declared) > cap:
         raise HTTPException(413, f"Фрагмент больше {cap // 1024 // 1024} MB")
     # читаем с потолком, чтобы клиент с обманутым/неизвестным length не собрал
-    # весь поток в RAM прежде чем мы его отвергнем
+    # весь поток в RAM прежде чем мы его отвергнем. В append_chunk передаём
+    # memoryview (аудит 12.2026): bytes(buf) раньше до 2x копировал чанк.
     buf = bytearray()
     async for piece in request.stream():
         buf += piece
         if len(buf) > cap:
             raise HTTPException(413, f"Фрагмент больше {cap // 1024 // 1024} MB")
-    data = bytes(buf)
+    data = memoryview(buf)
     try:
         up = await run_in_threadpool(uploads_svc.append_chunk, uid, data, offset=offset)
     except (OverflowError,) as e:

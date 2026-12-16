@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -91,12 +92,17 @@ async def web_settings_save(request: Request):
         if raw != current:
             values[spec.name] = raw
     try:
-        updated = settings.apply(values=values, secrets=secrets_updates,
-                                 clear_secrets=clears,
-                                 actor=_settings_actor(request))
+        def _apply():
+            updated = settings.apply(values=values, secrets=secrets_updates,
+                                     clear_secrets=clears,
+                                     actor=_settings_actor(request))
+            # после apply — в том же потоке: _settings_after_change дёргает
+            # APScheduler (иначе блокирует все htmx-опросы)
+            _settings_after_change(updated)
+            return updated
+        updated = await run_in_threadpool(_apply)
     except settings.SettingsError as e:
         return _render_settings(request, 400, errors=e.errors, draft=draft)
-    _settings_after_change(updated)
     return RedirectResponse("/settings?ok=1", status_code=303)
 
 
@@ -111,8 +117,12 @@ async def web_settings_reset(request: Request):
         return _render_settings(request, 400,
                                 errors=[{"key": "key", "error": "не выбран ключ"}])
     try:
-        updated = settings.reset([key], actor=_settings_actor(request))
+        def _reset():
+            updated = settings.reset([key], actor=_settings_actor(request))
+            # threadpool по той же причине, что и в web_settings_save выше
+            _settings_after_change(updated)
+            return updated
+        updated = await run_in_threadpool(_reset)
     except settings.SettingsError as e:
         return _render_settings(request, 400, errors=e.errors)
-    _settings_after_change(updated)
     return RedirectResponse("/settings?ok=1", status_code=303)

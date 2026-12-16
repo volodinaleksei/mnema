@@ -170,3 +170,37 @@ def test_pages_use_same_origin_referrer_policy(web):
     # same-origin по-прежнему не отправляет referrer на внешние сайты.
     r = web.get("/settings")
     assert r.headers["referrer-policy"] == "same-origin"
+
+
+def _bare_request(headers: dict, scheme: str = "http"):
+    from starlette.requests import Request
+    hdrs = [(k.lower().encode(), v.encode()) for k, v in headers.items()]
+    scope = {"type": "http", "method": "POST", "path": "/presets/add",
+             "headers": hdrs, "query_string": b"",
+             "server": ("mnema.local", 80 if scheme == "http" else 443),
+             "scheme": scheme, "client": ("10.0.0.1", 1234)}
+    return Request(scope)
+
+
+def test_same_origin_distrusts_forwarded_proto(monkeypatch):
+    """Аудит 12.2026: same_origin брал X-Forwarded-Proto безусловно, в отличие
+    от request_scheme() (доверие только при TRUST_PROXY_HEADERS=1)."""
+    from mnema.api.common import same_origin
+    request = _bare_request({"host": "mnema.local",
+                             "origin": "https://mnema.local",
+                             "x-forwarded-proto": "https"}, scheme="http")
+    monkeypatch.delenv("TRUST_PROXY_HEADERS", raising=False)
+    assert same_origin(request) is False
+    monkeypatch.setenv("TRUST_PROXY_HEADERS", "1")
+    assert same_origin(request) is True
+
+
+def test_same_origin_without_forwarded_header(monkeypatch):
+    from mnema.api.common import same_origin
+    request = _bare_request({"host": "mnema.local",
+                             "origin": "http://mnema.local"}, scheme="http")
+    monkeypatch.delenv("TRUST_PROXY_HEADERS", raising=False)
+    assert same_origin(request) is True
+    request = _bare_request({"host": "mnema.local",
+                             "origin": "http://evil.example"}, scheme="http")
+    assert same_origin(request) is False

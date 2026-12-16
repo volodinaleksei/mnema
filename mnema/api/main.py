@@ -291,21 +291,31 @@ async def csrf_middleware(request: Request, call_next):
     return resp
 
 
+# POST чанка архива — единственное изъятие request_size_guard: ручка сама
+# читает поток с потолком (uploads._chunk_body_cap) и принимает chunked-тела.
+_CHUNK_UPLOAD_PATH_RE = re.compile(r"^/api/uploads/\d+/chunk$")
+
+
 @app.middleware("http")
 async def request_size_guard(request: Request, call_next):
     """Потолок Content-Length обычных запросов: огромный JSON/multipart
-    иначе занимает диск/память до валидации в handler. Чанки архива
-    (/api/uploads/*) имеют собственный cap.
+    иначе занимает диск/память до валидации в handler. Изъятие — только
+    POST чанка архива (/api/uploads/{uid}/chunk): он сам читает поток
+    с потолком _chunk_body_cap и принимает chunked-тела. Остальные
+    ручки /api/uploads/* (init/finalize/cancel) — мелкий JSON/пустые
+    POST и остаются под гардой: без неё init парсил бы сколь угодно
+    большое тело в RAM до валидации pydantic.
 
     Аудит 12.2026 (H3): chunked-тело без Content-Length раньше проходило
     гард целиком (uvicorn размер не ограничивает, FastAPI буферизует всё
     в RAM до валидации). Теперь такие запросы отклоняются 411: у всех
     клиентов стека (web-bot, браузерные формы, httpx, curl) размер
     JSON/формы известен заранее; легитимный стриминг тела — только
-    чанки архива на /api/uploads/*. HTTP/1.0 без Content-Length
-    («тело до закрытия соединения») отклоняется по той же причине."""
+    чанки архива на /api/uploads/{uid}/chunk. HTTP/1.0 без
+    Content-Length («тело до закрытия соединения») отклоняется по той
+    же причине."""
     if request.method.upper() in ("POST", "PUT", "PATCH") \
-            and not request.url.path.startswith("/api/uploads/"):
+            and not _CHUNK_UPLOAD_PATH_RE.match(request.url.path):
         raw = request.headers.get("content-length", "")
         if raw.isdigit():
             limit = settings.get_int("MAX_REQUEST_MB", 80) * 1024 * 1024

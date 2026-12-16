@@ -9,9 +9,7 @@ from sqlalchemy import select
 
 from ..core.db import get_session
 from ..core.models import ReviewRequest, Segment, SessionEvent, VoiceProfile
-from ..core.log_setup import setup_logging
-
-log = setup_logging("api")
+from .common import log
 
 router = APIRouter()
 

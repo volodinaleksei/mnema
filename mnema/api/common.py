@@ -184,13 +184,15 @@ def same_origin(request: Request) -> bool:
 
     Сравниваем scheme+host+port, а не только hostname: cookie не привязаны к
     порту, поэтому страница на том же хосте с другим портом иначе проходила
-    бы проверку (аудит 12.2026). X-Forwarded-Proto учитывается для TLS-proxy.
+    бы проверку (аудит 12.2026). Схема — через request_scheme(): доверие
+    X-Forwarded-Proto только при TRUST_PROXY_HEADERS=1, как и для
+    HSTS/Secure-cookie (иначе прямой клиент подделкой заголовка мог бы
+    притвориться https при http-проверке origin).
     """
     from urllib.parse import urlparse
     req = request.url
     req_host = (req.hostname or "").lower()
-    req_scheme = (request.headers.get("x-forwarded-proto") or req.scheme)
-    req_scheme = req_scheme.split(",")[0].strip().lower()
+    req_scheme = request_scheme(request)
     req_port = req.port or (443 if req_scheme == "https" else 80)
     for h in ("origin", "referer"):
         v = request.headers.get(h)
@@ -243,15 +245,21 @@ def vnc_payload(request: Request, sess: dict | None) -> str | None:
 
 def externalize_vnc_url(vnc_url: str | None, base_url: str) -> str | None:
     """Переписывает host ссылки noVNC на внешний (из MNEMA_PUBLIC_URL):
-    ссылка в письме открывается оператором не из docker-сети. Внутренний
-    host (localhost/api) — не пишем, пусть остаётся как есть."""
+    ссылка в письме открывается оператором не из docker-сети. Схема берётся
+    из внешнего URL (https у публичного хоста не должен отбрасываться),
+    порт noVNC сохраняется. Внутренний host (localhost/api) — не пишем,
+    пусть остаётся как есть."""
     if not vnc_url:
         return None
-    public_host = base_url.split("//", 1)[-1].split(":", 1)[0]
+    scheme, _, rest = base_url.partition("//")
+    public_host = rest.split(":", 1)[0].split("/", 1)[0] if rest else base_url
     if not public_host or public_host in ("localhost", "api"):
         return vnc_url
+    out_scheme = scheme.rstrip(":") if scheme else "http"
+    if out_scheme not in ("http", "https"):
+        out_scheme = "http"
     port = vnc_url.rsplit(":", 1)[-1].split("/", 1)[0]
-    return f"http://{public_host}:{port}/vnc.html"
+    return f"{out_scheme}://{public_host}:{port}/vnc.html"
 
 
 def settings_actor(request: Request) -> str:

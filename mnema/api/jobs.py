@@ -242,7 +242,6 @@ def api_job_finished(jid: int, body: FinishedIn):
     def _add(kind: str, path: str | None) -> None:
         if not path:
             return
-        from ..core.models import AudioFile
         with get_session() as s:
             exists = s.scalars(select(AudioFile).where(
                 AudioFile.job_id == jid, AudioFile.kind == kind)).first()
@@ -315,12 +314,22 @@ class AlertIn(BaseModel):
     job_id: int | None = None
 
 
+# Аудит 12.2026: ручка внутренняя (web-bot), но при незаданном
+# INTERNAL_API_TOKEN доступна любому валидному API-токену; без потолка
+# body (до MAX_REQUEST_MB) раздуло бы БД и письмо. Тема клипается
+# clip_str до лимита колонки, body — константой.
+ALERT_BODY_MAX = 64 * 1024
+
+
 @router.post("/api/alert")
 def api_alert(body: AlertIn, request: Request):
     """Внутренний сигнал от web-bot (напр. reCAPTCHA, §12) -> e-mail.
     С job_id пишем тему/ссылку на задачу + кликабельную noVNC-ссылку,
     если экранная сессия встречи ещё жива (нужно вмешательство)."""
-    data: dict = {"message": body.body}
+    from ..core.validation import clip_str
+    subject = clip_str(body.subject, 200, field="subject") or ""
+    alert_body = body.body[:ALERT_BODY_MAX]
+    data: dict = {"message": alert_body}
     ns = NotifyService()
     # Не даём внешнему dedup_key совпасть с confirm_end/protocol_ready:
     # иначе /api/alert мог бы заглушить чужое pending-письмо.
@@ -337,7 +346,7 @@ def api_alert(body: AlertIn, request: Request):
         if vnc_url:
             data["vnc_url"] = vnc_url
     n = ns.enqueue("alert",
-                   f"[Mnema] {body.subject}", body.body,
+                   f"[Mnema] {subject}", alert_body,
                    dedup_key=dedup,
                    data=data)
     ns.dispatch_pending_async(limit=5)  # P2-9: SMTP вне HTTP

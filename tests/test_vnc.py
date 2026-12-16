@@ -408,3 +408,33 @@ def test_externalize_vnc_url_keeps_internal_hosts():
 def test_externalize_vnc_url_none_passthrough():
     from mnema.api.main import _externalize_vnc_url
     assert _externalize_vnc_url(None, "http://mnema.example.ru") is None
+
+
+def test_externalize_vnc_url_keeps_https_scheme():
+    """Аудит 12.2026: публичный HTTPS-хост не должен отбрасывать схему —
+    письмо раньше вело на plaintext http."""
+    from mnema.api.main import _externalize_vnc_url
+    got = _externalize_vnc_url("http://172.17.0.3:8083/vnc.html",
+                               "https://portal.example.ru")
+    assert got == "https://portal.example.ru:8083/vnc.html"
+
+
+def test_externalize_vnc_url_base_without_scheme():
+    from mnema.api.main import _externalize_vnc_url
+    got = _externalize_vnc_url("http://172.17.0.3:8083/vnc.html",
+                               "portal.example.ru")
+    assert got == "http://portal.example.ru:8083/vnc.html"
+
+
+def test_externalize_vnc_url_base_with_port():
+    from mnema.api.main import _externalize_vnc_url
+    got = _externalize_vnc_url("http://172.17.0.3:8083/vnc.html",
+                               "https://portal.example.ru:8443")
+    assert got == "https://portal.example.ru:8083/vnc.html"
+
+
+def test_api_job_vnc_close_unknown_job_404(client):
+    """Аудит 12.2026: DELETE по несуществующей встрече — 404, согласовано
+    с POST (.../vnc), а не тихий ok."""
+    r = client.delete("/api/jobs/999999/vnc")
+    assert r.status_code == 404

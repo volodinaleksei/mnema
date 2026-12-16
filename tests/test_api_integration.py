@@ -79,6 +79,43 @@ def test_chunked_body_allowed_on_uploads_routes(client):
     assert r.status_code == 404
 
 
+def test_upload_chunk_only_route_exempt_from_guard(client, monkeypatch):
+    """Аудит 12.2026: изъятие гарды сужено до /api/uploads/{uid}/chunk.
+    Init/finalize/cancel — мелкий JSON: без гарды init парсил бы сколь
+    угодно большое тело в RAM до валидации pydantic (OOM)."""
+    monkeypatch.setenv("MAX_REQUEST_MB", "1")
+    r = client.post("/api/uploads", content=b"x" * (2 * 1024 * 1024),
+                    headers={"content-type": "application/json"})
+    assert r.status_code == 413
+
+
+def test_upload_chunked_init_rejected(client):
+    r = client.post("/api/uploads", content=(b"x" for _ in range(3)),
+                    headers={"content-type": "application/json"})
+    assert r.status_code == 411
+
+
+def test_alert_body_and_subject_clipped(client, monkeypatch):
+    """Аудит 12.2026: ручка внутренняя, но без потолка body (до
+    MAX_REQUEST_MB) раздуло бы БД и письмо."""
+    from mnema.api import jobs as jobs_mod
+    monkeypatch.setattr(jobs_mod.NotifyService, "dispatch_pending_async",
+                        lambda self, limit=5: None)
+    big = "x" * (128 * 1024)
+    r = client.post("/api/alert", json={"subject": "s" * 500, "body": big})
+    assert r.status_code == 200
+    from sqlalchemy import select
+    from mnema.core.db import get_session
+    from mnema.core.models import Notification
+    with get_session() as s:
+        n = s.scalars(select(Notification).order_by(
+            Notification.id.desc())).first()
+    assert n is not None
+    assert len(n.body) == 64 * 1024
+    assert n.subject.startswith("[Mnema]")
+    assert len(n.subject) <= 210  # sanitize_subject(200) + префикс
+
+
 def test_security_headers_on_pages_and_health(client):
     r = client.get("/")
     assert r.status_code == 200
@@ -1914,3 +1951,14 @@ def test_internal_token_is_separate_from_operator_token(client, monkeypatch):
     assert client.get(f"/api/jobs/{jid}/join-info", headers=bot).status_code == 200
     assert client.get("/api/jobs", headers=bot).status_code == 401
     assert client.get("/api/jobs", headers=ui).status_code == 200
+
+
+def test_serve_path_missing_file_404():
+    """Аудит 12.2026: гонка stat/open — файл удалён (retention/delete_job)
+    между проверкой is_file() и отдачей: раньше необработанный OSError=500."""
+    from fastapi import HTTPException
+    from mnema.api.media import serve_path
+    with pytest.raises(HTTPException) as ei:
+        serve_path(Path("/tmp/test-data/definitely-missing-999/audio.mp3"),
+                   "audio/mpeg", None)
+    assert ei.value.status_code == 404

@@ -84,7 +84,14 @@ def parse_range(header: str, size: int):
 
 
 def serve_path(path: Path, mime: str, request: Request | None):
-    size = path.stat().st_size
+    """Аудит 12.2026: файл мог исчезнуть (retention/delete_job) между
+    проверкой is_file() у вызывающей стороны и stat/open здесь — гонка
+    давала необработанный OSError (500). stat выполняем здесь и любой
+    OSError до начала ответа конвертируем в 404."""
+    try:
+        size = path.stat().st_size
+    except OSError as e:
+        raise HTTPException(404, "Файл недоступен") from e
     range_header = request.headers.get("range") if request else None
     parsed = parse_range(range_header, size) if range_header else None
     if parsed == "unsatisfiable":

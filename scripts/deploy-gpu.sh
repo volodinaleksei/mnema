@@ -220,8 +220,19 @@ echo "    alembic upgrade head..."
 
 echo "    проверка запуска:"
 \$COMPOSE ps --format "{{.Name}} {{.Status}}"
-sleep 8
-if ! HEALTH="\$(curl -fsS --max-time 10 localhost:8000/health)"; then
+# Аудит 12.2026: одиночный curl после sleep 8 ловил ложные «упавшие»
+# деплои при долгом alembic/старте uvicorn (start_period у api — 30 с).
+# 5 попыток по 6 с ≈ 30 с запаса, направление fail-safe сохранено.
+HEALTH=""
+for i in 1 2 3 4 5; do
+    sleep 6
+    if HEALTH="\$(curl -fsS --max-time 10 localhost:8000/health)"; then
+        break
+    fi
+    HEALTH=""
+    echo "    health attempt \$i/5: ещё не готов"
+done
+if [ -z "\$HEALTH" ]; then
     echo "ERROR: api /health не поднялся после deploy — контейнеры могут быть в crash-loop" >&2
     exit 1
 fi

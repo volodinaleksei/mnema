@@ -232,9 +232,12 @@ services:
     restart: unless-stopped
 
   redis:
-    # тег НЕ пиним на minor: переключение image (redis:7 -> redis:7.4)
-    # пересоздаст контейнер и сбросит очередь launch/LLM-gate (AGENTS.md).
-    image: redis:7
+    # Пин по digest (аудит 12.2026: тег redis:7 был плавающим — единственное
+    # место supply-chain-политики без закрепления). При СМЕНЕ дайджеста
+    # следующий `compose up -d` пересоздаст контейнер и сбросит очередь
+    # launch/LLM-gate — обновлять только осознанно, в окне без активных
+    # встреч, остальные сервисы поднимать с --no-deps.
+    image: redis:7.4@sha256:db5f4f7bb77caf012de2902f3b4667ff020a9e6b67e4216a027b58f72ba90eb4
     # Аудит 12.2026 (H1): без этого redis-server стартовал от root —
     # штатный ENTRYPOINT образа понижает права только при $1 == redis-server,
     # а наша command — ["sh", redis-entry.sh]; gosu в образ redis:7 не входит.

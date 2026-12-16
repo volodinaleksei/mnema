@@ -19,6 +19,12 @@ example:       ## пересобрать .env.example из реестра (FT-37
 	./venv/bin/python -m mnema.core.registry > .env.example
 
 login:         ## headful перелогин Zoom-сессии (порты 8080-8100 должны быть свободны)
+	@# Предохранители из AGENTS.md (аудит 12.2026): не пересоздавать web-bot
+	@# поверх живой записи и не падать молча на занятых портах.
+	@./scripts/check-active-jobs.sh || { \
+		echo "ERROR: есть активные записи — сначала docker compose stop web-bot"; exit 1; }
+	@bash -c 'for p in 8080 8081 8090; do if ss -ltn 2>/dev/null | grep -q ":$$p "; then \
+		echo "ERROR: порт $$p занят — make login требует свободные 8080-8100"; exit 1; fi; done'
 	HEADFUL=1 docker compose run --rm --service-ports web-bot
 
 migrate:       ## применить alembic-миграции (в контейнере api; на сервере — с тремя -f)

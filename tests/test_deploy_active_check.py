@@ -392,7 +392,10 @@ def test_deploy_scripts_are_valid_bash():
 def test_deploy_fails_when_health_does_not_come_up():
     text = (Path(__file__).resolve().parent.parent
             / "scripts" / "deploy-gpu.sh").read_text(encoding="utf-8")
-    assert 'if ! HEALTH="\\$(curl -fsS' in text
+    # Аудит 12.2026: health-проверка с ретраями (5 попыток) — одиночный
+    # curl после sleep 8 давал ложные «упавшие» деплои при долгом alembic.
+    assert "for i in 1 2 3 4 5" in text
+    assert 'curl -fsS --max-time 10 localhost:8000/health' in text
     assert "api /health не поднялся" in text
 
 

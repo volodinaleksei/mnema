@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { isSoundLevel, decideSilence, shouldAskConfirmEnd,
-          shouldAlertSilence, plannedSilenceGateMs } from "../src/silence.js";
+          shouldAlertSilence } from "../src/silence.js";
 
 const MIN = 60 * 1000;
 const GRACE = 30 * MIN;
@@ -127,58 +127,7 @@ test("на секунду раньше порога — не leave", () => {
   assert.equal(d.leave, false);
 });
 
-// --- plannedSilenceGateMs: контрольная точка = середина плановой встречи ---
-
-test("plannedSilenceGateMs: середина интервала start_at..end_at", () => {
-  const start = 1_000_000;
-  const end = start + 60 * MIN;
-  assert.equal(plannedSilenceGateMs({ startMs: start, endAtMs: end }),
-               start + 30 * MIN);
-});
-
-test("plannedSilenceGateMs: нет start — берём end_at; нет end_at — null", () => {
-  assert.equal(plannedSilenceGateMs({ startMs: null, endAtMs: 5000 }), 5000);
-  assert.equal(plannedSilenceGateMs({ startMs: 1000, endAtMs: null }), null);
-  assert.equal(plannedSilenceGateMs({ startMs: 1000, endAtMs: undefined }), null);
-});
-
-test("plannedSilenceGateMs: end_at не позже start_at — fallback на end_at", () => {
-  assert.equal(plannedSilenceGateMs({ startMs: 5000, endAtMs: 5000 }), 5000);
-  assert.equal(plannedSilenceGateMs({ startMs: 6000, endAtMs: 5000 }), 5000);
-});
-
-test("сценарий 12:00-13:00, речь до 12:30: выход по тишине в 12:35", () => {
-  const joined = 1_000_000;
-  const start = joined, end = joined + 60 * MIN;
-  const gate = plannedSilenceGateMs({ startMs: start, endAtMs: end });
-  const lastSound = joined + 30 * MIN; // закончили говорить ровно в середине
-  const before = decideSilence(base({
-    nowMs: lastSound + SILENCE - 1, joinedAtMs: joined, endAtMs: gate,
-    lastSoundTsMs: lastSound, levelDb: -80,
-  }));
-  assert.equal(before.leave, false);
-  const at = decideSilence(base({
-    nowMs: lastSound + SILENCE, joinedAtMs: joined, endAtMs: gate,
-    lastSoundTsMs: lastSound, levelDb: -80,
-  }));
-  assert.equal(at.leave, true);
-});
-
-test("сценарий переработки: звук после середины не даёт выйти", () => {
-  const joined = 1_000_000;
-  const start = joined, end = joined + 60 * MIN;
-  const gate = plannedSilenceGateMs({ startMs: start, endAtMs: end });
-  const now = joined + 70 * MIN; // 13:10, уже 10 мин после планового конца
-  const d = decideSilence(base({
-    nowMs: now, joinedAtMs: joined, endAtMs: gate,
-    lastSoundTsMs: now - 10_000, levelDb: -20,
-  }));
-  assert.equal(d.sound, true);
-  assert.equal(d.leave, false);
-  assert.equal(d.lastSoundTs, now);
-});
-
-// --- endAtMs: активация проверки тишины от контрольной точки (midpoint) ---
+// --- endAtMs: активация проверки тишины от планового окончания (planned end_at) ---
 
 test("endAt: до окончания проверка не активна, даже после грейса", () => {
   const joined = 1_000_000;
@@ -235,6 +184,45 @@ test("endAt null/undefined — падение на grace-режим (обрат�
     lastSoundTsMs: joined,
   }));
   assert.equal(early.leave, false);
+});
+
+// Регрессия аудита: автовыход не должен срабатывать в середине плановой
+// встречи. Встреча 12:00–13:00, речь до 12:30, тишина 5 мин к 12:35 — раньше
+// (контрольная точка = середина) бот выходил посреди живого совещания.
+test("регрессия: тишина до end_at не даёт выйти, даже после грейса и 5 мин тишины", () => {
+  const joined = 1_000_000;
+  const endAt = joined + 60 * MIN; // 13:00
+  const lastSound = joined + 30 * MIN; // закончили говорить в 12:30
+  const d = decideSilence(base({
+    nowMs: lastSound + SILENCE, joinedAtMs: joined, endAtMs: endAt,
+    lastSoundTsMs: lastSound, levelDb: -80,
+  }));
+  assert.equal(d.graceDone, false);
+  assert.equal(d.leave, false);
+});
+
+test("регрессия: поздний вход после середины не обходит грейс — до end_at выхода нет", () => {
+  const joined = 1_000_000 + 40 * MIN; // вошли в 12:40, середина уже прошла
+  const endAt = 1_000_000 + 60 * MIN; // 13:00
+  const d = decideSilence(base({
+    nowMs: joined + 10 * MIN, joinedAtMs: joined, endAtMs: endAt,
+    lastSoundTsMs: joined, levelDb: -90,
+  }));
+  assert.equal(d.graceDone, false);
+  assert.equal(d.leave, false);
+});
+
+test("регрессия: переработка — звук после end_at не даёт выйти", () => {
+  const joined = 1_000_000;
+  const endAt = joined + 60 * MIN;
+  const now = joined + 70 * MIN; // 13:10, уже 10 мин после планового конца
+  const d = decideSilence(base({
+    nowMs: now, joinedAtMs: joined, endAtMs: endAt,
+    lastSoundTsMs: now - 10_000, levelDb: -20,
+  }));
+  assert.equal(d.sound, true);
+  assert.equal(d.leave, false);
+  assert.equal(d.lastSoundTs, now);
 });
 
 // --- ранний alert оператору при длительной тишине ---
@@ -341,6 +329,18 @@ test("регрессия job 9: фон между фразами на тихах
 test("confirmEnd: до планового окончания — не спрашиваем", () => {
   assert.equal(shouldAskConfirmEnd({
     nowMs: 100_000, endAtMs: 200_000, nullStreak: 100, blindMin: 9,
+    confirmAskedTs: null,
+  }), false);
+});
+
+// Регрессия аудита: раньше confirm-end срабатывал в середине плановой
+// встречи и съедал одноразовое подтверждение; спрашиваем только после end_at.
+test("регрессия: confirmEnd на середине встречи (до end_at) не спрашиваем", () => {
+  const start = 1_000_000;
+  const endAt = start + 60 * MIN; // 13:00
+  const mid = start + 30 * MIN; // 12:30 — середина плановой встречи
+  assert.equal(shouldAskConfirmEnd({
+    nowMs: mid, endAtMs: endAt, nullStreak: 100, blindMin: 9,
     confirmAskedTs: null,
   }), false);
 });

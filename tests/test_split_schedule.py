@@ -105,7 +105,9 @@ def test_refine_planned_boundaries_matches_llm_candidate_and_keeps_plan_topic():
     assert out[0]["t"] == 1960.0
     assert out[0]["topic_after"] == "Вторая"
     assert out[0]["planned_job_id"] == 7
-    assert out[0]["confidence"] == 1.0
+    # confidence уточнённой границы — кандидата (>= cutoff), не 1.0:
+    # качество уточнения должно быть видно в split_json
+    assert out[0]["confidence"] == 0.9
 
 
 def test_refine_planned_boundaries_falls_back_without_confident_candidate():
@@ -128,13 +130,91 @@ def test_refine_planned_boundaries_does_not_reuse_candidate():
     planned = [
         {"t": 1800.0, "confidence": 1.0, "topic_after": "Вторая",
          "planned_job_id": 7},
-        {"t": 1860.0, "confidence": 1.0, "topic_after": "Третья",
+        {"t": 2400.0, "confidence": 1.0, "topic_after": "Третья",
          "planned_job_id": 8},
     ]
     cands = [{"t": 1810.0, "confidence": 0.9, "topic_after": "Из LLM"}]
     out = sp.refine_planned_boundaries(planned, cands, segs, 0.7)
     assert out[0]["t"] == 1840.0
-    assert out[1]["t"] == 1860.0
+    assert out[1]["t"] == 2400.0
+
+
+def test_refine_planned_boundaries_ignores_subthreshold_candidate_before_match():
+    """Кандидат ниже порога не сдвигает индексы уверенного кандидата.
+
+    Регрессия: отфильтрованный usable индексировался исходным id кандидата —
+    IndexError или чужое время, если низкоуверенный кандидат идёт первым."""
+    from mnema.core import split as sp
+    segs = [type("S", (), {"t_start": 0.0, "t_end": 1000.0})(),
+            type("S", (), {"t_start": 1000.0, "t_end": 1900.0})(),
+            type("S", (), {"t_start": 1960.0, "t_end": 2200.0})()]
+    planned = [{"t": 1800.0, "confidence": 1.0, "topic_after": "Вторая",
+                "planned_job_id": 7}]
+    cands = [{"t": 300.0, "confidence": 0.2, "topic_after": "Мусор"},
+             {"t": 1940.0, "confidence": 0.9, "topic_after": "Из LLM"}]
+    out = sp.refine_planned_boundaries(planned, cands, segs, 0.7)
+    assert out[0]["t"] == 1960.0
+
+
+def test_refine_planned_boundaries_does_not_cross_next_planned_boundary():
+    """Кандидат, уехавший за следующую плановую границу, отбрасывается:
+    темы и planned_job_id остаются у своих частей."""
+    from mnema.core import split as sp
+    segs = [type("S", (), {"t_start": 0.0, "t_end": 1800.0})(),
+            type("S", (), {"t_start": 1840.0, "t_end": 3600.0})(),
+            type("S", (), {"t_start": 3640.0, "t_end": 5000.0})()]
+    planned = [
+        {"t": 1800.0, "confidence": 1.0, "topic_after": "Вторая",
+         "planned_job_id": 7},
+        {"t": 3600.0, "confidence": 1.0, "topic_after": "Третья",
+         "planned_job_id": 8},
+    ]
+    # 3620 забирает ближайшую плановую 3600, 3700 остаётся первой границе,
+    # но после snap это 3640 — за следующей плановой, применять нельзя.
+    cands = [{"t": 3620.0, "confidence": 0.9, "topic_after": "Из LLM"},
+             {"t": 3700.0, "confidence": 0.9, "topic_after": "Из LLM"}]
+    out = sp.refine_planned_boundaries(planned, cands, segs, 0.7)
+    assert [b["t"] for b in out] == [1800.0, 3640.0]
+    assert [b["topic_after"] for b in out] == ["Вторая", "Третья"]
+    assert [b["planned_job_id"] for b in out] == [7, 8]
+
+
+def test_refine_planned_boundaries_rejects_candidate_before_min_tail():
+    """Слишком ранний кандидат (< MIN_TAIL_S) не создаёт крошечную часть."""
+    from mnema.core import split as sp
+    segs = [type("S", (), {"t_start": 0.0, "t_end": 5000.0})()]
+    planned = [{"t": 1800.0, "confidence": 1.0, "topic_after": "Вторая",
+                "planned_job_id": 7}]
+    cands = [{"t": 60.0, "confidence": 0.9, "topic_after": "Из LLM"}]
+    out = sp.refine_planned_boundaries(planned, cands, segs, 0.7)
+    assert out[0]["t"] == 1800.0
+
+
+def test_refine_planned_boundaries_keeps_order_and_planned_metadata():
+    """Уточнение всех границ: строго возрастающий порядок, темы и job_id
+    остаются привязаны к своим плановым частям."""
+    from mnema.core import split as sp
+    segs = [type("S", (), {"t_start": 0.0, "t_end": 1900.0})(),
+            type("S", (), {"t_start": 1960.0, "t_end": 3700.0})(),
+            type("S", (), {"t_start": 3760.0, "t_end": 5500.0})(),
+            type("S", (), {"t_start": 5560.0, "t_end": 7200.0})()]
+    planned = [
+        {"t": 1800.0, "confidence": 1.0, "topic_after": "Вторая",
+         "planned_job_id": 7},
+        {"t": 3600.0, "confidence": 1.0, "topic_after": "Третья",
+         "planned_job_id": 8},
+        {"t": 5400.0, "confidence": 1.0, "topic_after": "Четвёртая",
+         "planned_job_id": 9},
+    ]
+    cands = [{"t": 1940.0, "confidence": 0.8, "topic_after": "Из LLM"},
+             {"t": 3740.0, "confidence": 0.85, "topic_after": "Из LLM"},
+             {"t": 5540.0, "confidence": 0.9, "topic_after": "Из LLM"}]
+    out = sp.refine_planned_boundaries(planned, cands, segs, 0.7)
+    assert [b["t"] for b in out] == [1960.0, 3760.0, 5560.0]
+    assert [b["topic_after"] for b in out] == [
+        "Вторая", "Третья", "Четвёртая"]
+    assert [b["planned_job_id"] for b in out] == [7, 8, 9]
+    assert [b["confidence"] for b in out] == [0.8, 0.85, 0.9]
 
 
 def test_refine_planned_boundaries_assigns_candidate_to_nearest_plan():
@@ -481,6 +561,76 @@ def test_split_by_schedule_llm_error_falls_back_to_plan(env, monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("llm down")
     monkeypatch.setattr(sp, "_detect_with_budget", boom)
+    import mnema.core.export as export
+    monkeypatch.setattr(export, "export_recording", lambda job_id: True)
+
+    parent = _mk_job(topic="Первая", started_ts=START)
+    second = _mk_job(topic="Вторая", status="failed",
+                     fail_reason="room_busy",
+                     start_at=START + dt.timedelta(minutes=30))
+    _mk_segments(parent, count=60, step=120.0)
+
+    assert sp.split_job(parent) == [second]
+    with get_session() as s:
+        p = s.get(Job, parent)
+        assert p.split_json["boundaries"][0]["t"] == 1800.0
+        assert p.split_json["mode"] == "schedule"
+        evs = [e.event for e in s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == parent)).all()]
+    assert "split_llm_fallback" in evs
+
+
+def test_split_by_schedule_refine_skips_subthreshold_candidate(env, monkeypatch):
+    """Низкоуверенный кандидат перед уверенным не ломает уточнение (регрессия
+    индексации usable) — режем по уверенному кандидату, confidence видна."""
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+
+    import mnema.core.capabilities as caps
+    monkeypatch.setattr(caps, "capability_status",
+                        lambda force=False: {"llm": {"state": "configured"}})
+    monkeypatch.setattr(sp, "_detect_with_budget",
+                        lambda *a, **k: [
+                            {"t": 300.0, "confidence": 0.2,
+                             "topic_after": "Мусор"},
+                            {"t": 2388.0, "confidence": 0.9,
+                             "topic_after": "Из LLM"}])
+    import mnema.core.export as export
+    monkeypatch.setattr(export, "export_recording", lambda job_id: True)
+
+    parent = _mk_job(topic="Первая", started_ts=START)
+    second = _mk_job(topic="Вторая", status="failed",
+                     fail_reason="room_busy",
+                     start_at=START + dt.timedelta(minutes=30),
+                     end_at=START + dt.timedelta(minutes=60))
+    _mk_segments(parent, count=60, step=120.0)
+
+    assert sp.split_job(parent) == [second]
+    with get_session() as s:
+        b = s.get(Job, parent).split_json["boundaries"][0]
+        assert b["t"] == 2400.0
+        assert b["confidence"] == 0.9
+        assert b["planned_job_id"] == second
+        assert s.get(Job, second).parent_job_id == parent
+
+
+def test_split_by_schedule_refine_error_falls_back_to_plan(env, monkeypatch):
+    """Сбой refine_planned_boundaries тоже даёт fallback на расписание."""
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, SessionEvent
+
+    import mnema.core.capabilities as caps
+    monkeypatch.setattr(caps, "capability_status",
+                        lambda force=False: {"llm": {"state": "configured"}})
+    monkeypatch.setattr(sp, "_detect_with_budget",
+                        lambda *a, **k: [{"t": 1810.0, "confidence": 0.9,
+                                          "topic_after": "Из LLM"}])
+
+    def boom(*a, **k):
+        raise RuntimeError("refine down")
+    monkeypatch.setattr(sp, "refine_planned_boundaries", boom)
     import mnema.core.export as export
     monkeypatch.setattr(export, "export_recording", lambda job_id: True)
 

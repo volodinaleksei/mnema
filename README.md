@@ -160,9 +160,8 @@ processing` разрешён как fallback для `/finished`, если ста
 - плановое окончание `end_at` — мягкое: пока идёт звук, бот не выходит, поэтому
   совещание может переработать план (в т. ч. зайти в слот следующей встречи
   той же комнаты — `room_busy` погасит второй запуск, а запись потом
-  разделится). Автовыход по тишине разрешён после **середины** интервала
-  `start_at..end_at`: непрерывная тишина `SILENCE_END_TIMEOUT_MIN` → Leave
-  (встреча 12:00–13:00, речь до 12:30 → выход в 12:35, но продолжающийся
+  разделится). После планового `end_at` активируется проверка тишины:
+  непрерывная тишина `SILENCE_END_TIMEOUT_MIN` → Leave (продолжающийся
   звук/переработка не даст выйти);
 - явный жёсткий лимит длительности `duration_max_min` (API): web‑бот завершает
   запись не позже `start_at + duration_max_min`, более ранний `end_at`
@@ -284,7 +283,7 @@ CIFS‑маунт (`scripts/smb-mount.sh`, обязателен `iocharset=utf8`
 ```bash
 python -m venv venv && ./venv/bin/pip install -r requirements.txt && ./venv/bin/pip install -r requirements-dev.txt
 ./venv/bin/python -m pytest    # 1423 собрано (1413 passed, 10 skip), unit + api-integration + offline pipeline smoke (без сети/Zoom/GPU, ~3.5 мин)
-node --test web-bot/test/      # 284 теста web-bot: ack-drain, record guard, salvage, склейка webm, детектор тишины, лимит длительности
+node --test web-bot/test/      # 314 тестов web-bot: ack-drain, record guard, salvage, склейка webm, детектор тишины, лимит длительности
 ```
 
 Postgres-smoke (миграции, Job CRUD, sequence) запускается только при

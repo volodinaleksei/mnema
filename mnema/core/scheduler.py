@@ -420,9 +420,20 @@ def import_ics(text: str, events: list[dict] | None = None) -> int:
             # совещание может идти дольше, а web-bot должен остаться в комнате
             # при звуке (для .ics duration_max_min раньше обрывал запись в
             # DTEND). Жёсткий лимит задаётся отдельно через API.
+            # Вырожденный/отсутствующий DTEND (<= DTSTART) — без планового
+            # конца: create_job отклонил бы end_at <= start_at и событие
+            # потерялось бы.
+            start_at = ev["start_at"]
+            end_at = ev.get("end_at")
+            if end_at is not None:
+                try:
+                    if start_at is None or end_at <= start_at:
+                        end_at = None
+                except TypeError:  # несравнимые naive/aware — не рискуем
+                    end_at = None
             job = create_job(meeting_id=ev["meeting_id"], pwd=ev["pwd"],
-                             topic=ev["topic"], start_at=ev["start_at"],
-                             end_at=ev.get("end_at"),
+                             topic=ev["topic"], start_at=start_at,
+                             end_at=end_at,
                              created_by="ics", ics_uid=uid)
             if uid:
                 known_uids.add(uid)

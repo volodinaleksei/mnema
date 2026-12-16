@@ -82,6 +82,30 @@ def test_import_request_uses_planned_end_not_hard_duration_limit(db):
     assert job.duration_max_min is None
 
 
+def test_import_request_with_zero_duration_imports_without_end(db):
+    """DTEND == DTSTART — вырожденная длительность: встреча импортируется,
+    но планового конца нет (раньше create_job бросал ValueError и событие
+    пропускалось)."""
+    from mnema.core.scheduler import import_ics
+    assert import_ics(_ics("req-zero@host",
+                           end="20300113T140000Z")) == 1
+    jobs = _jobs()
+    assert len(jobs) == 1
+    assert jobs[0].end_at is None
+    assert jobs[0].duration_max_min is None
+
+
+def test_import_request_with_negative_duration_imports_without_end(db):
+    """DTEND < DTSTART — тоже без планового конца, событие не теряется."""
+    from mnema.core.scheduler import import_ics
+    assert import_ics(_ics("req-neg@host",
+                           end="20300113T130000Z")) == 1
+    jobs = _jobs()
+    assert len(jobs) == 1
+    assert jobs[0].end_at is None
+    assert jobs[0].duration_max_min is None
+
+
 def test_import_cancel_without_link_creates_nothing(db):
     from mnema.core.scheduler import import_ics
     assert import_ics(_ics("cancel-1@host", method="CANCEL",

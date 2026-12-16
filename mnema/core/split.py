@@ -57,6 +57,10 @@ def min_confidence() -> float:
 
 MIN_SEGMENTS = 10          # меньше реплик — делить нечего
 MIN_TAIL_S = 120.0         # хвост короче двух минут — потомок не создаём
+# Минимальный зазор между соседними границами: тот же, что у
+# _dedupe_boundaries/merge_boundary_candidates. Уточнение по стенограмме
+# не должно приводить к склейке (merge) или перестановке границ.
+MIN_BOUNDARY_GAP_S = 60.0
 # Окно, в котором уточнённая LLM граница сопоставляется плановому start_at:
 # переработка/ранний конец сдвигают фактическую границу, но не на часы.
 PLANNED_MATCH_WINDOW_S = 1800.0
@@ -355,7 +359,8 @@ def _persist_skip(job_id: int, reason: str) -> None:
     _event(job_id, "split_skipped", reason)
 
 
-def _dedupe_boundaries(boundaries: list[dict], min_gap_s: float = 60.0) -> list[dict]:
+def _dedupe_boundaries(boundaries: list[dict],
+                       min_gap_s: float = MIN_BOUNDARY_GAP_S) -> list[dict]:
     from .llm_client import merge_boundary_candidates
     return merge_boundary_candidates(boundaries, min_gap_s)
 
@@ -592,9 +597,14 @@ def refine_planned_boundaries(planned: list[dict],
     Кандидаты и плановые границы сопоставляются глобально по близости
     (ближайшая пара первой), чтобы пропущенная LLM граница не «увела»
     соседний кандидат. Кандидат уверенный (>= cutoff), в пределах window_s
-    и «прищёлкивается» к паузе (snap_boundary). Если кандидата нет или он
-    даёт слишком короткий хвост — остаётся плановое время (с темой и
-    planned_job_id из расписания). Кандидаты не переиспользуются.
+    и «прищёлкивается» к паузе (snap_boundary). Кандидаты не переиспользуются.
+
+    Кандидат применяется, только если не ломает монотонность и зазоры:
+    первая граница не раньше MIN_TAIL_S, от предыдущей границы и до
+    следующей плановой — не меньше MIN_BOUNDARY_GAP_S (иначе
+    _dedupe_boundaries склеил бы соседние части), хвост не короче
+    MIN_TAIL_S. Нарушивший ограничения кандидат отбрасывается — остаётся
+    плановое время (с темой и planned_job_id из расписания).
     """
     if not planned:
         return []
@@ -608,37 +618,55 @@ def refine_planned_boundaries(planned: list[dict],
             continue
         if conf >= cutoff:
             usable.append((i, c_t, conf))
-    pairs: list[tuple[float, int, int, float]] = []
+    # В паре едут время и confidence кандидата; исходный id нужен только
+    # для used_c. Индексировать отфильтрованный usable исходным id нельзя:
+    # кандидат ниже порога сдвигал индексы (IndexError/чужое время).
+    pairs: list[tuple[float, int, int, float, float]] = []
     for pi, b in enumerate(ordered):
         p_t = float(b["t"])
         for ci, c_t, conf in usable:
             d = abs(c_t - p_t)
             if d <= window_s:
-                pairs.append((d, pi, ci, conf))
+                pairs.append((d, pi, ci, c_t, conf))
     pairs.sort(key=lambda x: (x[0], x[1], x[2]))
     matched: dict[int, tuple[float, float]] = {}
     used_p: set[int] = set()
     used_c: set[int] = set()
-    for _d, pi, ci, conf in pairs:
+    for _d, pi, ci, c_t, conf in pairs:
         if pi in used_p or ci in used_c:
             continue
         used_p.add(pi)
         used_c.add(ci)
-        matched[pi] = (usable[ci][1], conf)
+        matched[pi] = (c_t, conf)
     duration_s = max((float(getattr(s, "t_end", 0.0)) for s in segs),
                      default=0.0)
     out: list[dict] = []
     prev_t = 0.0
     for pi, item in enumerate(ordered):
-        p_t = float(item["t"])
         if pi in matched:
             c_t, conf = matched[pi]
             new_t = snap_boundary(segs, c_t)
-            if new_t > prev_t and (
-                    duration_s <= 0.0 or duration_s - new_t >= MIN_TAIL_S):
+            prev_planned = (float(ordered[pi - 1]["t"]) if pi > 0 else 0.0)
+            next_planned = (float(ordered[pi + 1]["t"])
+                            if pi + 1 < len(ordered) else None)
+            if pi == 0:
+                ok = new_t >= MIN_TAIL_S
+            else:
+                # не пересекаем предыдущую плановую границу и держим зазор
+                # с уже принятой предыдущей границей
+                ok = (new_t - prev_t >= MIN_BOUNDARY_GAP_S
+                      and new_t >= prev_planned)
+            if next_planned is not None:
+                # до следующей плановой границы — тоже полный зазор
+                # (та же разность, что проверяет merge_boundary_candidates)
+                ok = ok and next_planned - new_t >= MIN_BOUNDARY_GAP_S
+            if duration_s > 0.0:
+                ok = ok and duration_s - new_t >= MIN_TAIL_S
+            if ok:
                 item["t"] = new_t
-                item["confidence"] = max(
-                    float(item.get("confidence", 0.0)), conf)
+                # confidence кандидата (>= cutoff), а не max(1.0, conf):
+                # качество уточнённой границы должно быть видно в split_json
+                item["confidence"] = conf
         out.append(item)
         prev_t = float(item["t"])
     return out
@@ -738,21 +766,21 @@ def split_job(job_id: int) -> list[int]:
         # Расписание задаёт число частей, их темы и planned_job_id, но
         # фактический момент границы уточняется по стенограмме: встреча могла
         # переработать (12:00–13:00 -> разговор до 13:10) или закончиться
-        # раньше. Ошибка/недоступность LLM не должна ломать плановое
-        # разделение — остаётся плановая граница.
+        # раньше. Любая ошибка уточнения (стенограмма, LLM, сопоставление,
+        # dedupe) не должна ломать плановое разделение — остаётся план.
         if _llm_configured():
-            transcript = _transcript_for_split(job_id)
             try:
+                transcript = _transcript_for_split(job_id)
                 candidates = _detect_with_budget(
                     transcript, job_topic, duration_s,
                     planned=[float(b["t"]) for b in planned])
+                found = _dedupe_boundaries(refine_planned_boundaries(
+                    planned, candidates, segs, min_confidence()))
             except Exception as e:  # noqa: BLE001 — fallback на расписание
+                found = [dict(b) for b in planned]
                 _event(job_id, "split_llm_fallback",
                        f"уточнение границ по стенограмме недоступно: "
                        f"{str(e)[:300]}")
-            else:
-                found = _dedupe_boundaries(refine_planned_boundaries(
-                    planned, candidates, segs, min_confidence()))
     else:
         transcript = _transcript_for_split(job_id)
         found = _detect_with_budget(transcript, job_topic, duration_s)

@@ -205,9 +205,9 @@ REGISTRY: tuple[Block, ...] = (
                     "автовыход по SILENCE_END_TIMEOUT_MIN)"),
         Key("SILENCE_GRACE_MIN", DEFAULTED, "30",
             readers="web-bot", when="автовыход по тишине", if_empty="30 min",
-            comment="после включения записи ждём это время (для плановой "
-                    "встречи с start_at/end_at грейс начинается с её середины); "
-                    "RMS ниже SILENCE_LEVEL_DB >= SILENCE_END_TIMEOUT_MIN "
+            comment="после включения записи ждём это время (плановый end_at "
+                    "мягкий; проверка тишины для автовыхода активируется после "
+                    "него); RMS ниже SILENCE_LEVEL_DB >= SILENCE_END_TIMEOUT_MIN "
                     "непрерывно -> вывод из конференции (Leave + подтверждение)"),
         Key("SILENCE_LEVEL_DB", DEFAULTED, "-50",
             readers="web-bot", when="порог звука в dBFS для детектора тишины",

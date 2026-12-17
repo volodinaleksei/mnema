@@ -320,3 +320,22 @@ def test_protocol_docx_write_is_atomic(tmp_path, monkeypatch):
     protocol_md._write_docx_atomic(None, {}, [], p)
     assert p.read_bytes() == b"PK"
     assert not p.with_name(p.name + ".part").exists()
+
+
+def test_map_windows_and_reduce_carry_injection_note(replies, monkeypatch):
+    """Аудит 12.2026: нейтрализующая обёртка была только в одиночном промпте;
+    map-окна и reduce-сборка доезжали до LLM без маркировки «данные ≠
+    инструкции» — инъекция из окна пересаживалась в финальный протокол."""
+    monkeypatch.setenv("LLM_WINDOW_CHARS", "50")
+    from mnema.core import llm_client
+    llm_client.structure_transcript("A" * 300, topic="T")
+    assert len(replies) >= 3  # минимум 2 окна + reduce
+    for m in replies:
+        assert llm_client._INJECTION_NOTE in m[1]["content"]
+
+
+def test_split_prompt_defines_transcript_as_data(replies):
+    from mnema.core import llm_client as lc
+    assert "ДАННЫЕ" in lc.SPLIT_SYSTEM_PROMPT
+    lc.detect_meeting_boundaries("0:00 Ivanov: privet\n", topic="T")
+    assert lc._INJECTION_NOTE in replies[0][1]["content"]

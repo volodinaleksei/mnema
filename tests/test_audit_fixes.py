@@ -372,13 +372,45 @@ def test_sweeper_requeues_full_when_conveyor_empty(db, monkeypatch):
                         lambda r, jid: False)
     monkeypatch.setattr("mnema.core.pipeline._requeue_failed", lambda r, jid: 0)
     monkeypatch.setattr(q, "get_queue", lambda name: (None, "rq"))
+    # фикс 12.2026: watch засчитывает sweep только при успешном enqueue
+    # (ненулевой возврат RQ-задачи) — фейк возвращает «задачу»
     monkeypatch.setattr(q, "enqueue_job",
-                        lambda queue, fn, jid, **k: enq.append((queue, fn, jid)))
+                        lambda queue, fn, jid, **k: (enq.append((queue, fn, jid)),
+                                                     "fake-rq-job")[1])
     jid = _mkjob("processing")
     from mnema.core.pipeline import stalled_processing_watch
     out = stalled_processing_watch()
     assert out["requeued_full"] == 1
     assert enq and enq[0][0] == "prep"  # P3-15: вход в prep-очередь
+
+
+def test_sweeper_full_requeue_not_counted_when_redis_blip(db, monkeypatch):
+    """Фикс 12.2026: enqueue_job вернул None (redis моргнул) — задача НЕ
+    поставлена, sweep не засчитывается и событие не пишется: иначе 3 фантомных
+    прохода молча роняли живой job в failed(stalled_processing)."""
+    monkeypatch.setenv("PROCESSING_STALL_MIN", "0")
+    monkeypatch.setenv("PROCESSING_MAX_REQUEUES", "3")
+    from mnema.core import queue as q
+    from mnema.core.models import SessionEvent
+    monkeypatch.setattr("mnema.core.pipeline._rq_connection", lambda: object())
+    monkeypatch.setattr("mnema.core.pipeline._job_task_running",
+                        lambda r, jid: False)
+    monkeypatch.setattr("mnema.core.pipeline._requeue_failed", lambda r, jid: 0)
+    monkeypatch.setattr(q, "get_queue", lambda name: (None, "rq"))
+    monkeypatch.setattr(q, "enqueue_job", lambda *a, **k: None)
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, SessionEvent
+    jid = _mkjob("processing")
+    from mnema.core.pipeline import stalled_processing_watch
+    out = stalled_processing_watch()
+    assert out["requeued_full"] == 0
+    assert out["failed"] == 0
+    with get_session() as s:
+        evs = s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == jid)).all()
+        assert all(e.event not in ("processing_requeued_full",
+                                   "processing_swept_out") for e in evs)
+        assert s.get(Job, jid).status == "processing"
 
 
 # ----------------------------------------------------- P1-3: retry launch push
@@ -654,7 +686,8 @@ def test_sweeper_counts_requeues_only_after_last_processing_entry(db, monkeypatc
                         lambda r, jid: False)
     monkeypatch.setattr("mnema.core.pipeline._requeue_failed", lambda r, jid: 0)
     monkeypatch.setattr(q, "get_queue", lambda name: (None, "rq"))
-    monkeypatch.setattr(q, "enqueue_job", lambda *a, **k: None)
+    # фикс 12.2026: успешный enqueue = ненулевой возврат (см. предыдущий тест)
+    monkeypatch.setattr(q, "enqueue_job", lambda *a, **k: "fake-rq-job")
     from mnema.core.db import get_session
     from mnema.core.models import SessionEvent
     jid = _mkjob("processing")

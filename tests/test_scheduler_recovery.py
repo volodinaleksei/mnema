@@ -282,11 +282,19 @@ def test_reschedule_end_to_end_past_job_pushes_launch(db, monkeypatch):
 def test_stalled_launching_fails(db, monkeypatch):
     from mnema.core import pipeline
     from mnema.core.db import get_session
-    from mnema.core.models import Job
+    from mnema.core.models import Job, SessionEvent
 
     monkeypatch.setenv("LAUNCHING_STALL_MIN", "30")
     jid = _mk_job("launching",
                   dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1))
+    # фикс 12.2026: база watchdog'а — момент постановки в очередь запуска
+    # (событие status:launching пишет _claim_launch_in), не плановый start_at
+    with get_session() as s:
+        s.add(SessionEvent(job_id=jid, event="status:launching",
+                           ts=dt.datetime.now(dt.timezone.utc)
+                           - dt.timedelta(hours=1),
+                           detail="запуск поставлен в очередь"))
+        s.commit()
     stops: list[tuple[int, str | None]] = []
     monkeypatch.setattr("mnema.core.jobs_launch.request_stop",
                         lambda jid, reason=None: stops.append((jid, reason)) or True)
@@ -296,6 +304,25 @@ def test_stalled_launching_fails(db, monkeypatch):
         job = s.get(Job, jid)
         assert job.status == "failed"
         assert job.fail_reason == "launch_timeout"
+
+
+def test_stalled_launching_not_killed_by_old_start_at_after_restart(db, monkeypatch):
+    """Регрессия 12.2026: после простоя reschedule_missed_jobs переналаживает
+    просроченную (в окне LAUNCH_MAX_LATE_MIN) встречу в launching — относительно
+    старого start_at watchdog убивал бы запуск, который только что честно
+    поставили в очередь. База — время события status:launching."""
+    from mnema.core import pipeline
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+
+    monkeypatch.setenv("LAUNCHING_STALL_MIN", "30")
+    jid = _mk_job("launching",
+                  dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1))
+    with get_session() as s:
+        s.add(SessionEvent(job_id=jid, event="status:launching",
+                           ts=dt.datetime.now(dt.timezone.utc)))
+        s.commit()
+    assert pipeline.stalled_launching_watch() == 0
 
 
 def test_fresh_launching_not_failed(db, monkeypatch):

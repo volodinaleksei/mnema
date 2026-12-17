@@ -32,6 +32,20 @@ EVENT_NAME_MAX = 64
 # SessionEvent.detail (колонка Text, но журнал держим коротким: клиент/web-bot
 # не должен раздувать строки событий и ответы карточки встречи)
 EVENT_DETAIL_MAX = 1000
+# Job.fail_reason (колонка String(64): на Postgres длинное значение дало бы
+# DataError/500 прямо в переходе в failed, молча «потеряв» причину сбоя)
+FAIL_REASON_MAX = 64
+# Job.error (Text, но ограничено: поле возвращается в GET /api/jobs/{id} и
+# рендерится в карточке; worker пишет str(e)[:1000] — тот же потолок)
+JOB_ERROR_MAX = 1000
+# Notification.dedup_key (String(255): длинный alert.dedup_key/notify.reason
+# на Postgres дал бы DataError/500)
+DEDUP_KEY_MAX = 255
+# ReviewRequest.answered_by (String(64))
+ANSWERED_BY_MAX = 64
+# пароль встречи (хранится в секрете-файле: без потолка одно поле раздувало
+# app_secrets.json на десятки мегабайт)
+PWD_MAX = 1024
 
 
 def clip_str(value: str | None, max_len: int, *, field: str) -> str | None:

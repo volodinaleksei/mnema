@@ -17,6 +17,19 @@ guard_should_stop() {
     return 0
 }
 
+# guard_audit <message...>
+#   Персистентная запись обхода FORCE_DEPLOY=1 (аудит 12.2026): раньше обход
+#   жил только в консоли оператора, и post-fact нельзя было разобрать,
+#   сколько деплоев прошло мимо гарда и в какой момент. logger — в syslog/
+#   journal (best-effort: нет утилиты/прав — тихо пропускаем, stdout обязателен).
+guard_audit() {
+    local msg="deploy-guard bypass: $*"
+    if command -v logger >/dev/null 2>&1; then
+        logger -p user.warning -t mnema-deploy -- "$msg" 2>/dev/null || true
+    fi
+    echo "AUDIT: $msg" >&2
+}
+
 # guard_valid_target <value>
 #   Строгая валидация значений, которые deploy-gpu.sh подставляет ЛОКАЛЬНО
 #   в текст heredoc, исполняемого по `ssh bash -s` (DEST_DIR, BRANCH,

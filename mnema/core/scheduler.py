@@ -230,7 +230,11 @@ def reschedule_cron_jobs() -> None:
             pass
         spec = settings.get(key, default).strip()
         if spec:
-            sch.add_job(func, CronTrigger.from_crontab(spec),
+            # аудит 12.2026: без явного timezone CronTrigger берёт локальную
+            # зону процесса (случайный TZ контейнера), а не APP_TZ — cron
+            # уезжал бы на чужой пояс при смене TZ или потере TZ= из compose
+            from .tz import app_tz
+            sch.add_job(func, CronTrigger.from_crontab(spec, timezone=app_tz()),
                         id=job_id, replace_existing=True)
 
 

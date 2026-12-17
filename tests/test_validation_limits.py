@@ -234,3 +234,86 @@ def test_job_event_keeps_normal_event_intact(client):
                        json={"event": "left"}).status_code == 200
     assert _events_for(jid, "joined")[0].detail == "ok"
     assert _events_for(jid, "left")[0].detail is None
+
+
+# ---- аудит 12.2026: новые клипы полей --------------------------------------
+
+def test_status_clips_fail_reason_to_column_64(client):
+    """fail_reason уходит в String(64): без клипа длинное значение web-bot
+    давало DataError/500 прямо в переходе в failed (Postgres)."""
+    jid = client.post("/api/jobs", json={"meeting_id": "111222360"}).json()["id"]
+    r = client.post(f"/api/jobs/{jid}/status",
+                    json={"status": "failed", "fail_reason": "F" * 200,
+                          "error": "E" * 5000})
+    assert r.status_code == 200
+    card = client.get(f"/api/jobs/{jid}").json()
+    assert card["fail_reason"] == "F" * 64
+    assert len(card["error"]) == 1000
+
+
+def test_alert_clips_dedup_key_to_255(client):
+    jid = client.post("/api/jobs", json={"meeting_id": "111222361"}).json()["id"]
+    r = client.post("/api/alert",
+                    json={"job_id": jid, "subject": "s", "body": "b",
+                          "dedup_key": "K" * 400})
+    assert r.status_code == 200
+    from mnema.core.db import get_session
+    from mnema.core.models import Notification
+    with get_session() as s:
+        n = s.get(Notification, r.json()["queued"])
+        assert n is not None
+        assert len(n.dedup_key) == 255
+
+
+def test_review_answer_clips_answered_by(client):
+    """answered_by (String(64)) без клипа давало DataError на Postgres."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, ReviewRequest
+    with get_session() as s:
+        j = Job(topic="rv", status="awaiting_review")
+        s.add(j)
+        s.flush()
+        rv = ReviewRequest(job_id=j.id, cluster_label="SPEAKER_00")
+        s.add(rv)
+        s.commit()
+        rid = rv.id
+    r = client.post(f"/api/reviews/{rid}",
+                    json={"employee_name": "Ivanov I.I.", "create_new": False,
+                          "answered_by": "W" * 200})
+    assert r.status_code == 200
+    with get_session() as s:
+        assert s.get(ReviewRequest, rid).answered_by == "W" * 64
+
+
+def test_job_in_rejects_oversize_pwd(client):
+    r = client.post("/api/jobs", json={"meeting_id": "111222362",
+                                       "pwd": "П" * 1025})
+    assert r.status_code == 422
+
+
+def test_cancel_race_gives_409_not_500(client, monkeypatch):
+    """Гонка: status изменился между чтением и transition внутри cancel_job —
+    ValueError из перехода конвертируется в 409, а не 500."""
+    jid = client.post("/api/jobs",
+                      json={"meeting_id": "111222363"}).json()["id"]
+    # cancel_job -> pipeline.transition импортируется локально из .pipeline —
+    # патчим атрибут модуля pipeline (локальный import возьмёт его по имени)
+    import mnema.core.pipeline as pl
+    monkeypatch.setattr(pl, "transition",
+                        lambda *a, **k: (_ for _ in ()).throw(ValueError("x")))
+    r = client.delete(f"/api/jobs/{jid}")
+    assert r.status_code == 409
+
+
+def test_confirm_end_event_detail_clipped(client):
+    """reason клипнется в 255 (запрос/колонка) — в SessionEvent должен попасть
+    ТОТ же обрезанный текст, а не сырой body.reason."""
+    jid = client.post("/api/jobs", json={"meeting_id": "111222364"}).json()["id"]
+    client.post(f"/api/jobs/{jid}/status", json={"status": "launching"})
+    client.post(f"/api/jobs/{jid}/status", json={"status": "recording"})
+    r = client.post(f"/api/jobs/{jid}/confirm-end",
+                    json={"reason": "R" * 600})
+    assert r.status_code == 200
+    evs = _events_for(jid, "confirm_end_requested")
+    assert len(evs) == 1
+    assert evs[0].detail == "R" * 255

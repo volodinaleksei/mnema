@@ -34,8 +34,8 @@ def env(tmp_path, monkeypatch):
     # не грузим реальный faster-whisper/pyannote (10 минут вместо секунд).
     monkeypatch.setattr(
         "mnema.core.asr_client.transcribe_segments",
-        lambda wav, vad: [{"text": "тест", "lang": "ru", "confidence": 0.9}
-                          for _ in vad])
+        lambda wav, vad, degraded=None: [
+            {"text": "тест", "lang": "ru", "confidence": 0.9} for _ in vad])
     monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: None)
     return tmp_path
 

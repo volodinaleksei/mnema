@@ -40,3 +40,15 @@ def test_run_worker_sync_performs_job(monkeypatch):
     from mnema.worker.main import run_worker_sync
     assert run_worker_sync() == 1
     assert performed == [("job-1", "prep")]
+
+
+def test_concurrency_garbage_defaults_2(monkeypatch):
+    """Регресс 12.2026: WORKER_CONCURRENCY='мусор' раньше бросал ValueError на
+    старте — crash-loop контейнера без внятной диагностики."""
+    from mnema.worker.main import _concurrency
+    monkeypatch.setenv("WORKER_CONCURRENCY", "pusto")
+    assert _concurrency() == 2
+    monkeypatch.setenv("WORKER_CONCURRENCY", "5")
+    assert _concurrency() == 5
+    monkeypatch.setenv("WORKER_CONCURRENCY", "")
+    assert _concurrency() == 2

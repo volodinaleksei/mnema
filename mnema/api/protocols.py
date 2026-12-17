@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from ..core.db import get_session
@@ -31,7 +31,10 @@ def api_protocol(pid: int, format: str = "md"):
             raise HTTPException(404, "Файл протокола отсутствует")
         media = ("text/markdown" if format == "md" else
                  "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-        return FileResponse(safe, media_type=media, filename=safe.name)
+        # no-store: протокол — персональные данные; на общем рабочем месте
+        # браузер не должен оставлять его кеш после выхода оператора
+        return FileResponse(safe, media_type=media, filename=safe.name,
+                            headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/protocols/{pid}/audio")
@@ -51,7 +54,9 @@ def api_job_audio(request: Request, jid: int, format: str = "webm"):
     return _serve_audio(jid, format, request)
 
 class SegmentPatch(BaseModel):
-    segments: list[dict]  # [{id, speaker_name, speaker_source?}]
+    # лимит числа правок в одном PATCH: без него телом до MAX_REQUEST_MB
+    # можно гонять миллион DB-get'ов на запрос (аудит 12.2026)
+    segments: list[dict] = Field(default_factory=list, max_length=2000)
 
 
 @router.patch("/api/protocols/{pid}/segments")
@@ -64,7 +69,8 @@ def api_patch_segments(pid: int, body: SegmentPatch):
         updated = 0
         for item in body.segments:
             sid = item.get("id")
-            if not isinstance(sid, int):
+            # bool — подкласс int: true без исключения читалось как id=1
+            if isinstance(sid, bool) or not isinstance(sid, int):
                 continue  # dict/list pk → ArgumentError → 500; просто пропускаем
             name = item.get("speaker_name")
             if not (isinstance(name, str) and name):

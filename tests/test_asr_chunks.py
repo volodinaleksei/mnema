@@ -247,10 +247,12 @@ def test_local_chunk_fallback_shifts_words(monkeypatch):
     raw = [{"start": 0.0, "end": 1.0, "text": "a",
             "words": [{"word": "a", "start": 0.0, "end": 1.0}]}]
     monkeypatch.setattr(asr_client, "_whisper_raw_bytes",
-                        lambda body: [dict(raw[0], words=[dict(raw[0]["words"][0])])])
-    out = asr_client._local_chunk_fallback(b"", 30.0, 16000)
+                        lambda body: ([dict(raw[0], words=[dict(raw[0]["words"][0])])],
+                                      "en"))
+    out, lang = asr_client._local_chunk_fallback(b"", 30.0, 16000)
     assert (out[0]["start"], out[0]["end"]) == (30.0, 31.0)
     assert out[0]["words"][0]["start"] == 30.0
+    assert lang == "en"
 
 
 def test_attach_top_level_words_distributes_without_loss():
@@ -448,3 +450,85 @@ def test_gigastt_post_passes_remaining_timeout(monkeypatch):
     monkeypatch.setattr(httpx, "post", fake_post)
     asr._gigastt_post("http://x", {}, "m", b"wav", timeout=12)
     assert seen["timeout"] == 12
+
+
+# ---- гарды внешних данных (аудит 12.2026) ---------------------------------
+
+def test_map_verbose_skips_non_finite_segment_and_words():
+    """NaN/Infinity из внешнего ASR (json.loads принимает литералы) раньше
+    отравляли confidence и таймстампы; теперь сегмент/слово отбрасываются."""
+    from mnema.core import asr_client
+    payload = {"language": "ru", "segments": [
+        {"start": float("nan"), "end": 5.0, "text": "nan-seg"},
+        {"start": 100.0, "end": 105.0, "text": "vneshniy"},
+        {"start": 0.0, "end": 5.0, "text": "sloi",
+         "words": [{"word": "a", "start": float("nan"), "end": 1.0},
+                   {"word": "b", "start": 1.0, "end": 2.0}]},
+    ]}
+    out = asr_client._map_verbose_to_segments(
+        payload, [{"t_start": 0.0, "t_end": 10.0}])
+    # нан-сегмент отброшен, «vneshniy» не принадлежит единственному окну VAD;
+    # «sloi» — без пословных таймстампов (битое слово обнуляет весь w,
+    # текст остаётся)
+    assert len(out) == 1
+    assert out[0]["text"] == "sloi"
+    parts = out[0]["parts"]
+    assert parts and "w" not in parts[0]
+
+
+def test_map_verbose_nan_logprob_no_confidence():
+    from mnema.core import asr_client
+    payload = {"language": "ru", "segments": [
+        {"start": 0.0, "end": 5.0, "text": "slovo",
+         "avg_logprob": float("nan")}]}
+    out = asr_client._map_verbose_to_segments(
+        payload, [{"t_start": 0.0, "t_end": 10.0}])
+    assert out[0]["confidence"] is None
+
+
+def test_map_verbose_non_dict_word_no_fallback_loss():
+    """Словарь с НЕ-dict элементом раньше ронял весь удалённый результат
+    (AttributeError → fallback на локальный whisper, потеря внешней ASR-
+    расшифровки); теперь просто нет word-таймстампов."""
+    from mnema.core import asr_client
+    payload = {"language": "ru", "segments": [
+        {"start": 0.0, "end": 5.0, "text": "in shii",
+         "words": ["bogus", {"word": "x", "start": 0.5, "end": 1.0}]}]}
+    out = asr_client._map_verbose_to_segments(
+        payload, [{"t_start": 0.0, "t_end": 10.0}])
+    assert out[0]["text"] == "in shii"
+    assert "w" not in (out[0]["parts"] or [{}])[0]
+
+
+def test_shift_segment_time_invalid_bounds_skipped():
+    from mnema.core import asr_client
+    assert asr_client._shift_segment_time(
+        {"start": float("nan"), "end": 3.0, "text": "x"}, 10.0) is None
+    assert asr_client._shift_segment_time(
+        {"start": "abc", "end": 3.0}, 0.0) is None
+
+
+def test_dedupe_drops_segments_with_bad_bounds():
+    from mnema.core import asr_client
+    raw = [{"start": float("nan"), "end": 5.0, "text": "nan"},
+           {"start": 1.0, "end": 5.0, "text": "good"}]
+    out = asr_client._dedupe_segments(raw)
+    assert [s["text"] for s in out] == ["good"]
+
+
+def test_local_transcribe_uses_detected_language(tmp_path, monkeypatch):
+    """Раньше lang в результат всегда шёл хардкодом "ru"; теперь язык,
+    определённый моделью (per-chunk), доезжает до строк стенограммы."""
+    from mnema.core import asr_client
+    wav = tmp_path / "meeting.wav"
+    _make_wav(wav, 1)
+    monkeypatch.setenv("ASR_CHUNK_RETRIES", "1")
+
+    def fake_raw(body):
+        return ([{"start": 0.0, "end": 0.5, "text": "slovo"}], "en")
+
+    monkeypatch.setattr(asr_client, "_whisper_model", lambda: object())
+    monkeypatch.setattr(asr_client, "_whisper_raw_bytes", fake_raw)
+    out = asr_client._faster_whisper_transcribe(
+        wav, [{"t_start": 0.0, "t_end": 1.0}], [])
+    assert out[0]["lang"] == "en"

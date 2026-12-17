@@ -62,6 +62,19 @@ def _read(path: Path, strict: bool = False) -> dict:
         return {}  # побитый/пустой файл при чтении — не падаем
 
 
+def _fsync_dir(path: Path) -> None:
+    """fsync каталога: dentry/temp-inode и сам rename должны пережить потерю
+    питания, иначе «атомарная» запись выглядит как пустой файл (аудит 12.2026)."""
+    try:
+        dfd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+
+
 def _write_locked(path: Path, data: dict) -> None:
     tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
     # 0600 при создании (а не chmod после): окно читаемости паролей сводится к 0
@@ -69,7 +82,11 @@ def _write_locked(path: Path, data: dict) -> None:
     try:
         with os.fdopen(fd, "w") as f:
             f.write(json.dumps(data))
+            f.flush()
+            os.fsync(f.fileno())
+        _fsync_dir(path)
         os.replace(tmp, path)
+        _fsync_dir(path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise

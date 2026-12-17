@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 
@@ -21,6 +22,19 @@ from .diarize import TurnTimeline
 
 DEFAULT_MAX_GAP_S = 20.0
 DEFAULT_MIN_PART_COVERAGE = 0.35
+
+
+def _num(v) -> float | None:
+    """Конечное float из значения таймстампа части; None для мусора/NaN.
+
+    Асимметрия с phrase_resort (аудит 12.2026): writer'ы пишут числа, но
+    рендер не должен падать на битом asr_json — часть без валидных границ
+    просто не участвует в резке."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
 
 
 @dataclass
@@ -224,7 +238,9 @@ def expand_segments(segments: list, turns: list | None = None) -> list:
             out.append(seg)
             continue
         parts = [p for p in (getattr(seg, "asr_json", None) or [])
-                 if (p.get("t") or "").strip()]
+                 if (p.get("t") or "").strip()
+                 and _num(p.get("s", 0)) is not None
+                 and _num(p.get("e", 0)) is not None]
         if words_on:
             parts = split_parts_by_turns(parts, tl, min_cov)
         if len(parts) < 2:

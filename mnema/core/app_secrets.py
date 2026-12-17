@@ -53,6 +53,19 @@ def _read(path: Path, strict: bool = False) -> dict:
         return {}
 
 
+def _fsync_dir(path: Path) -> None:
+    """fsync каталога: без него os.replace может пережить падение лишь как
+    запись в journal, и после потери питания файл останется пустым."""
+    try:
+        dfd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+
+
 def _stage_file(path: Path, data: dict) -> Path:
     """Пишет снапшот в новый temp-файл рядом с рабочим (не трогая его)."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -65,14 +78,23 @@ def _stage_file(path: Path, data: dict) -> Path:
     try:
         with os.fdopen(fd, "w") as f:
             f.write(json.dumps(data))
+            # содержимое и мета должны попасть на носитель ДО атомарной
+            # подмены: иначе потеря питания оставляет рабочий файл
+            # переименованным, но пустым/обрезанным (strict-чтение затем
+            # блокирует секреты)
+            f.flush()
+            os.fsync(f.fileno())
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+    _fsync_dir(path)
     return tmp
 
 
 def _write_locked(path: Path, data: dict) -> None:
-    os.replace(_stage_file(path, data), path)
+    tmp = _stage_file(path, data)
+    os.replace(tmp, path)
+    _fsync_dir(path)  # сам rename тоже должен пережить потерю питания
 
 
 class Edit:
@@ -97,6 +119,7 @@ class Edit:
         if self._tmp is None:
             return
         os.replace(self._tmp, self._path)
+        _fsync_dir(self._path)
         self._tmp = None
 
     def discard(self) -> None:

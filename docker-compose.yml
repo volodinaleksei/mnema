@@ -31,10 +31,12 @@ services:
       - data:/data
       - ./templates:/app/templates:ro
       # Samba-export: bind-mount хостового CIFS-маунта (/mnt/mnema-export) в
-      # контейнер. Пустая EXPORT_HOST_DIR (переменная не задана) ->
-      # неактивный каталог в /dev/null-export-deactivated (не существует,
-      # тогда export_configured()=False и выгрузка — no-op). Настройка маунта:
-      # scripts/smb-mount.sh.
+      # контейнер. При незаданной EXPORT_HOST_DIR монтируется плейсхолдер
+      # /dev/null-export-deactivated: Docker СОЗДАЁТ отсутствующий источник
+      # bind-mount сам (root-owned пустой каталог — не «не существует»,
+      # аудит 12.2026), но маркера .mnema-export в нём нет, и EXPORT_DIR в
+      # контейнерах тоже не задан -> export_configured()=False, выгрузка no-op,
+      # retention по возрасту. Настройка реального маунта: scripts/smb-mount.sh.
       - "${EXPORT_HOST_DIR:-/dev/null-export-deactivated}:/export"
     ports:
       # По умолчанию панель опубликована только на loopback (127.0.0.1) —

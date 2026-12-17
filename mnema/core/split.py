@@ -556,10 +556,13 @@ def _trim_straddlers(s, job_id: int, b: float) -> None:
             kept.append(p)
         seg.asr_json = kept
         if trimmed:
-            new_text = " ".join(t for t in
+            # пустой new_text тоже записываем: если все слова/фразы части
+            # за границей, в протоколе родителя не должен оставаться старый
+            # полный текст (ровно содержимое следующей встречи)
+            seg.text = " ".join(t for t in
                                 ((p.get("t") or "").strip() for p in kept) if t)
-            if new_text:
-                seg.text = new_text
+        elif not kept:
+            seg.text = ""
         else:
             texts = [(p.get("t") or "").strip() for p in kept]
             if texts and all(texts):

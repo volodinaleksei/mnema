@@ -403,3 +403,24 @@ def test_migrations_run_after_the_final_deploy_guard():
     text = (Path(__file__).resolve().parent.parent
             / "scripts" / "deploy-gpu.sh").read_text(encoding="utf-8")
     assert text.rindex("guard_should_stop") < text.index("alembic upgrade head")
+
+
+# --- аудит-лог обхода FORCE_DEPLOY (аудит 12.2026) ---------------------------
+
+def test_guard_audit_writes_persistent_line():
+    res = subprocess.run(
+        ["bash", "-c",
+         '. "%s"; guard_audit "local check rc=2 branch=main sha=deadbeef"'
+         % GUARD_LIB],
+        capture_output=True, text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "AUDIT: deploy-guard bypass:" in res.stderr
+    assert "rc=2" in res.stderr
+
+
+def test_deploy_goes_through_guard_audit_on_bypass():
+    text = (Path(__file__).resolve().parent.parent
+            / "scripts" / "deploy-gpu.sh").read_text(encoding="utf-8")
+    # локальная и серверная ветки обхода пишут персистентный аудит
+    assert text.count("guard_audit") >= 2

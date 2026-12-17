@@ -65,3 +65,30 @@ test("classifyTextInput узнаёт поле имени", () => {
 test("classifyTextInput без признаков — other (fallback имени)", () => {
   assert.equal(classifyTextInput({ type: "text" }), "other");
 });
+
+// ---- buildJoinUrl: кодирование значений (аудит 12.2026) ---------------------
+import { buildJoinUrl } from "../src/config.js";
+
+test("pwd с & и # не рвёт структуру URL", () => {
+  const cfg = {
+    urlTemplate: "https://app.zoom.us/wc/{meeting_id}/join?pwd={pwd}",
+  };
+  const url = buildJoinUrl(cfg, "9814832357", "a&b#c");
+  assert.equal(url, "https://app.zoom.us/wc/9814832357/join?pwd=a%26b%23c");
+});
+
+test("$-последовательности в пароле не раскрываются как группы подмены", () => {
+  const cfg = {
+    urlTemplate: "https://app.zoom.us/wc/{meeting_id}/join?pwd={pwd}",
+  };
+  const url = buildJoinUrl(cfg, "123456789", "$&x");
+  assert.equal(url, "https://app.zoom.us/wc/123456789/join?pwd=%24%26x");
+});
+
+test("template-ветка без pwd: параметр снимается целиком", () => {
+  const cfg = {
+    urlTemplate: "https://app.zoom.us/wc/{meeting_id}/join?pwd={pwd}",
+  };
+  assert.equal(buildJoinUrl(cfg, "123456789", null),
+    "https://app.zoom.us/wc/123456789/join");
+});

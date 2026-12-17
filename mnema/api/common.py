@@ -55,7 +55,12 @@ def token_ok(request: Request) -> bool:
     supplied = (request.headers.get("x-api-key")
                 or (auth[7:] if auth.lower().startswith("bearer ") else "")
                 or request.cookies.get("mnema_token") or "").strip()
-    return bool(supplied) and secrets.compare_digest(supplied, token)
+    if not supplied:
+        return False
+    # compare_digest по str бросает TypeError на не-ASCII (заголовки/cookies
+    # декодируются latin-1): байты из X-API-Key давали 500 вместо 401
+    return secrets.compare_digest(supplied.encode("utf-8", "replace"),
+                                 token.encode("utf-8", "replace"))
 
 
 def sidebar_counts() -> dict[str, int]:
@@ -200,11 +205,13 @@ def same_origin(request: Request) -> bool:
             continue
         try:
             u = urlparse(v)
+            if not u.scheme or not u.hostname:
+                return False
+            # u.port бросает ValueError на мусор в порту ('http://x:abc'):
+            # парсинг тоже внутри try — иначе 500 вместо fail-closed False
+            port = u.port or (443 if u.scheme.lower() == "https" else 80)
         except ValueError:
             return False
-        if not u.scheme or not u.hostname:
-            return False
-        port = u.port or (443 if u.scheme.lower() == "https" else 80)
         return (u.scheme.lower() == req_scheme
                 and (u.hostname or "").lower() == req_host
                 and port == req_port)

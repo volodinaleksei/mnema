@@ -172,8 +172,12 @@ def _build_centroids(s, job_id: int, wav: Path,
     Пишет job.diar_turns при слиянии. Возвращает (by_cluster, centroids, turns)."""
     job = s.get(Job, job_id)
     turns = job.diar_turns if job is not None else None
+    # Исключённые оператором фрагменты не участвуют ни в центроидах, ни в
+    # переразбиении (аудит 12.2026): на rematch их аудио иначе портило
+    # эмбеддинг кластера, а pass-2 перезаписывал отметку исключения.
     segs = s.scalars(select(Segment).where(
-        Segment.job_id == job_id).order_by(Segment.t_start)).all()
+        Segment.job_id == job_id,
+        Segment.excluded.is_(False)).order_by(Segment.t_start)).all()
     by_cluster: dict[str, list] = {}
     for seg in segs:
         by_cluster.setdefault(seg.diar_label or "unknown", []).append(seg)
@@ -552,13 +556,13 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
     оператором кластеры (locked) и voice_mix не трогаем. multi_voice строки
     обрабатываются: после разбивки на одноголосые куски flag смешения
     снимается (если покрытие якоря больше не смешанное)."""
-    if settings.get("PHRASE_VERIFY", "1").strip() == "0":
+    if not settings.get_bool("PHRASE_VERIFY", True):
         return 0
     import tempfile
     from ..core.speaker import cosine, match_cluster, compute_embedding_for_file
     from ..core.vad import extract_wav_slice
-    from ..core.coalesce import (min_part_coverage, split_parts_by_turns,
-                                 word_split_enabled)
+    from ..core.coalesce import (_num as _part_num, min_part_coverage,
+                                 split_parts_by_turns, word_split_enabled)
     from ..core.diarize import TurnTimeline
 
     keep, match_min = phrase_keep_cos(), phrase_match_cos()
@@ -662,7 +666,8 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
             continue
         parts = [p for p in (seg.asr_json or [])
                  if (p.get("t") or "").strip()
-                 and p.get("s") is not None and p.get("e") is not None]
+                 and _part_num(p.get("s")) is not None
+                 and _part_num(p.get("e")) is not None]
         if words_on:
             parts = split_parts_by_turns(parts, tl, min_cov)
         if len(parts) < 2:

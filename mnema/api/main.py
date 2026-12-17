@@ -215,8 +215,12 @@ def _internal_token_ok(request: Request) -> bool:
     supplied = (request.headers.get("x-api-key")
                 or (auth[7:] if auth.lower().startswith("bearer ") else "")
                 or "").strip()
-    return bool(expected and supplied
-                and secrets.compare_digest(supplied, expected))
+    if not supplied:
+        return False
+    # не-ASCII из заголовка: str-версия compare_digest бросает TypeError → 500
+    return bool(expected and secrets.compare_digest(
+        supplied.encode("utf-8", "replace"),
+        expected.encode("utf-8", "replace")))
 
 
 @app.middleware("http")

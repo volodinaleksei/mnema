@@ -33,7 +33,7 @@ import {
   shouldRemoveProfile, sweepFailureScreenshots, startFailureScreenshotCleanup,
   failureScreenshotsDir, SCREENSHOT_MAX_AGE_MS,
 } from "./artifact_gc.js";
-import { jobMaxLifeMs } from "./vnc_guard.js";
+import { jobMaxLifeMs, x11vncArgsFor } from "./vnc_guard.js";
 import { storeVncPassword } from "./vnc_passwd.js";
 
 
@@ -193,14 +193,9 @@ async function dropHashKey(key) {
 
 // ------------------------------------------------------------- дисплейный стек
 function x11vncArgs(sess) {
-  const args = ["-display", `:${sess.displayNum}`, "-forever", "-shared",
-    // rfb только на loopback: внешний доступ исключительно через websockify
-    "-localhost", "-rfbport", String(sess.rfbPort)];
-  // §HT: пароль VNC (VNC_PASSWORD) — в шифрованном rfbauth-file, не в cmdline;
-  // без него -nopw, но rfb всё равно закрыт -localhost выше
-  if (_cfg.vncPassword && vncPasswordFile) args.push("-rfbauth", vncPasswordFile);
-  else args.push("-nopw");
-  return args;
+  // fail-closed логика в x11vncArgsFor (vnc_guard.js, экспорт для тестов):
+  // пароль задан, а rfbauth-файл не записан — бросаем, а не стартуем с -nopw
+  return x11vncArgsFor(sess, _cfg.vncPassword, vncPasswordFile);
 }
 
 function websockifyArgs(sess) {
@@ -211,20 +206,25 @@ function websockifyArgs(sess) {
 }
 
 async function ensureDisplayStack(sess) {
+  // Аудит 12.2026: Xvfb/x11vnc/websockify получали полный process.env
+  // (API_TOKEN, INTERNAL_API_TOKEN, VNC_PASSWORD, REDIS_URL в
+  // /proc/<pid>/environ). Демонам довольно allowlist без секретов — DISPLAY
+  // им не нужен (x11vnc берёт дисплей из -display, вебsockify — из argv).
+  const denv = chromiumEnv({});
   if (!(await portListening(sess.rfbPort))) {
     try { fs.rmSync(`/tmp/.X${sess.displayNum}-lock`, { force: true }); } catch { /* */ }
     try { fs.rmSync(`/tmp/.X11-unix/X${sess.displayNum}`, { force: true }); } catch { /* */ }
     sess.xvfbPid = spawnDaemon("Xvfb",
-      [`:${sess.displayNum}`, "-screen", "0", _cfg.vncScreen]);
+      [`:${sess.displayNum}`, "-screen", "0", _cfg.vncScreen], { env: denv });
     if (!(await waitXSocket(sess.displayNum, 15000))) {
       throw new Error(`Xvfb :${sess.displayNum} не поднимается`);
     }
     const args = x11vncArgs(sess);
-    sess.x11vncPid = spawnDaemon("x11vnc", args);
+    sess.x11vncPid = spawnDaemon("x11vnc", args, { env: denv });
     if (!(await waitPortOpen(sess.rfbPort, 15000))) throw new Error("x11vnc не поднимается");
   }
   if (!(await portListening(sess.wsPort))) {
-    sess.wsPid = spawnDaemon("websockify", websockifyArgs(sess));
+    sess.wsPid = spawnDaemon("websockify", websockifyArgs(sess), { env: denv });
     if (!(await waitPortOpen(sess.wsPort, 10000))) throw new Error("websockify не поднимается");
   }
 }
@@ -518,15 +518,15 @@ export async function startupCleanup() {
   }
   if (_cfg.vncPassword) {
     // x11vnc прошивает пароль в шифрованном виде из файла; не пишем в ps/cmdline
-    try {
-      vncPasswordFile = "/tmp/mnema-vnc.passwd";
-      // P3-4: пароль уходит в stdin x11vnc, а не в argv (ps у соседей по
-      // контейнеру его не увидит); файл пишется с режимом 0600.
-      await storeVncPassword(_cfg.vncPassword, vncPasswordFile);
-    } catch (e) {
-      log.error("failed to save password:", e.message);
-      vncPasswordFile = null;
-    }
+    vncPasswordFile = "/tmp/mnema-vnc.passwd";
+    // P3-4: пароль уходит в stdin x11vnc, а не в argv (ps у соседей по
+    // контейнеру его не увидит); файл пишется с режимом 0600.
+    // Аудит 12.2026 (fail-closed): без try/catch — сбой записи rfbauth
+    // раньше молча ронял все сессии на -nopw (без пароля), а
+    // vncExposureWarning из-за выставленного cfg.vncPassword ничего не
+    // предупреждал. Теперь ошибка всплывает в старт контейнера (restart +
+    // heartbeat-healthcheck сделают её видимой), а не деградирует тихо.
+    await storeVncPassword(_cfg.vncPassword, vncPasswordFile);
   }
   const hash = await readHash();
   for (const key of Object.keys(hash)) {

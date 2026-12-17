@@ -346,57 +346,85 @@ def drain_pending_commands(limit: int = 20) -> int:
 
     Для launch действует тот же атомарный захват слота, что и в основном
     пути (H6 аудита 12.2026): две pending-команды одной комнаты не должны
-    дать два захода. Захват — в сеансе drain (отдельный сеанс упёрся бы в
-    write-лок SQLite до commit); уведомление room_busy отложено до после
-    commit, когда write-лок сеанса отпущен."""
+    дать два захода.
+
+    Аудит 12.2026: каждая команда обрабатывается в КОРОТКОЙ транзакции, а
+    _queue_push (socket_connect_timeout=2 с на команду) выполняется вне
+    транзакции. Раньше весь батч шёл под одним write-локом SQLite — при
+    мёртвом redis (когда очередь pending как раз и полная) лок держался до
+    ~2×limit секунд и писательные транзакции worker'а падали с
+    `database is locked`. fail_if_room_busy тоже вызывается после commit
+    своей транзакции (он открывает свою сессию)."""
     from .db import get_session
     from .models import Job, PendingCommand
     sent = 0
-    deferred_busy: list[int] = []
     with get_session() as s:
-        rows = s.scalars(select(PendingCommand).where(
-            PendingCommand.status == "pending").order_by(
-                PendingCommand.id).limit(limit)).all()
-        for pc in rows:
-            job = s.get(Job, pc.job_id)
-            if job is None or job.status in ("done", "cancelled", "failed"):
-                pc.status = "expired"
+        rows = [(pc.id, pc.cmd, pc.job_id, pc.reason) for pc in s.scalars(
+            select(PendingCommand).where(
+                PendingCommand.status == "pending").order_by(
+                PendingCommand.id).limit(limit)).all()]
+    for pc_id, cmd, job_id, reason in rows:
+        if cmd == "launch":
+            # захват слота (условный UPDATE) — короткая транзакция,
+            # коммитим ДО push
+            with get_session() as s:
+                job = s.get(Job, job_id)
+                stale = (job is None
+                         or job.status in ("done", "cancelled", "failed")
+                         or job.status != "scheduled")
+                claimed = False
+                if not stale:
+                    claimed = _claim_launch_in(s, job_id)
+                    if not claimed:
+                        stale = True
+                if stale:
+                    s.execute(update(PendingCommand)
+                              .where(PendingCommand.id == pc_id,
+                                     PendingCommand.status == "pending")
+                              .values(status="expired"))
+                s.commit()
+            if not claimed:
+                # комната занята либо статус ушёл: команда не нужна;
+                # job'у сообщит room_busy уже без держимого лока
+                fail_if_room_busy(job_id)
                 continue
-            if pc.cmd == "launch" and job.status != "scheduled":
-                # запуск уже состоялся / отменён / в обработке — повторный
-                # launch создал бы второй заход в созвон
-                pc.status = "expired"
-                continue
-            key = {"stop": STOP_QUEUE_KEY,
-                   "salvage": SALVAGE_QUEUE_KEY,
-                   "launch": LAUNCH_QUEUE_KEY}[pc.cmd]
-            payload = {"job_id": pc.job_id}
-            if pc.reason:
-                payload["reason"] = pc.reason
-            if pc.cmd == "launch":
-                # run_at из прошлого — web-bot всё равно запускает сразу
-                payload["run_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
-                if not _claim_launch_in(s, pc.job_id):
-                    # комната занята либо статус ушёл: команда не нужна,
-                    # job'у сообщит room_busy отложенный fail_if_room_busy
-                    pc.status = "expired"
-                    deferred_busy.append(pc.job_id)
+        else:
+            with get_session() as s:
+                job = s.get(Job, job_id)
+                if job is None or job.status in ("done", "cancelled", "failed"):
+                    s.execute(update(PendingCommand)
+                              .where(PendingCommand.id == pc_id,
+                                     PendingCommand.status == "pending")
+                              .values(status="expired"))
+                    s.commit()
                     continue
-            pc.attempts += 1
-            if _queue_push(key, payload):
-                pc.status = "pushed"
-                pc.pushed_ts = dt.datetime.now(dt.timezone.utc)
-                sent += 1
-            elif pc.cmd == "launch":
-                # push не удался — слот освобождаем, следующий drain
-                # переняет его заново (команда остаётся pending)
-                s.execute(update(Job)
-                          .where(Job.id == pc.job_id,
-                                 Job.status == "launching")
-                          .values(status="scheduled"))
-        s.commit()
-    for jid in deferred_busy:
-        fail_if_room_busy(jid)
+        payload: dict = {"job_id": job_id}
+        if reason:
+            payload["reason"] = reason
+        if cmd == "launch":
+            # run_at из прошлого — web-bot всё равно запускает сразу
+            payload["run_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+        key = {"stop": STOP_QUEUE_KEY,
+               "salvage": SALVAGE_QUEUE_KEY,
+               "launch": LAUNCH_QUEUE_KEY}[cmd]
+        ok = _queue_push(key, payload)  # вне транзакции: 2 с таймаут не держит лок
+        with get_session() as s:
+            pc = s.get(PendingCommand, pc_id)
+            if pc is not None and pc.status == "pending":
+                pc.attempts += 1
+                if ok:
+                    pc.status = "pushed"
+                    pc.pushed_ts = dt.datetime.now(dt.timezone.utc)
+                elif cmd == "launch":
+                    # push не удался — слот освобождаем, следующий drain
+                    # переняет его заново (команда остаётся pending)
+                    s.execute(update(Job)
+                              .where(Job.id == job_id,
+                                     Job.status == "launching")
+                              .values(status="scheduled"))
+            s.commit()
+        if ok:
+            sent += 1
     return sent
 
 

@@ -57,6 +57,36 @@ def test_prep_without_audio_raises(db):
         run_prep(jid)
 
 
+def test_prep_clears_stale_pipeline_events(db, monkeypatch):
+    """Регресс 12.2026 (гонка H3 на rerun): при повторном прогоне старые
+    asr_done/phrase_resort_wait обязаны удалиться ДО пересоздания сегментов,
+    иначе _asr_committed примет старое событие за свежее и resort молча
+    пропустится по пустому asr_json. Пользовательские записи журнала
+    (created) не трогаем."""
+    from mnema.core import vad
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+    from mnema.worker import tasks
+    jid = _mkjob()
+    job_dir = Path(db) / "jobs" / str(jid)
+    job_dir.mkdir(parents=True)
+    (job_dir / "meeting.wav").write_bytes(b"RIFF" + b"\0" * 100)
+    with get_session() as s:
+        s.add(SessionEvent(job_id=jid, event="asr_done", detail="прошлый прогон"))
+        s.add(SessionEvent(job_id=jid, event="phrase_resort_wait"))
+        s.add(SessionEvent(job_id=jid, event="created", detail="создал: api"))
+        s.commit()
+    monkeypatch.setattr(vad, "segment_speech",
+                        lambda wav: [{"t_start": 0.0, "t_end": 1.0}])
+    tasks.run_prep(jid)
+    with get_session() as s:
+        evs = [e.event for e in s.query(SessionEvent).filter_by(job_id=jid).all()]
+    assert "asr_done" not in evs
+    assert "phrase_resort_wait" not in evs
+    assert "created" in evs      # пользовательский журнал сохранён
+    assert "vad_done" in evs     # свежий цикл
+
+
 def test_prep_zero_vad_segments_raises(db, monkeypatch):
     from mnema.core import vad
     from mnema.worker import tasks
@@ -159,3 +189,35 @@ def test_prepare_wav_split_parent_without_wav_fails(db):
     p["dir"].joinpath("raw.webm").write_bytes(b"webm")
     with pytest.raises(RuntimeError, match="разделённой"):
         tasks._prepare_wav(jid, p)
+
+
+def test_run_asr_text_reports_partial(db, monkeypatch):
+    """degraded-канал (аудит 12.2026): если кусок локального ASR не расшифрован,
+    run_asr_text обязан написать asr_partial — молча обрезанная стенограмма не
+    должна доходить до done без следа в журнале."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Segment, SessionEvent
+    from mnema.worker import tasks
+    jid = _mkjob()
+    job_dir = Path(db) / "jobs" / str(jid)
+    job_dir.mkdir(parents=True)
+    (job_dir / "meeting.wav").write_bytes(b"RIFF" + b"\0" * 100)
+    with get_session() as s:
+        s.add(Segment(job_id=jid, t_start=0.0, t_end=1.0, text="?"))
+        s.commit()
+
+    import mnema.core.asr_client as ac
+
+    def fake(wav, vad, degraded):
+        degraded.append(30.0)
+        return [{"text": "pervaya", "lang": "ru", "confidence": None,
+                 "parts": None}]
+
+    monkeypatch.setattr(ac, "transcribe_segments", fake)
+    tasks.run_asr_text(jid)
+    with get_session() as s:
+        evs = [(e.event, e.detail) for e in
+               s.query(SessionEvent).filter_by(job_id=jid).all()]
+    names = [e[0] for e in evs]
+    assert "asr_partial" in names and "asr_done" in names
+    assert any("не расшифровано" in (d or "") for _n, d in evs)

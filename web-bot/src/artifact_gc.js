@@ -78,3 +78,25 @@ export function startFailureScreenshotCleanup(dir, opts = {}) {
     stop() { clearIntervalFn(timer); },
   };
 }
+
+// Аудит 12.2026: при повторном прогоне того же job (failed→processing)
+// сырые сегменты прошлого прогона остались в каталоге: новый прогон нумерует
+// окна с 0 и затрёт только raw.0..k, хвост подхватил бы salvage/сверка —
+// чистим raw.<n>_w<W>.webm до начала записи (итоговый raw.webm не трогаем).
+export function clearPreviousRaw(jobDir) {
+  const removed = [];
+  let names;
+  try {
+    names = fsDefault.readdirSync(jobDir);
+  } catch {
+    return removed; // нет каталога — пустой список
+  }
+  for (const name of names) {
+    if (!/^raw\.\d+_w\d+\.webm$/.test(name)) continue;
+    try {
+      fsDefault.rmSync(path.join(jobDir, name), { force: true });
+      removed.push(name);
+    } catch { /* занят/нет прав — не роняем старт записи */ }
+  }
+  return removed;
+}

@@ -15,7 +15,10 @@ if [ "$(id -u)" = "0" ]; then
     owner="$(stat -c '%u' /data 2>/dev/null || echo 0)"
     if [ "$owner" != "$UID_MNEMA" ]; then
         echo "entrypoint: chown -R mnema:mnema /data (one-time, $owner -> $UID_MNEMA)"
-        chown -R mnema:mnema /data || echo "WARN: chown /data failed, продолжаем как есть" >&2
+        # fail-fast (аудит 12.2026): при молчаливом WARN сервисы работали бы с
+        # чужой владельностью /data и падали на первой записи — лучше падать
+        # на старте (restart: unless-stopped повторит, оператор увидит причину)
+        chown -R mnema:mnema /data
     fi
     # Именованный volume на /home/mnema/.cache/huggingface создаётся Docker'ом
     # root-owned; без chown pyannote/faster-whisper не могут писать кэш и
@@ -26,7 +29,7 @@ if [ "$(id -u)" = "0" ]; then
         mkdir -p "$d"
         owner="$(stat -c '%u' "$d" 2>/dev/null || echo 0)"
         if [ "$owner" != "$UID_MNEMA" ]; then
-            chown mnema:mnema "$d" || echo "WARN: chown $d failed" >&2
+            chown mnema:mnema "$d"
         fi
     done
     exec gosu mnema "$@"

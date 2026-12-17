@@ -776,6 +776,49 @@ def test_trim_straddler_drops_text_when_all_words_after_boundary(env):
         assert seg.text == "alpha"
 
 
+def test_trim_straddler_clears_text_when_only_part_emptied(env):
+    """Регресс 12.2026: единственная straddling-часть обезлюдела (все слова за
+    границей) — seg.text обязан ОЧИСТИТЬСЯ. Раньше при пустом new_text text не
+    обновлялся, и в протокол родителя попадал полный старый текст следующей
+    встречи."""
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Segment
+
+    jid = _mk_straddle_words(
+        [{"s": 20.0, "e": 100.0, "t": "gamma delta",
+          "w": [{"s": 45.0, "e": 46.0, "t": "gamma"},
+                {"s": 60.0, "e": 61.0, "t": "delta"}]}],
+        text="gamma delta")
+    with get_session() as s:
+        sp._trim_straddlers(s, jid, 40.0)
+        s.commit()
+    with get_session() as s:
+        seg = s.query(Segment).filter_by(job_id=jid).one()
+        assert seg.text == ""
+
+
+def test_trim_straddler_clears_text_when_all_parts_dropped(env):
+    """Все части начинаются за границей (kept пуст) — текст родителя пуст
+    (регресс 12.2026: раньше seg.text не обновлялся вовсе)."""
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Segment
+
+    # seg t_start=0.0 < 40, t_end=100 > 40 → straddler; обе части s>=40 → kept=[]
+    jid = _mk_straddle_words(
+        [{"s": 45.0, "e": 60.0, "t": "tail"},
+         {"s": 70.0, "e": 90.0, "t": "more"}],
+        text="tail more")
+    with get_session() as s:
+        sp._trim_straddlers(s, jid, 40.0)
+        s.commit()
+    with get_session() as s:
+        seg = s.query(Segment).filter_by(job_id=jid).one()
+        assert seg.asr_json == []
+        assert seg.text == ""
+
+
 def test_trim_straddler_without_words_keeps_part_text(env):
     """Часть без пословных таймстампов: текст точно не обрезается —
     остаётся как есть (part-level усечение по-прежнему работает)."""

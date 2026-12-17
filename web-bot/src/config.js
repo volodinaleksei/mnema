@@ -113,10 +113,14 @@ export function isAnnounceEnabled(env = process.env) {
   return boolFlag(env.ANNOUNCE_ENABLED, true);
 }
 
-// Нормализация ссылки-приглашения (FT-1).
+// Нормализация ссылки-приглашения (FT-1). Значения URL-энкодятся (аудит
+// 12.2026): pwd/meeting_id со спецсимволами (&, #, =) иначе рвут структуру
+// URL. Стрелочный replacer — чтобы `$&`/`$1` в пароле не раскрывались как
+// группы подмены String.replace.
 export function buildJoinUrl(cfg, meetingId, pwd) {
-  let url = cfg.urlTemplate.replace("{meeting_id}", meetingId);
-  if (pwd) return url.replace("{pwd}", pwd);
+  const mid = encodeURIComponent(String(meetingId ?? ""));
+  let url = cfg.urlTemplate.replace("{meeting_id}", () => mid);
+  if (pwd) return url.replace("{pwd}", () => encodeURIComponent(String(pwd)));
   // без пароля: снять ВСЮ пару параметр=значение, а не только значение — иначе
   // ".../join?pwd={pwd}" превращается в ".../join{pwd}" (not_started)
   url = url.replace("{pwd}", "");

@@ -86,10 +86,26 @@ def health(request: Request):
     return payload
 
 
+_CAPS_FORCE_MIN_INTERVAL_S = 15.0
+_caps_force_lock = threading.Lock()
+_caps_last_force_ts = [0.0]
+
+
 @router.get("/api/capabilities")
 def api_capabilities(force: bool = False):
     """Свежие capability-пробы LLM/ASR (синхронно, до 2×5 с): ручной вызов
-    оператором/мониторингом; /health их не выполняет."""
+    оператором/мониторингом; /health их не выполняет.
+
+    Аудит 12.2026: force не должен выедать threadpool повторными пробами —
+    между успешными force-пробами пауза _CAPS_FORCE_MIN_INTERVAL_S, частые
+    вызовы получают закэшированное состояние без новой сетевой пробы."""
+    if force:
+        with _caps_force_lock:
+            now = time.monotonic()
+            if now - _caps_last_force_ts[0] < _CAPS_FORCE_MIN_INTERVAL_S:
+                force = False  # throttle: вместо синхронной пробы — кеш
+            else:
+                _caps_last_force_ts[0] = now
     return capability_status(force=force)
 
 

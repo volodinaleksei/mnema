@@ -4,7 +4,7 @@ from __future__ import annotations
 import datetime as dt
 
 from sqlalchemy import (JSON, BigInteger, Boolean, DateTime, Float,
-                        ForeignKey, Integer, String, Text)
+                        ForeignKey, Integer, String, Text, UniqueConstraint)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -117,6 +117,10 @@ class SessionEvent(Base):
 
 class AudioFile(Base):
     __tablename__ = "audio_files"
+    # аудит 12.2026: идемпотентность register_recording_finished на уровне БД —
+    # параллельные POST /finished не создают дублей строк по (job, kind)
+    __table_args__ = (UniqueConstraint("job_id", "kind",
+                                       name="uq_audio_files_job_kind"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id"), index=True)

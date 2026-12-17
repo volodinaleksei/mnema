@@ -1358,3 +1358,32 @@ def test_mail_page_marks_partial_errors_without_fatal_error(client, monkeypatch)
     assert r.status_code == 200
     assert "с замечаниями" in r.text
     assert "Не обработано писем: 1" in r.text
+
+
+def test_plaintext_imap_with_login_warns(monkeypatch, caplog):
+    """Аудит 12.2026: MAIL_IMAP_SECURITY=none — opt-in оператора (в отличие от
+    SMTP, где AUTH без TLS запрещён fail-closed), но логин паролем в открытом
+    виде обязан быть слышен в логе, а не молчать."""
+    import logging as _logging
+    from mnema.core import mail_sync
+    monkeypatch.setenv("MAIL_IMAP_SECURITY", "none")
+    monkeypatch.setenv("MAIL_IMAP_PORT", "143")
+
+    class FakePlain:
+        def __init__(self, host, port, timeout=None):
+            pass
+
+        def login(self, user, password):
+            return "OK", [b"logged in"]
+
+        def select(self, mailbox, readonly=False):
+            return "OK", [b"0"]
+
+        def logout(self):
+            pass
+
+    monkeypatch.setattr("imaplib.IMAP4", FakePlain)
+    with caplog.at_level(_logging.WARNING, logger="mnema.mail"):
+        res = mail_sync.test_connection()
+    assert res["ok"] is True
+    assert "без шифрования" in caplog.text

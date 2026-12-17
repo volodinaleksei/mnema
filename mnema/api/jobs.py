@@ -4,7 +4,7 @@ from __future__ import annotations
 import datetime as dt
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from ..core.db import get_session
@@ -13,7 +13,9 @@ from ..core.models import AudioFile, Job, SessionEvent
 from ..core.notify import NotifyService, safe_screenshot_path
 from ..core.pipeline import transition
 from ..core.secrets_store import get_pwd
-from ..core.validation import EVENT_DETAIL_MAX, EVENT_NAME_MAX, clip_str
+from ..core.validation import (DEDUP_KEY_MAX, EVENT_DETAIL_MAX, EVENT_NAME_MAX,
+                               FAIL_REASON_MAX, JOB_ERROR_MAX, PWD_MAX,
+                               clip_str)
 from ..core import vnc as vnc_svc
 from .common import externalize_vnc_url as _externalize_vnc_url
 from .common import vnc_payload as _vnc_payload
@@ -24,7 +26,7 @@ router = APIRouter()
 class JobIn(BaseModel):
     meeting_link: str | None = None
     meeting_id: str | None = None
-    pwd: str | None = None
+    pwd: str | None = Field(default=None, max_length=PWD_MAX)
     topic: str | None = None
     start_at: dt.datetime | None = None
     duration_max_min: int | None = None
@@ -83,7 +85,13 @@ def api_create_job(body: JobIn):
 
 @router.delete("/api/jobs/{jid}")
 def api_cancel_job(jid: int):
-    job = cancel_job(jid)
+    try:
+        job = cancel_job(jid)
+    except ValueError as e:
+        # гонка с параллельным переходом (например, встреча успела стать done
+        # между чтением и transition): недопустимый переход — 409 как в
+        # /status, а не 500 (аудит 12.2026)
+        raise HTTPException(409, str(e)) from e
     if job is None:
         raise HTTPException(404)
     return {"id": job.id, "status": job.status}
@@ -185,7 +193,13 @@ def api_job_status(jid: int, body: StatusIn):
             return {"ok": True, "status": body.status, "already": True}
     from ..core.pipeline import TransitionRace
     try:
-        transition(jid, body.status, fail_reason=body.fail_reason, error=body.error,
+        # fail_reason/error приходят из web-bot произвольными: clip до лимитов
+        # колонок (String(64)) — иначе на Postgres DataError/500 ровно в
+        # переходе в failed, а SQLite молча хранит мегабайты (аудит 12.2026)
+        transition(jid, body.status,
+                   fail_reason=clip_str(body.fail_reason, FAIL_REASON_MAX,
+                                        field="job.fail_reason"),
+                   error=clip_str(body.error, JOB_ERROR_MAX, field="job.error"),
                    event=f"status:{body.status}",
                    screenshot_path=safe_screenshot_path(body.screenshot_path),
                    attempts=body.attempts)
@@ -242,13 +256,20 @@ def api_job_finished(jid: int, body: FinishedIn):
     def _add(kind: str, path: str | None) -> None:
         if not path:
             return
+        from sqlalchemy.exc import IntegrityError
         with get_session() as s:
             exists = s.scalars(select(AudioFile).where(
                 AudioFile.job_id == jid, AudioFile.kind == kind)).first()
             if exists is None:
-                s.add(AudioFile(job_id=jid, kind=kind, path=path,
-                                bytes=sizes.get(kind), duration_s=body.duration_s))
-                s.commit()
+                try:
+                    s.add(AudioFile(job_id=jid, kind=kind, path=path,
+                                    bytes=sizes.get(kind),
+                                    duration_s=body.duration_s))
+                    s.commit()
+                except IntegrityError:
+                    # гонка параллельного finished: unique (job_id, kind)
+                    # не даёт дубля — вторая вставка тихо отступает
+                    s.rollback()
     _add("wav", wav_path)
     _add("mp3", mp3_path)
     from ..core.queue import enqueue_job
@@ -332,8 +353,11 @@ def api_alert(body: AlertIn, request: Request):
     data: dict = {"message": alert_body}
     ns = NotifyService()
     # Не даём внешнему dedup_key совпасть с confirm_end/protocol_ready:
-    # иначе /api/alert мог бы заглушить чужое pending-письмо.
-    dedup = f"alert:{body.job_id or 'global'}:{body.dedup_key or 'alert'}"
+    # иначе /api/alert мог бы заглушить чужое pending-письмо. Клип до лимита
+    # колонки (String(255)) — на Postgres длинный ключ дал бы DataError/500.
+    dedup = clip_str(
+        f"alert:{body.job_id or 'global'}:{body.dedup_key or 'alert'}",
+        DEDUP_KEY_MAX, field="notification.dedup_key")
     if body.job_id is not None:
         with get_session() as s:
             j = s.get(Job, body.job_id)

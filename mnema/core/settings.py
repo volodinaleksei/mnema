@@ -409,6 +409,8 @@ def get_float(name: str, default: float = 0.0) -> float:
 
 
 def get_bool(name: str, default: bool = False) -> bool:
+    # Семантика закреплена тестами (adc9960): "1/true/yes/on" = in,
+    # "0/false/no/off/ПУСТО" = out; unset -> default (см. get/effective).
     raw = get(name, "1" if default else "0").strip().lower()
     return raw in ("1", "true", "yes", "on")
 

@@ -324,8 +324,20 @@ def status() -> dict:
 
 # ------------------------------------------------------------------ imap
 
+_warned_plaintext_imap = False
+
+
 @contextlib.contextmanager
 def _imap_connection(cfg: MailConfig) -> Iterator[imaplib.IMAP4]:
+    global _warned_plaintext_imap
+    if cfg.security == "none" and cfg.user and not _warned_plaintext_imap:
+        # асимметрия с SMTP (там AUTH без STARTTLS запрещён fail-closed):
+        # для IMAP plaintext остаётся opt-in оператора — но молча логин
+        # паролем в открытом виде быть не должен
+        _warned_plaintext_imap = True
+        log.warning("mail: MAIL_IMAP_SECURITY=none — логин %s и письма "
+                    "ходят по сети без шифрования; включите ssl/starttls",
+                    cfg.user)
     if cfg.security == "ssl":
         conn = imaplib.IMAP4_SSL(cfg.host, cfg.port, timeout=30,
                                  ssl_context=ssl.create_default_context())

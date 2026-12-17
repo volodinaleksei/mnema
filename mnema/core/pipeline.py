@@ -161,18 +161,33 @@ def register_recording_finished(job_id: int, *, webm_path: str | None,
                                 events: list[dict] | None = None) -> None:
     """выполняется перед transition(recording->processing): пиши audio_files + event-log.
     Идемпотентен по kind (salvage может повторить finished после смерти между
-    finalize и ответом api) — вклад webm пишется один раз."""
+    finalize и ответом api) — вклад webm пишется один раз. Уникальный индекс
+    (job_id, kind) доводит идемпотентность до уровня БД: параллельные
+    POST /finished больше не создают дублей строк (аудит 12.2026)."""
+    from sqlalchemy.exc import IntegrityError
+    from .validation import EVENT_DETAIL_MAX, EVENT_NAME_MAX, clip_str
     with get_session() as s:
         if webm_path and s.scalars(select(AudioFile).where(
                 AudioFile.job_id == job_id, AudioFile.kind == "webm")).first() is None:
             import os as _os
-            s.add(AudioFile(job_id=job_id, kind="webm", path=webm_path,
-                            bytes=(_os.path.getsize(webm_path)
-                                   if _os.path.exists(webm_path) else None),
-                            duration_s=duration_s))
+            try:
+                s.add(AudioFile(job_id=job_id, kind="webm", path=webm_path,
+                                bytes=(_os.path.getsize(webm_path)
+                                       if _os.path.exists(webm_path) else None),
+                                duration_s=duration_s))
+                s.flush()
+            except IntegrityError:
+                # параллельный /finished уже создал webm-строку — гонка
+                # check-then-add закрыта unique-индексом, вторая тише отступает
+                s.rollback()
         for e in (events or []):
-            s.add(SessionEvent(job_id=job_id, event=e.get("event", "media"),
-                               detail=str(e.get("detail", ""))[:2000]))
+            s.add(SessionEvent(job_id=job_id,
+                               event=clip_str(str(e.get("event", "media")),
+                                              EVENT_NAME_MAX,
+                                              field="session_event.event"),
+                               detail=clip_str(str(e.get("detail", "")),
+                                              EVENT_DETAIL_MAX,
+                                              field="session_event.detail")))
         s.commit()
 
 
@@ -236,7 +251,7 @@ def expire_confirm_end_requests() -> int:
 
 def review_timeout_check() -> int:
     """FT-28: нет ответов по REVIEW_TIMEOUT_HOURS — публикуем с 'Голос N'."""
-    hours = int(settings.get("REVIEW_TIMEOUT_HOURS", "48") or 48)
+    hours = settings.get_int("REVIEW_TIMEOUT_HOURS", 48)
     now = dt.datetime.now(dt.timezone.utc)
     done = 0
     with get_session() as s:
@@ -312,7 +327,7 @@ def stalled_recording_watch() -> int:
     порога — без спама каждые 5 минут. Возвращает число поставленных
     salvage."""
     import os
-    minutes = int(settings.get("STALLED_RECORDING_MIN", "20") or 20)
+    minutes = settings.get_int("STALLED_RECORDING_MIN", 20)
     now = dt.datetime.now(dt.timezone.utc)
     with get_session() as s:
         ids = [j.id for j in s.scalars(
@@ -389,10 +404,14 @@ def _rq_connection():
 
 def _job_task_running(r, job_id: int) -> bool:
     """Есть ли живая/ожидающая RQ-задача конвейера для этого job'а
-    (queued|deferred|started). Fail-open при сбоях redis."""
+    (queued|deferred|started). Fail-open при сбоях redis.
+
+    DeferredJobRegistry обязателен (аудит 12.2026): run_join с depends_on
+    живёт в deferred-реестре до готовности веток — без его сканa sweeper
+    считал конвейер пустым и ставил полный run_orchestrate поверх ожидания."""
     from rq import Queue
     from rq.job import Job
-    from rq.registry import StartedJobRegistry
+    from rq.registry import DeferredJobRegistry, StartedJobRegistry
     for name in CONVEYOR_QUEUES:
         try:
             q = Queue(name, connection=r)
@@ -404,6 +423,11 @@ def _job_task_running(r, job_id: int) -> bool:
             ids += list(reg.get_job_ids())
         except Exception as e:  # noqa: BLE001
             log.warning("started-registry scan failed (%s): %s", name, e)
+        try:
+            dreg = DeferredJobRegistry(name, connection=r)
+            ids += list(dreg.get_job_ids())
+        except Exception as e:  # noqa: BLE001
+            log.warning("deferred-registry scan failed (%s): %s", name, e)
         for jid in ids:
             try:
                 j = Job.fetch(jid, connection=r)
@@ -489,7 +513,16 @@ def stalled_launching_watch() -> int:
             job = s.get(Job, jid)
             if job is None or job.status != "launching":
                 continue
-            base = job.start_at or job.created_ts or now
+            # Аудит 12.2026: база — момент фактической постановки в очередь
+            # (событие status:launching пишет _claim_launch_in), а не плановый
+            # start_at: после простоя reschedule_missed_jobs переналаживает
+            # просроченные встречи внутри окна LAUNCH_MAX_LATE_MIN — относительно
+            # старого start_at watchdog убивал бы запуск, ещё не начатый ботом.
+            ev_ts = s.scalar(select(SessionEvent.ts).where(
+                SessionEvent.job_id == jid,
+                SessionEvent.event == "status:launching").order_by(
+                SessionEvent.id.desc()).limit(1))
+            base = ev_ts or job.created_ts or now
             if base.tzinfo is None:
                 base = base.replace(tzinfo=dt.timezone.utc)
             if (now - base).total_seconds() / 60.0 < minutes:
@@ -523,8 +556,8 @@ def stalled_processing_watch() -> dict:
       4. после MAX_REQUEUES перезапусков — failed (stalled_processing), с
          уведомлением: бессмысленно гонять конвейер, который падает каждый
           раз. Возвращать dict с числами действий."""
-    minutes = int(settings.get("PROCESSING_STALL_MIN", "120") or 120)
-    max_requeues = int(settings.get("PROCESSING_MAX_REQUEUES", "3") or 3)
+    minutes = settings.get_int("PROCESSING_STALL_MIN", 120)
+    max_requeues = settings.get_int("PROCESSING_MAX_REQUEUES", 3)
     now = dt.datetime.now(dt.timezone.utc)
     out = {"requeued_failed": 0, "requeued_full": 0, "failed": 0}
     with get_session() as s:
@@ -590,8 +623,15 @@ def stalled_processing_watch() -> dict:
                              "sweeper: упавшая RQ-задача поднята в очередь")
             out["requeued_failed"] += 1
         else:
-            enqueue_job("prep", "mnema.worker.tasks.run_orchestrate", jid,
-                        dedupe=True)
+            enq = enqueue_job("prep", "mnema.worker.tasks.run_orchestrate",
+                              jid, dedupe=True)
+            if enq is None:
+                # redis моргнул: полная перепостановка НЕ состоялась —
+                # не пишем событие и не засчитываем sweep (иначе 3 фантомных
+                # прохода при недоступной очереди уронили бы job в
+                # failed(stalled_processing) без единой реальной постановки);
+                # следующий тик попробует снова
+                continue
             event, detail = ("processing_requeued_full",
                              "sweeper: конвейер пуст, полный re-enqueue")
             out["requeued_full"] += 1

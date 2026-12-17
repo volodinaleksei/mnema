@@ -16,7 +16,10 @@
 # Переменные:     DEST_SSH=user@mnema-gpu.internal  DEST_DIR=/srv/mnema
 #                 DEPLOY_GIT_URL  — переопределить URL (по умолчанию HTTPS из origin)
 #                 FORCE_DEPLOY=1  — пропустить блокировку по активным записям
+#                                 (факт обхода пишется в syslog/journal — аудит)
 #                 API_CHECK_URL   — URL API для проверки (по умолч.: http://HOST:8000)
+#                 API_CHECK_HOST  — хост для URL выше (по умолч.: из DEST_SSH;
+#                                   нужен, если DEST_SSH содержит порт/IPv6)
 #
 # Перед деплоем скрипт проверяет, нет ли живых записей (launching/recording/
 # uploading): `up -d --force-recreate web-bot` убивает живой браузер посреди
@@ -30,11 +33,23 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 DEST_SSH="${DEST_SSH:-user@mnema-gpu.internal}"
 DEST_DIR="${DEST_DIR:-/srv/mnema}"
-API_CHECK_URL="${API_CHECK_URL:-http://$(printf '%s' "$DEST_SSH" | sed 's/.*@//'):8000}"
+# Хост для локальной проверки активных записей: по умолчанию — из DEST_SSH.
+# Для нестандартных DEST_SSH (порт через ':', IPv6 без скобок) задайте
+# API_CHECK_HOST явно — иначе sed вырежет мусор и проверка деградирует
+# в «API недоступен» (окончательная проверка на сервере остаётся).
+DEST_HOST="${API_CHECK_HOST:-$(printf '%s' "$DEST_SSH" | sed 's/.*@//')}"
+API_CHECK_URL="${API_CHECK_URL:-http://${DEST_HOST}:8000}"
 
 if ! git -C "$REPO_DIR" diff --quiet -- || ! git -C "$REPO_DIR" diff --cached --quiet --; then
     echo "ERROR: в $REPO_DIR есть некоммиченные изменения отслеживаемых файлов." >&2
     echo "Deploy выкладывает HEAD; сначала сделайте commit." >&2
+    exit 1
+fi
+
+BRANCH="$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD)"
+COMMIT="$(git -C "$REPO_DIR" rev-parse --short HEAD)"
+if [ "$BRANCH" = "HEAD" ]; then
+    echo "ERROR: вы в detached HEAD, определите ветку." >&2
     exit 1
 fi
 
@@ -87,17 +102,13 @@ if guard_should_stop "$CHECK_RC" "${FORCE_DEPLOY:-0}"; then
     exit 1
 fi
 if [ "$CHECK_RC" != "0" ]; then
+    # FORCE_DEPLOY=1 и проверка не прошла — персистентный аудит-лог обхода
+    # (аудит 12.2026): постфактум видно, когда и мимо чего проходил деплой
+    guard_audit "local check rc=$CHECK_RC branch=$BRANCH sha=$COMMIT active=[$(printf '%s' "$ACTIVE_LIST" | tr '\n' ' ')]"
     echo "ВНИМАНИЕ: rc=$CHECK_RC (статус не подтверждён), но FORCE_DEPLOY=1 — продолжаем на свой страх:" >&2
     printf '%s\n' "$ACTIVE_LIST" >&2
 else
     echo "==> Активных записей нет — продолжаем."
-fi
-
-BRANCH="$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD)"
-COMMIT="$(git -C "$REPO_DIR" rev-parse --short HEAD)"
-if [ "$BRANCH" = "HEAD" ]; then
-    echo "ERROR: вы в detached HEAD, определите ветку." >&2
-    exit 1
 fi
 
 echo "==> Deploy: ветка $BRANCH @ $COMMIT на $DEST_SSH:$DEST_DIR"
@@ -205,6 +216,10 @@ if guard_should_stop "\$SRV_RC" "${FORCE_DEPLOY:-0}"; then
     echo "Доканчивайте записи и повторите deploy." >&2
     echo "сборки и up -d (или FORCE_DEPLOY=1, если уверены, что живых записей нет)." >&2
     exit 1
+fi
+if [ "${FORCE_DEPLOY:-0}" = "1" ] && [ "\$SRV_RC" != "0" ]; then
+    # серверная сторона обхода — тоже в персистентный аудит (журнал сервера)
+    guard_audit "server-side check rc=\$SRV_RC branch=$BRANCH sha=\$EXPECTED_SHA active=[\$(printf '%s' "\$SRV_LIST" | tr '\n' ' ')]"
 fi
 
 # Миграции — сразу перед recreate, после финального deploy-гарда: иначе

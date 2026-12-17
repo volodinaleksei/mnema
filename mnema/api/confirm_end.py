@@ -47,8 +47,10 @@ def api_job_confirm_end(jid: int, body: ConfirmEndIn, request: Request):
             reason=(body.reason or "")[:255] or None,
             screenshot_path=safe_screenshot_path(body.screenshot_path))
         s.add(req)
+        # в событие журнала уходит ТОТ же обрезанный reason: сырой body.reason
+        # (до MAX_REQUEST_MB) раздувал журнал и ответы карточки (аудит 12.2026)
         s.add(SessionEvent(job_id=jid, event="confirm_end_requested",
-                           detail=body.reason or "нужно подтверждение завершения"))
+                           detail=req.reason or "нужно подтверждение завершения"))
         s.commit()
         s.refresh(req)
         topic, token, rid = job.topic, req.token, req.id

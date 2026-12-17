@@ -138,13 +138,13 @@ def test_faster_whisper_chunks_with_absolute_offsets(tmp_path, monkeypatch):
 
     def fake_fallback(body, offset, rate):
         calls.append((offset, len(body)))
-        return [{"start": offset, "end": offset + 1.0,
-                 "text": f"c{int(offset)}"}]
+        return ([{"start": offset, "end": offset + 1.0,
+                  "text": f"c{int(offset)}"}], None)
 
     monkeypatch.setattr(asr_client, "_local_chunk_fallback", fake_fallback)
 
     out = asr_client._faster_whisper_transcribe(
-        wav, [{"t_start": 0.0, "t_end": 65.0}])
+        wav, [{"t_start": 0.0, "t_end": 65.0}], [])
 
     assert [off for off, _size in calls] == [0.0, 30.0, 60.0]
     full = wav.stat().st_size
@@ -164,16 +164,19 @@ def test_faster_whisper_keeps_previous_chunks_on_failure(tmp_path, monkeypatch):
     def fake_fallback(body, offset, rate):
         calls.append(offset)
         if offset == 0.0:
-            return [{"start": 0.0, "end": 1.0, "text": "pervyi"}]
+            return ([{"start": 0.0, "end": 1.0, "text": "pervyi"}], None)
         return None
 
     monkeypatch.setattr(asr_client, "_local_chunk_fallback", fake_fallback)
 
+    degraded: list[float] = []
     out = asr_client._faster_whisper_transcribe(
-        wav, [{"t_start": 0.0, "t_end": 65.0}])
+        wav, [{"t_start": 0.0, "t_end": 65.0}], degraded)
 
     assert calls == [0.0, 30.0]  # после сбоя дальше не идём
     assert out[0]["text"] == "pervyi"
+    # частичная стенограмма сигнализирована: вызывающий пишет asr_partial
+    assert degraded == [30.0]
 
 
 def test_local_chunk_retry_retries_before_success(monkeypatch):
@@ -186,11 +189,12 @@ def test_local_chunk_retry_retries_before_success(monkeypatch):
         calls.append(offset)
         if len(calls) < 2:
             return None
-        return [{"start": 0.0, "end": 1.0, "text": "ok"}]
+        return ([{"start": 0.0, "end": 1.0, "text": "ok"}], "ru")
 
     monkeypatch.setattr(asr_client, "_local_chunk_fallback", fake_fallback)
 
-    out = asr_client._local_chunk_retry(b"", 0.0, 16000)
+    segs, lang = asr_client._local_chunk_retry(b"", 0.0, 16000)
 
-    assert out[0]["text"] == "ok"
+    assert segs[0]["text"] == "ok"
+    assert lang == "ru"
     assert len(calls) == 2

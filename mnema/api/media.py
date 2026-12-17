@@ -87,7 +87,10 @@ def serve_path(path: Path, mime: str, request: Request | None):
     """Аудит 12.2026: файл мог исчезнуть (retention/delete_job) между
     проверкой is_file() у вызывающей стороны и stat/open здесь — гонка
     давала необработанный OSError (500). stat выполняем здесь и любой
-    OSError до начала ответа конвертируем в 404."""
+    OSError до начала ответа конвертируем в 404.
+
+    Cache-Control: no-store — аудио/скриншоты содержат персональные данные;
+    на общем рабочем месте браузер не должен оставлять их кеш."""
     try:
         size = path.stat().st_size
     except OSError as e:
@@ -96,7 +99,8 @@ def serve_path(path: Path, mime: str, request: Request | None):
     parsed = parse_range(range_header, size) if range_header else None
     if parsed == "unsatisfiable":
         return Response(status_code=416, headers={
-            "Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes"})
+            "Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes",
+            "Cache-Control": "no-store"})
     if isinstance(parsed, tuple):
         start, end = parsed
         length = end - start + 1
@@ -115,8 +119,11 @@ def serve_path(path: Path, mime: str, request: Request | None):
             "Content-Range": f"bytes {start}-{end}/{size}",
             "Accept-Ranges": "bytes",
             "Content-Length": str(length),
+            "Cache-Control": "no-store",
         })
-    return FileResponse(path, media_type=mime, headers={"Accept-Ranges": "bytes"})
+    return FileResponse(path, media_type=mime,
+                        headers={"Accept-Ranges": "bytes",
+                                 "Cache-Control": "no-store"})
 
 
 ORIG_MIME = {

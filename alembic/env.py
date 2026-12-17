@@ -13,7 +13,20 @@ if config.config_file_name is not None:
     # (disable_existing_loggers по умолчанию True): в процессе запуск (тесты,
     # утилиты) ловил логгеры 'mnema.*' молчаливыми
     fileConfig(config.config_file_name, disable_existing_loggers=False)
-config.set_main_option("sqlalchemy.url", os.environ.get("DATABASE_URL", "sqlite:////tmp/alembic_dev.sqlite"))
+# Аудит 12.2026: раньше при пустом DATABASE_URL миграции «успешно» применялись
+# к одноразовой БД в /tmp — ручной запуск вне compose выглядел успешным на
+# неразбитой схеме. Онлайн без DATABASE_URL теперь падает внятной ошибкой;
+# оффлайн (генерация SQL) в реальную БД не ходит и работает с sqlite-плейсхолдером.
+_url = os.environ.get("DATABASE_URL", "").strip()
+if not _url:
+    if context.is_offline_mode():
+        _url = "sqlite://"
+    else:
+        raise SystemExit(
+            "DATABASE_URL не задан — миграции применять некуда (в контейнере "
+            "переменная приходит из .env через compose env_file; на хосте "
+            "запуск alembic вслепую запрещён)")
+config.set_main_option("sqlalchemy.url", _url)
 target_metadata = Base.metadata
 
 def run_migrations_offline():

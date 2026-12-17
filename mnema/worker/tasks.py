@@ -73,6 +73,19 @@ def run_orchestrate(job_id: int) -> None:
         raise
 
 
+# Аудит 12.2026: события этих прогонов — признак завершения ветки для
+# гардов (_asr_committed проверяет asr_done; backfill — phrase_resort_wait).
+# При повторном прогоне (failed->processing, done->processing) сегменты
+# пересоздаются с нуля, а старые события делали бы гарды ложными: свежий
+# resort молча пропускался бы по «уже готовому» asr_done. run_prep чистит
+# их до пересоздания сегментов; пользовательские записи журнала не трогаем.
+_STALE_PIPELINE_EVENTS = ("vad_start", "vad_done", "asr_start", "asr_done",
+                          "diar_start", "diar_done", "diar_failed",
+                          "diar_merge", "voiceprint_start", "voiceprint_done",
+                          "phrase_resort_wait", "phrase_resort",
+                          "phrase_backfill_error")
+
+
 def run_prep(job_id: int) -> list[dict]:
     """Распаковка (wav/mp3) + VAD + создание rows сегментов (идемпотентно)."""
     settings.refresh_if_stale()
@@ -80,6 +93,10 @@ def run_prep(job_id: int) -> list[dict]:
     _prepare_wav(job_id, p)
     _maybe_drop_raw_source(job_id, p)
     with get_session() as s:
+        s.query(SessionEvent).filter(
+            SessionEvent.job_id == job_id,
+            SessionEvent.event.in_(_STALE_PIPELINE_EVENTS)).delete(
+            synchronize_session=False)
         s.add(SessionEvent(job_id=job_id, event="vad_start"))
         s.commit()
     from ..core.vad import segment_speech
@@ -159,7 +176,8 @@ def run_asr_text(job_id: int) -> None:
                                detail=f"движок: {engine}"))
             s.commit()
         vad = [{"t_start": s.t_start, "t_end": s.t_end} for s in segs]
-        results = transcribe_segments(wav, vad)
+        degraded: list[float] = []
+        results = transcribe_segments(wav, vad, degraded)
         _ensure_asr_text(results)
         with get_session() as s:
             rows = s.scalars(select(Segment).where(Segment.job_id == job_id)
@@ -170,6 +188,15 @@ def run_asr_text(job_id: int) -> None:
                 row.engine = engine
                 row.confidence = txt.get("confidence")
                 row.asr_json = txt.get("parts")
+            if degraded:
+                # частичная стенограмма: хвост записи не расшифрован —
+                # оператор должен видеть неполноту, а не молча получить
+                # обрезанный протокол в статусе done
+                s.add(SessionEvent(
+                    job_id=job_id, event="asr_partial",
+                    detail=f"не расшифровано кусков: {len(degraded)}; "
+                           f"с секунд: "
+                           f"{', '.join(str(round(x)) for x in degraded[:8])}"))
             s.add(SessionEvent(job_id=job_id, event="asr_done",
                                detail=f"движок: {engine}"))
             s.commit()

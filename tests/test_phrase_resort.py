@@ -811,3 +811,53 @@ def test_orchestrate_rq_enqueues_backfill_and_join_depends_on_it(monkeypatch):
     assert captured[2][3] == [ja, js], "backfill — после ОБЕИХ веток"
     assert captured[3][3] == [ja, js, jb], "join ждёт и backfill"
     assert captured[2][0] == "speaker" and captured[3][0] == "structure"
+
+
+# ---- исключённые сегменты на rematch (аудит 12.2026, P2) --------------------
+
+def test_build_centroids_skips_excluded(db, monkeypatch):
+    """Регресс 12.2026: _build_centroids обязан НЕ читать excluded-сегменты —
+    иначе их аудио попадает в центроид при перерасчёте, а pass-2 перезапишет
+    отметку исключения (multi_voice/unresolved поверх operator's state)."""
+    from pathlib import Path
+    import mnema.core.speaker_match as sm
+    from mnema.core.db import get_session
+    from mnema.core.models import Segment
+    ids = _mk_job(140, [(0.0, 5.0, [{"s": 0.0, "e": 5.0, "t": "chisto"}],
+                         "SPEAKER_00"),
+                        (5.0, 9.0, [{"s": 5.0, "e": 9.0, "t": "shum"}],
+                         "SPEAKER_01")])
+    with get_session() as s:
+        seg = s.get(Segment, ids[1])
+        seg.excluded = True
+        seg.speaker_source = "excluded"
+        s.commit()
+    seen: list[int] = []
+
+    def fake_cluster(wav, segs, turns=None):
+        seen.extend(x.id for x in segs)
+        return [1.0, 0.0]
+
+    monkeypatch.setattr(sm, "cluster_embedding", fake_cluster)
+    with get_session() as s:
+        by_cluster, centroids, turns = sm._build_centroids(
+            s, 140, Path("/unused.wav"), set())
+    assert list(by_cluster) == ["SPEAKER_00"]
+    assert seen == [ids[0]]
+    with get_session() as s:
+        seg = s.get(Segment, ids[1])
+        assert seg.speaker_source == "excluded"
+        assert seg.diar_label == "SPEAKER_01"
+
+
+def test_phrase_verify_off_words_understood(db, monkeypatch):
+    """Регресс 12.2026: PHRASE_VERIFY читался сравнением == "0" — 'false'/
+    'off'/'no' не отключали перепроверку. Теперь через get_bool (единая
+    семантика булевых env)."""
+    _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
+                                     (4.0, 6.0): [0.0, 1.0]})
+    monkeypatch.setenv("PHRASE_VERIFY", "false")
+    _mk_job(141, [(0.0, 6.0, [{"s": 1.0, "e": 3.0, "t": "a"},
+                              {"s": 4.0, "e": 6.0, "t": "b"}], "SPEAKER_00")])
+    assert _resort(141, {"SPEAKER_00": [1.0, 0.0]}) == 0
+    assert len(_all_segs(141)) == 1

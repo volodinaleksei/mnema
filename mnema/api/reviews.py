@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from ..core.db import get_session
 from ..core.models import ReviewRequest, Segment, SessionEvent, VoiceProfile
+from ..core.validation import ANSWERED_BY_MAX, clip_str
 from .common import log
 
 router = APIRouter()
@@ -46,8 +47,12 @@ def api_answer_review(rid: int, body: ReviewAnswer):
         job_id = r.job_id
         cluster = r.cluster_label
     try:
-        name = apply_review_answer(rid, body.employee_id, body.employee_name,
-                                   body.create_new, body.answered_by or "web")
+        # answered_by уходит в String(64): clip иначе длинное значение даёт
+        # DataError/500 (аудит 12.2026)
+        name = apply_review_answer(
+            rid, body.employee_id, body.employee_name, body.create_new,
+            clip_str(body.answered_by or "web", ANSWERED_BY_MAX,
+                     field="review.answered_by"))
     except ValueError as e:
         # Пустое ФИО (P3-9): 400, а не 500 и не безымянный профиль.
         raise HTTPException(400, str(e)) from e

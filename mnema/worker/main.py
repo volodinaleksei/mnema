@@ -52,10 +52,21 @@ def _queue_names() -> list[str]:
     return names
 
 
+def _concurrency() -> int:
+    """WORKER_CONCURRENCY с дефолтом 2: мусор вместо числа не должен
+    превращать старт воркера в crash-loop без диагностики (аудит 12.2026)."""
+    raw = os.environ.get("WORKER_CONCURRENCY", "2")
+    try:
+        return max(1, int((raw or "").strip() or "2"))
+    except ValueError:
+        log.warning("WORKER_CONCURRENCY=%r не число — использую 2", raw)
+        return 2
+
+
 def run_worker() -> None:
     names = _queue_names()
     r = Redis.from_url(redis_url())
-    conc = max(1, int(os.environ.get("WORKER_CONCURRENCY", "2") or 2))
+    conc = _concurrency()
     log.info("rq worker start: queues=%s procs=%s", names, conc)
     _start_heartbeat()
     import multiprocessing as mp

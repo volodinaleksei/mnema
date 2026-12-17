@@ -196,6 +196,21 @@ def test_expand_keeps_voice_mix_line_unsplit():
     assert len(out) == 1 and out[0] is line
 
 
+def test_expand_skips_parts_with_invalid_timestamps():
+    """Регресс 12.2026: часть asr_json с нечисловым/бесконечным s/e не должна
+    ронять рендер (раньше float(p.get('s')) падал на None/мусоре) — такая
+    часть выбрасывается, резка идёт по валидным."""
+    line = _asr_seg(0.0, 15.0, "pervaya sloi vtornaya",
+                    [{"s": 0.5, "e": 4.0, "t": "pervaya"},
+                     {"s": None, "e": 5.0, "t": "sloi"},
+                     {"s": "nan", "e": "inf", "t": "i shom tak"},
+                     {"s": 9.4, "e": 14.5, "t": "vtornaya"}])
+    out = expand_segments([line], TURNS_AB)
+    assert len(out) == 2
+    assert out[0].text == "pervaya"
+    assert out[1].text == "vtornaya"
+
+
 def test_voice_mix_is_two_voices_not_pending_review():
     """Микс — двухголосая реплика с пометкой, но больше не 'уточнение'."""
     out = coalesce_segments([_seg(0, 5, "a", "S0", speaker_source="voice_mix",

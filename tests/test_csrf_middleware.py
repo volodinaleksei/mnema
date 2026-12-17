@@ -204,3 +204,14 @@ def test_same_origin_without_forwarded_header(monkeypatch):
     request = _bare_request({"host": "mnema.local",
                              "origin": "http://evil.example"}, scheme="http")
     assert same_origin(request) is False
+
+
+def test_origin_garbage_port_fails_closed_not_500(web):
+    """Аудит 12.2026: u.port бросает ValueError на мусор в порту
+    ('http://host:abc') — парсинг целиком внутри try: fail-closed 403,
+    а не необработанный 500 в middleware."""
+    session(web)
+    r = _add(web, headers={"Origin": "http://testserver:abc"})
+    assert r.status_code == 403
+    from mnema.core.presets_api import list_presets
+    assert list_presets() == []

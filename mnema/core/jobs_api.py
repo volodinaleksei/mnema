@@ -12,7 +12,7 @@ from .db import get_session
 from .models import Job, Notification, Protocol, ReviewRequest, SessionEvent
 from .paths import job_dir, jobs_root
 from .secrets_store import delete_pwd, store_pwd
-from .validation import JOB_TOPIC_MAX, clip_str
+from .validation import JOB_TOPIC_MAX, PWD_MAX, clip_str
 from .zoom_link import extract_meeting_id, normalize_join_link
 
 
@@ -47,7 +47,9 @@ def create_job(*, meeting_link: str | None = None, meeting_id: str | None = None
             dup = s.scalars(select(Job).where(Job.ics_uid == ics_uid).limit(1)).first()
             if dup is not None:
                 raise ValueError(f"встреча с UID {ics_uid} уже импортирована (job #{dup.id})")
-    pwd = pwd or extracted_pwd
+    # аудит 12.2026: pwd уходит в секреты-файл (не в колонку) — без потолка
+    # одно поле раздувало app_secrets.json на десятки мегабайт
+    pwd = clip_str(pwd or extracted_pwd, PWD_MAX, field="meeting.pwd")
     join_link = _stored_join_link(meeting_link)
     if start_at is not None and start_at.tzinfo is None:
         from .tz import local_to_utc
@@ -193,7 +195,7 @@ def update_job(job_id: int, *, meeting_link: str = "", pwd: str = "",
             mid, extracted_pwd = extract_meeting_id(meeting_link)
             job.zoom_meeting_id = mid
             job.join_link = _stored_join_link(meeting_link)
-        new_pwd = pwd or extracted_pwd
+        new_pwd = clip_str(pwd or extracted_pwd, PWD_MAX, field="meeting.pwd")
         if new_pwd:
             if job.pwd_ref:
                 delete_pwd(job.pwd_ref)

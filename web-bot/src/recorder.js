@@ -16,6 +16,7 @@ import { segKey, MIN_SEGMENT_BYTES } from "./seg_key.js";
 import { finalize } from "./salvage.js";
 import { chunkWritePlan, shouldAbortWait, writeAllSync } from "./record_guard.js";
 import { withTimeout } from "./async_guard.js";
+import { clearPreviousRaw } from "./artifact_gc.js";
 import { redactUrl, redactText } from "./redact.js";
 import { cooldownAllowed } from "./alert_cooldown.js";
 import { silenceWavBuffer } from "./silence_wav.js";
@@ -110,6 +111,7 @@ export async function captureFailureShot(page, jobId, cfg) {
 export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
   const jobDir = path.join(cfg.dataDir, "jobs", String(jobId));
   fs.mkdirSync(jobDir, { recursive: true });
+  clearPreviousRaw(jobDir);  // сырые сегменты прошлого прогона (см. artifact_gc)
   let profileDir;
   if (vnc) {
     profileDir = vnc.profileDir;
@@ -592,16 +594,16 @@ function positiveIntOrNull(value) {
 
 async function joinMeeting(page, cfg, state, onEvent, jobId) {
   const deadlineMs = Date.now() + (cfg.joinDeadlineMin * 60 - cfg.prejoinSeconds) * 1000;
-  let joinUrl = process.env.MNEMA_JOIN_URL; // для тестов: локальная фикстура
-  if (!joinUrl) {
-    const meta = await fetchJobMeta(jobId);
-    if (!meta) return { ok: false, reason: "timeout", error: "нет меты встречи" };
-    state.pwd = meta.pwd || null;
-    state.startAtMs = metaTsMs(meta.start_at);
-    state.endAtMs = metaTsMs(meta.end_at);
-    state.durationMaxMin = positiveIntOrNull(meta.duration_max_min);
-    joinUrl = joinUrlFromMeta(cfg, meta);
-  }
+  // Аудит 12.2026: убран бэкдор MNEMA_JOIN_URL («тестовая фикстура» в боевом
+  // коде): переменная появилась бы в env — ВСЕ встречи входили бы по одной
+  // фикстуре-ссылке, тихая подмена цели записи. Тесты подменяют fetchJobMeta.
+  const meta = await fetchJobMeta(jobId);
+  if (!meta) return { ok: false, reason: "meta_unavailable", error: "нет меты встречи" };
+  state.pwd = meta.pwd || null;
+  state.startAtMs = metaTsMs(meta.start_at);
+  state.endAtMs = metaTsMs(meta.end_at);
+  state.durationMaxMin = positiveIntOrNull(meta.duration_max_min);
+  const joinUrl = joinUrlFromMeta(cfg, meta);
   onEvent(EVENT.NAVIGATING, "переход по ссылке входа");
 
   let navigated = false;
@@ -1747,7 +1749,12 @@ async function waitForEnd(page, cfg, state, onEvent) {
     if (d.leave) {
       onEvent(EVENT.ENDED,
         `тишина ${d.silenceMin.toFixed(1)} мин подряд (> ${cfg.silenceEndTimeoutMin}) — автовыход`);
-      await state.stopRecorders?.();
+    await state.stopRecorders?.();
+    // Аудит 12.2026: флаг гасится СРАЗУ после остановки рекордеров — иначе
+    // flushTimer продолжал тикать: каждый неакакнутый чанок после закрытия fd
+    // давал EBADF-спам в журнал, а лишние CDP-evaluate шли под тяжёлым
+    // ffmpeg-finalize (4 CPU). Финальный досбор делает drainAllFrames ниже.
+    recording = false;
       await leaveMeetingGracefully(page, cfg, state, onEvent);
       return { reason: "silent_leave" };
     }

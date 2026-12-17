@@ -1962,3 +1962,68 @@ def test_serve_path_missing_file_404():
         serve_path(Path("/tmp/test-data/definitely-missing-999/audio.mp3"),
                    "audio/mpeg", None)
     assert ei.value.status_code == 404
+
+
+# ---- аудит 12.2026: периметр и лимиты --------------------------------------
+
+def test_non_ascii_token_header_401_not_500(client, monkeypatch):
+    """compare_digest по str бросает TypeError на не-ASCII (заголовки
+    декодируются latin-1): байты в X-API-Key давали 500 вместо 401.
+    UTF-8 байты 'ы' приходят в ASGI scope как latin-1-строка U+00F3..."""
+    monkeypatch.setenv("API_TOKEN", "sekrit-token")
+    r = client.get("/api/jobs", headers={"X-API-Key": b"\xc3\xa9"})
+    assert r.status_code == 401
+
+
+def test_capabilities_force_is_throttled(client, monkeypatch):
+    """Синхронные пробы 2×5 с не должны запускаться на каждый force=1:
+    повторный force внутри окна троттлинга читает кеш (force=False)."""
+    seen: list[bool] = []
+
+    def fake(force: bool = False):
+        seen.append(force)
+        return {"asr": {"state": "not_configured"}}
+
+    import mnema.api.health as h
+    monkeypatch.setattr(h, "capability_status", fake)
+    h._caps_last_force_ts[0] = 0.0  # окно троттлинга — с чистого листа
+    assert client.get("/api/capabilities?force=1").status_code == 200
+    assert client.get("/api/capabilities?force=1").status_code == 200
+    assert seen == [True, False]
+
+
+def test_patch_segments_rejects_oversize_list(client):
+    _jid, pid, _md = _make_done_protocol(client, "832832832")
+    r = client.patch(f"/api/protocols/{pid}/segments",
+                     json={"segments": [{"id": 1, "speaker_name": "x"}] * 2001})
+    assert r.status_code == 422
+
+
+def test_patch_segments_bool_id_is_skipped(client):
+    """bool — подкласс int: true читалось как id=1 и молча перемечало
+    первый сегмент (аудит 12.2026)."""
+    _jid, pid, _md = _make_done_protocol(client, "833833833")
+    r = client.patch(f"/api/protocols/{pid}/segments",
+                     json={"segments": [{"id": True,
+                                         "speaker_name": "Petrov P. P."}]})
+    assert r.status_code == 200 and r.json()["updated"] == 0
+
+
+def test_audio_files_unique_job_kind(client):
+    """Аудит 12.2026: гонка check-then-add закрыта уникальным индексом —
+    второй INSERT того же kind даёт IntegrityError (не дубль строк)."""
+    from sqlalchemy.exc import IntegrityError
+    from mnema.core.db import get_session
+    from mnema.core.models import AudioFile, Job
+    with get_session() as s:
+        j = Job(topic="u", status="done")
+        s.add(j)
+        s.flush()
+        jid = j.id
+        s.add(AudioFile(job_id=jid, kind="webm", path="/a"))
+        s.commit()
+    with get_session() as s:
+        s.add(AudioFile(job_id=jid, kind="webm", path="/b"))
+        with pytest.raises(IntegrityError):
+            s.commit()
+        s.rollback()

@@ -5,7 +5,12 @@
 # (иначе api/worker/web-bot потеряют очередь).
 #
 # Пароль НЕ передаём в argv (он виден в ps): пишем временный конфиг 0600.
-# appendonly yes — очередь launch/LLM-gate переживает аварийное завершение.
+# appendonly yes + appendfsync always — очередь launch/LLM-gate переживает
+# аварийное завершение и потерю питания без окна потери ~1 с (аудит 12.2026;
+# операций в очереди мало, write-through here не узкое место).
+# maxmemory + noeviction (аудит 12.2026): без лимита разросшаяся очередь
+# (долгий простой worker) давила бы на память хоста; noeviction — очередь
+# НЕ должна молча терять задачи, при переполнении enqueue упадёт явно.
 #
 # Права: контейнер работает от пользователя redis через `user: redis`
 # в docker-compose.yml (аудит 12.2026 H1: раньше redis-server стартовал
@@ -18,7 +23,11 @@ if [ -n "$REDIS_PASSWORD" ]; then
     {
         echo "requirepass $REDIS_PASSWORD"
         echo "appendonly yes"
+        echo "appendfsync always"
+        echo "maxmemory 512mb"
+        echo "maxmemory-policy noeviction"
     } > /tmp/redis.conf
     exec redis-server /tmp/redis.conf
 fi
-exec redis-server --appendonly yes
+exec redis-server --appendonly yes --appendfsync always \
+    --maxmemory 512mb --maxmemory-policy noeviction

@@ -44,9 +44,12 @@ TEMPLATES_DIR = Path(__file__).parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 def token_ok(request: Request) -> bool:
-    """P1-4: проверка API_TOKEN (x-api-key / Bearer / cookie mnema_token).
-    Живёт в common: /health (health.py) тоже её использует, а импорт main
-    из роутеров дал бы цикл."""
+    """P1-4 (исправлено аудитом 12.2026): проверка МАШИННОГО ключа API_TOKEN —
+    только заголовки X-API-Key / Bearer. Раньше сюда же принималась cookie
+    mnema_token, в которой лежал сам API_TOKEN: утечка cookie = компрометация
+    ключа, отзыв был невозможен. Люди входят по логину/паролю (auth.py), их
+    сессия — cookie mnema_session, которую разбирает middleware в
+    request.state.actor; здесь её нет намеренно."""
     import secrets
     token = os.environ.get("API_TOKEN", "").strip()
     if not token:
@@ -54,13 +57,25 @@ def token_ok(request: Request) -> bool:
     auth = request.headers.get("authorization", "")
     supplied = (request.headers.get("x-api-key")
                 or (auth[7:] if auth.lower().startswith("bearer ") else "")
-                or request.cookies.get("mnema_token") or "").strip()
+                or "").strip()
     if not supplied:
         return False
-    # compare_digest по str бросает TypeError на не-ASCII (заголовки/cookies
+    # compare_digest по str бросает TypeError на не-ASCII (заголовки
     # декодируются latin-1): байты из X-API-Key давали 500 вместо 401
     return secrets.compare_digest(supplied.encode("utf-8", "replace"),
                                  token.encode("utf-8", "replace"))
+
+
+def authenticated(request: Request) -> bool:
+    """Есть ли у запроса личность: машинный ключ/внутренний токен обработаны
+    middleware, человек — валидная сессия. Открытый режим — тоже True."""
+    return bool(getattr(request.state, "actor", ""))
+
+
+def actor_name(request: Request) -> str:
+    """Кто действовал (created_by/answered_by/actor): username, «token» для
+    машинного API_TOKEN, «operator» в открытом режиме."""
+    return getattr(request.state, "actor", "") or "operator"
 
 
 def sidebar_counts() -> dict[str, int]:
@@ -155,17 +170,20 @@ templates.env.globals["reason_ru"] = reason_ru
 templates.env.globals["action_ru"] = action_ru
 
 
-# --- CSRF: защита браузерной сессии (cookie mnema_token) ---------------------
+# --- CSRF: защита браузерной сессии (cookie mnema_session) --------------------
 # Угроза (аудит 12.2026): cross-site форма/подзапрос с cookie оператора —
 # POST /presets/add, /jobs/create, /jobs/{id}/delete|rename|leave|rerun-llm,
 # /jobs/import-ics и cookie-auth вызовы /api/* не проверяли CSRF (в отличие
 # от /settings). SameSite=Lax уже не отправляет cookie на cross-site POST;
-# для запросов, несущих mnema_token (сессия оператора), дополнительно требуем
-# same-origin (браузер шлёт Origin на любом POST) или double-submit
+# для запросов, несущих mnema_session (сессия вошедшего), дополнительно
+# требуем same-origin (браузер шлёт Origin на любом POST) или double-submit
 # cookie mnema_csrf против hidden-поля/заголовка X-CSRF-Token.
-# Не браузерная сессия — проходит без CSRF: запросы без mnema_token (curl,
+# Не браузерная сессия — проходит без CSRF: запросы без mnema_session (curl,
 # web-bot, open-режим) и клиенты с явным X-API-Key/Bearer в заголовке.
 CSRF_COOKIE = "mnema_csrf"
+# cookie браузерной сессии пользователя (значение — raw-токен из
+# auth_service.create_session; в БД лежит только его sha256)
+SESSION_COOKIE = "mnema_session"
 
 
 def csrf_token(request: Request) -> str:
@@ -270,8 +288,8 @@ def externalize_vnc_url(vnc_url: str | None, base_url: str) -> str | None:
 
 
 def settings_actor(request: Request) -> str:
-    host = request.client.host if request.client else "?"
-    return f"{host}/operator"
+    """Кто изменил настройку: имя вошедшего пользователя/«token»/«operator»."""
+    return actor_name(request)
 
 
 def settings_after_change(updated: list[str]) -> None:

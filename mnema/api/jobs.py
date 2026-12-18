@@ -17,6 +17,7 @@ from ..core.validation import (DEDUP_KEY_MAX, EVENT_DETAIL_MAX, EVENT_NAME_MAX,
                                FAIL_REASON_MAX, JOB_ERROR_MAX, PWD_MAX,
                                clip_str)
 from ..core import vnc as vnc_svc
+from .common import actor_name as _actor_name
 from .common import externalize_vnc_url as _externalize_vnc_url
 from .common import vnc_payload as _vnc_payload
 from .media import safe_job_audio_path as _safe_job_audio_path
@@ -70,12 +71,13 @@ def api_active_jobs():
 
 
 @router.post("/api/jobs")
-def api_create_job(body: JobIn):
+def api_create_job(body: JobIn, request: Request):
     try:
         job = create_job(meeting_link=body.meeting_link, meeting_id=body.meeting_id,
                          pwd=body.pwd, topic=body.topic or "",
                          start_at=body.start_at,
-                         duration_max_min=body.duration_max_min)
+                         duration_max_min=body.duration_max_min,
+                         created_by=_actor_name(request))
     except ValueError as e:
         # валидация create_job (нет ссылки/UID, end_at <= start_at и т.п.) —
         # ошибка клиента, а не 500

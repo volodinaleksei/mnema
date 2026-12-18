@@ -393,6 +393,8 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor
 <body>
 <div class="toast-wrap" id="toasts" aria-live="polite"></div>
 {% set path = request.url.path if request else '/' %}
+{% set role = request.state.role|default('operator', true) if request else 'admin' %}
+{% set uid = request.state.user_id|default(none, true) if request else none %}
 {% set badges = sidebar_counts() if sidebar_counts is defined else {'reviews': 0, 'active': 0} %}
 <div class="nav-backdrop" id="navBack"></div>
 <header class="mobilebar">
@@ -412,15 +414,29 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor
       <a href="/protocols" class="{{ 'active' if path.startswith('/protocols') }}"{% if path.startswith('/protocols') %} aria-current="page"{% endif %}>Протоколы</a>
       <a href="/reviews" class="{{ 'active' if path.startswith('/reviews') }}"{% if path.startswith('/reviews') %} aria-current="page"{% endif %}>Уточнения{% if badges.reviews %}<span class="nav-count" title="Ожидают уточнения">{{ badges.reviews }}</span>{% endif %}</a>
       <div class="nav-group">Настройка</div>
+      {% if role == 'admin' %}
       <a href="/settings" class="{{ 'active' if path.startswith('/settings') }}"{% if path.startswith('/settings') %} aria-current="page"{% endif %}>Настройки</a>
+      {% endif %}
       <a href="/voices" class="{{ 'active' if path.startswith('/voices') }}"{% if path.startswith('/voices') %} aria-current="page"{% endif %}>Реестр голосов</a>
       <a href="/mail" class="{{ 'active' if path.startswith('/mail') }}"{% if path.startswith('/mail') %} aria-current="page"{% endif %}>Почта</a>
       <a href="/health" target="_blank" rel="noopener" class="{{ 'active' if path.startswith('/health') }}"{% if path.startswith('/health') %} aria-current="page"{% endif %}>Состояние системы</a>
+      {% if role == 'admin' %}
+      <div class="nav-group">Управление</div>
+      <a href="/users" class="{{ 'active' if path.startswith('/users') }}"{% if path.startswith('/users') %} aria-current="page"{% endif %}>Пользователи</a>
+      {% endif %}
     </nav>
     <div class="sidebar-foot">
       <button class="theme-toggle" id="themeToggle" type="button" title="Переключить тему">
         <span id="themeIcon">☀️</span><span id="themeLabel">Светлая тема</span>
       </button>
+      {% if uid %}
+      <div style="display:flex;gap:.4rem;align-items:center;padding:0 .3rem">
+        <a class="btn" href="/auth/profile" style="flex:1;text-align:center">Пароль</a>
+        <form method="post" action="/auth/logout" onsubmit="return confirm('Выйти?')">
+          <button type="submit" title="Выйти">Выйти</button>
+        </form>
+      </div>
+      {% endif %}
       <span class="muted">Mnema · <a href="/docs" target="_blank" rel="noopener">API /docs</a></span>
     </div>
   </aside>

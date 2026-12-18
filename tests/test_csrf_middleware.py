@@ -1,10 +1,12 @@
 """CSRF-защита браузерной сессии (аудит 12.2026).
 
-Политика mnema/api/main.py: CSRF значим только для запросов с cookie
-mnema_token (сессия оператора). Для них требуется same-origin (Origin/Referer)
-или double-submit cookie mnema_csrf против X-CSRF-Token/hidden-поля csrf.
-Клиенты с X-API-Key/Bearer и запросы без cookie сессии проходят как есть.
+Политика mnema/api/main.py: CSRF значим только для запросов с живой
+пользовательской сессией (state.user_id проставлен middleware). Для них
+требуется same-origin (Origin/Referer) или double-submit cookie mnema_csrf
+против X-CSRF-Token/hidden-поля csrf. Клиенты с X-API-Key/Bearer и запросы
+без авторизованной личности (open-режим) проходят как есть.
 """
+import itertools
 import os
 
 import pytest
@@ -19,7 +21,8 @@ os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")
 os.environ["LLM_BASE_URL"] = ""
 os.environ["ASR_BASE_URL"] = ""
 
-TOKEN = "sekrit-token"
+_users = itertools.count()
+USER_PW = "correct-passphrase-for-tests"
 
 
 @pytest.fixture()
@@ -39,8 +42,12 @@ def web(tmp_path, monkeypatch):
 
 
 def session(c, csrf=None):
-    """Сымитировать сессию оператора: cookie mnema_token (+ mnema_csrf)."""
-    c.cookies.set("mnema_token", TOKEN)
+    """Сымитировать сессию оператора: реальная учётка (admin) + cookie
+    mnema_session с живым токеном сессии (+ mnema_csrf)."""
+    from mnema.core import auth_service
+    user = auth_service.create_user(f"op{next(_users)}", USER_PW, "admin")
+    raw = auth_service.create_session(user.id)
+    c.cookies.set("mnema_session", raw)
     if csrf:
         c.cookies.set("mnema_csrf", csrf)
 

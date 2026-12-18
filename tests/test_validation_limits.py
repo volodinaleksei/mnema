@@ -265,8 +265,9 @@ def test_alert_clips_dedup_key_to_255(client):
         assert len(n.dedup_key) == 255
 
 
-def test_review_answer_clips_answered_by(client):
-    """answered_by (String(64)) без клипа давало DataError на Postgres."""
+def test_review_answer_ignores_client_supplied_answered_by(client):
+    """Аудит 12.2026: answered_by больше не берётся из тела запроса (подделать
+    нельзя) — только из личности запроса; в открытом режиме это «operator»."""
     from mnema.core.db import get_session
     from mnema.core.models import Job, ReviewRequest
     with get_session() as s:
@@ -282,7 +283,7 @@ def test_review_answer_clips_answered_by(client):
                           "answered_by": "W" * 200})
     assert r.status_code == 200
     with get_session() as s:
-        assert s.get(ReviewRequest, rid).answered_by == "W" * 64
+        assert s.get(ReviewRequest, rid).answered_by == "operator"
 
 
 def test_job_in_rejects_oversize_pwd(client):

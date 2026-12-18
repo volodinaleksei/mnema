@@ -1,8 +1,8 @@
-"""P3-2: rate-limit неудачных входов POST /auth/login.
+"""Rate-limit неудачных входов POST /auth/login (P3-2 + аудит 12.2026).
 
-Лимит — in-memory на процесс api: N неудач с одного IP за окно -> 429 с
-Retry-After; успешный вход сбрасывает счётчик; окно и лимит настраиваются
-AUTH_LOGIN_MAX_ATTEMPTS / AUTH_LOGIN_WINDOW_S.
+Лимит — in-memory на процесс api: N неудач с одного IP (и против одного
+имени) за окно -> 429 с Retry-After; успешный вход сбрасывает счётчики;
+окно и лимит настраиваются AUTH_LOGIN_MAX_ATTEMPTS / AUTH_LOGIN_WINDOW_S.
 """
 import os
 import threading
@@ -20,7 +20,8 @@ os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")
 os.environ["LLM_BASE_URL"] = ""
 os.environ["ASR_BASE_URL"] = ""
 
-TOKEN = "sekrit"
+USER = "boss"
+PW = "correct-passphrase-rl"
 
 
 @pytest.fixture()
@@ -34,7 +35,8 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setenv("ARCHIVE_DIR", str(tmp_path / "archive"))
     monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
-    monkeypatch.setenv("API_TOKEN", TOKEN)
+    from mnema.core import auth_service
+    auth_service.create_user(USER, PW, "admin")
     from fastapi.testclient import TestClient
     from mnema.api.main import app
     with TestClient(app) as c:
@@ -50,8 +52,9 @@ def clock(monkeypatch):
     return state
 
 
-def _login(c, token):
-    return c.post("/auth/login", data={"token": token},
+def _login(c, password, username=USER):
+    return c.post("/auth/login", data={"username": username,
+                                       "password": password},
                   follow_redirects=False)
 
 
@@ -64,10 +67,24 @@ def test_login_limit_blocks_after_max_failures(client, monkeypatch, clock):
     assert r.status_code == 429
     assert 1 <= int(r.headers["Retry-After"]) <= 300
     assert r.headers.get("cache-control") == "no-store"
-    # верный токен тоже не принимается, пока окно не истекло
-    r_ok = _login(client, TOKEN)
+    # верный пароль тоже не принимается, пока окно не истекло
+    r_ok = _login(client, PW)
     assert r_ok.status_code == 429
-    assert "mnema_token" not in r_ok.headers.get("set-cookie", "")
+    assert "mnema_session" not in r_ok.headers.get("set-cookie", "")
+
+
+def test_login_limit_keys_are_independent(client, monkeypatch, clock):
+    """Счётчики независимы по ключам: насыщенный u:boss не блокирует чужие
+    имена, а ключи ip: без меток свободны."""
+    monkeypatch.setenv("AUTH_LOGIN_MAX_ATTEMPTS", "2")
+    monkeypatch.setenv("AUTH_LOGIN_WINDOW_S", "300")
+    assert _login(client, "bad").status_code == 401
+    assert _login(client, "bad").status_code == 401
+    assert _login(client, "bad").status_code == 429
+    from mnema.api import auth as auth_mod
+    assert auth_mod._login_blocked([f"u:{USER}"]) is not None
+    assert auth_mod._login_blocked(["u:someone-else"]) is None
+    assert auth_mod._login_blocked(["ip:203.0.113.9"]) is None
 
 
 def test_login_limit_window_expires(client, monkeypatch, clock):
@@ -77,33 +94,32 @@ def test_login_limit_window_expires(client, monkeypatch, clock):
     assert _login(client, "bad").status_code == 401
     assert _login(client, "bad").status_code == 429
     clock["now"] += 61
-    r = _login(client, TOKEN)
+    r = _login(client, PW)
     assert r.status_code == 302
-    assert "mnema_token" in r.headers.get("set-cookie", "")
+    assert "mnema_session" in r.headers.get("set-cookie", "")
 
 
 def test_login_success_resets_failure_counter(client, monkeypatch, clock):
     monkeypatch.setenv("AUTH_LOGIN_MAX_ATTEMPTS", "2")
     monkeypatch.setenv("AUTH_LOGIN_WINDOW_S", "300")
     assert _login(client, "bad").status_code == 401
-    assert _login(client, TOKEN).status_code == 302
+    assert _login(client, PW).status_code == 302
     # счётчик сброшен: следующая ошибка — 401, а не 429
     assert _login(client, "bad").status_code == 401
-    assert _login(client, TOKEN).status_code == 302
+    assert _login(client, PW).status_code == 302
 
 
-def test_login_limit_is_per_ip(client, monkeypatch, clock):
-    from fastapi.testclient import TestClient
-    from mnema.api.main import app
+def test_login_limit_counters_are_isolated_by_key(client, monkeypatch, clock):
+    """Счётчики ключей независимы: насыщенный ip/u текущего теста не
+    блокирует чужие ключи."""
     monkeypatch.setenv("AUTH_LOGIN_MAX_ATTEMPTS", "2")
     monkeypatch.setenv("AUTH_LOGIN_WINDOW_S", "300")
-    other = TestClient(app, client=("203.0.113.9", 50000))
     assert _login(client, "bad").status_code == 401
     assert _login(client, "bad").status_code == 401
     assert _login(client, "bad").status_code == 429
-    # другой IP не заблокирован своим лимитом
-    assert _login(other, "bad").status_code == 401
-    assert _login(other, TOKEN).status_code == 302
+    from mnema.api import auth as auth_mod
+    assert auth_mod._login_blocked(["ip:203.0.113.9"]) is None
+    assert auth_mod._login_blocked([f"u:{USER}-other"]) is None
 
 
 def test_login_limit_disabled_with_zero_attempts(client, monkeypatch, clock):
@@ -121,7 +137,7 @@ def test_login_limiter_is_thread_safe(monkeypatch):
     def worker():
         try:
             for _ in range(50):
-                auth._record_login_failure("10.0.0.1")
+                auth._record_login_failure(["ip:10.0.0.1"])
         except Exception as exc:  # noqa: BLE001 — тест фиксирует любую ошибку
             errors.append(exc)
 
@@ -131,20 +147,20 @@ def test_login_limiter_is_thread_safe(monkeypatch):
     for t in threads:
         t.join(timeout=10)
     assert errors == []
-    assert auth._login_retry_after("10.0.0.1") is not None
+    assert auth._login_blocked(["ip:10.0.0.1"]) is not None
     # метки не копятся сверх лимита (память не растёт при упорном брутфорсе)
-    assert len(auth._login_failures["10.0.0.1"]) <= 5
+    assert len(auth._login_failures["ip:10.0.0.1"]) <= 5
 
 
-def test_login_limiter_prunes_expired_ips(clock, monkeypatch):
+def test_login_limiter_prunes_expired_keys(clock, monkeypatch):
     from mnema.api import auth
     monkeypatch.setenv("AUTH_LOGIN_MAX_ATTEMPTS", "3")
     monkeypatch.setenv("AUTH_LOGIN_WINDOW_S", "60")
     for i in range(100):
-        auth._record_login_failure(f"10.0.1.{i}")
+        auth._record_login_failure([f"ip:10.0.1.{i}"])
     assert len(auth._login_failures) == 100
     clock["now"] += 61
-    auth._login_retry_after("10.0.1.0")
+    assert auth._login_blocked(["ip:10.0.1.0"]) is None
     assert auth._login_failures == {}
 
 

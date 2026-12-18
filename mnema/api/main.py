@@ -2,9 +2,10 @@
 
 Аудит 12.2026: main.py был «божественным модулем» на 2200+ строк (82 маршрута,
 122 функции). Здесь — только сборка app: lifespan, middlewares (периметр
-API_TOKEN + CSRF), OpenAPI, статика и include роутеров. Роутеры по доменам:
+auth: пользовательские сессии + машинный API_TOKEN + роли, CSRF), OpenAPI,
+статика и include роутеров. Роутеры по доменам:
 
-  auth, health, jobs, confirm_end, vnc, protocols, planer, mail,
+  auth, users, health, jobs, confirm_end, vnc, protocols, planer, mail,
   settings_api, reviews, voices, uploads, web_ui; общие хелперы — common.py,
   раздача файлов с Range — media.py.
 
@@ -23,11 +24,12 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ..core import registry, settings
+from ..core import auth_service, registry, settings
 from ..core.db import Base, get_engine
 from ..core.log_setup import install_access_log_redaction, setup_logging
 from ..core.planer_sync import PlanerError
-from .common import (CSRF_COOKIE, csrf_match, request_scheme, same_origin,
+from .common import (CSRF_COOKIE, SESSION_COOKIE, csrf_match, request_scheme,
+                     same_origin, token_ok,
                      human_duration,  # noqa: F401 — совместимость импортов тестов
                      human_size,  # noqa: F401
                      sidebar_counts as _sidebar_counts,  # noqa: F401
@@ -35,7 +37,7 @@ from .common import (CSRF_COOKIE, csrf_match, request_scheme, same_origin,
                      stats_text, templates, log)
 from .voices import sample_max_bytes  # noqa: F401 — совместимость импортов тестов
 from . import (auth, confirm_end, health, jobs, mail, planer, protocols,
-               reviews, settings_api, ui_ai, uploads, vnc, voices, web_ui)
+               reviews, settings_api, ui_ai, uploads, users, vnc, voices, web_ui)
 
 log_child = setup_logging("api")  # noqa: F401 — историческое имя модуля логов
 # P2-5: токен confirm-end не должен утекать в access-log (json-file на хосте).
@@ -81,6 +83,9 @@ async def _lifespan(_app: FastAPI):
     _alembic_upgrade_head()
     engine = get_engine()
     Base.metadata.create_all(engine)  # для SQLite-старта; дальше Alembic
+    # первый админ из env, пока таблица users пуста (ошибка — валит старт:
+    # без админа защищённый UI бесполезен, тихий пропуск это скрыл бы)
+    auth_service.bootstrap_admin()
     try:
         from ..core.scheduler import start_default_jobs
         start_default_jobs()
@@ -118,6 +123,7 @@ app = FastAPI(title="Mnema", version="0.1.0", lifespan=_lifespan)
 
 # --- роутеры по доменам ------------------------------------------------------
 app.include_router(auth.router)
+app.include_router(users.router)
 app.include_router(health.router)
 app.include_router(jobs.router)
 app.include_router(confirm_end.router)
@@ -152,9 +158,9 @@ async def http_exception_html_404(request: Request, exc: StarletteHTTPException)
 
 def _custom_openapi():
     """P1-4: security scheme в OpenAPI — без него Swagger/ReDoc не показывают,
-    что при заданном API_TOKEN маршруты требуют ключ (middleware несёт
-    спецификацию). Требование opt-in: ключ нужен только когда API_TOKEN
-    непуст; изъятия — AUTH_EXEMPT_PREFIXES."""
+    что при включённой авторизации маршруты требуют ключ (middleware несёт
+    спецификацию). Требование opt-in: доступ закрывается, когда задан API_TOKEN
+    или есть хотя бы один пользователь; изъятия — AUTH_EXEMPT_PREFIXES."""
     if app.openapi_schema:
         return app.openapi_schema
     from fastapi.openapi.utils import get_openapi
@@ -162,17 +168,19 @@ def _custom_openapi():
     schema.setdefault("components", {})["securitySchemes"] = {
         "ApiKeyAuth": {
             "type": "apiKey", "in": "header", "name": "X-API-Key",
-            "description": "Значение API_TOKEN сервера. Opt-in: требуется, "
-                           "только когда API_TOKEN установлен; изъятия: "
+            "description": "Машинный ключ (значение API_TOKEN сервера). Для "
+                           "людей — вход /auth/login. Opt-in: требуется, "
+                           "только когда авторизация включена; изъятия: "
                            "/health, /static/, /auth/, /confirm-end/.",
         },
         "BearerAuth": {
             "type": "http", "scheme": "bearer",
-            "description": "Тот же API_TOKEN как Bearer-token.",
+            "description": "Тот же машинный API_TOKEN как Bearer-token.",
         },
         "CookieAuth": {
-            "type": "apiKey", "in": "cookie", "name": "mnema_token",
-            "description": "Ставит POST /auth/login с token в форме (30 дней).",
+            "type": "apiKey", "in": "cookie", "name": SESSION_COOKIE,
+            "description": "Сессия пользователя: ставит POST /auth/login после "
+                           "ввода логина/пароля (TTL USER_SESSION_TTL_DAYS).",
         },
     }
     schema["security"] = [{"ApiKeyAuth": []}, {"BearerAuth": []},
@@ -184,20 +192,78 @@ def _custom_openapi():
 app.openapi = _custom_openapi
 
 
-# ---------------------------------------------------------- P1-4: периметр auth
-# API_TOKEN пуст (default) — auth выключен. Как только поставлен — все марш-
-# руты требуют X-API-Key (или Bearer, или cookie mnema_token из /auth/login).
-# Изъятия: /health (compose-healthcheck не знает token), /static, /auth/
+# ВАЖНО про порядок: определёна ДО периметра auth — Starlette оборачивает
+# слои в порядке определения (последний — внешний), значит csrf работает
+# ВНУТРИ auth_middleware и застывает уже выставленный request.state.user_id.
+# --- CSRF: защита браузерной сессии (cookie mnema_session) --------------------
+# Угроза (аудит 12.2026): cross-site форма/подзапрос с cookie оператора —
+# POST /presets/add, /jobs/create, /jobs/{id}/delete|rename|leave|rerun-llm,
+# /jobs/import-ics и cookie-auth вызовы /api/* не проверяли CSRF (в отличие
+# от /settings). SameSite=Lax уже не отправляет cookie на cross-site POST;
+# для запросов, несущих mnema_session (сессия вошедшего), дополнительно
+# требуем same-origin (браузер шлёт Origin на любом POST) или double-submit
+# cookie mnema_csrf против hidden-поля/заголовка X-CSRF-Token.
+# Не браузерная сессия — проходит без CSRF: запросы без mnema_session (curl,
+# web-bot, open-режим) и клиенты с явным X-API-Key/Bearer в заголовке.
+@app.middleware("http")
+async def csrf_middleware(request: Request, call_next):
+    method = request.method.upper()
+    path = request.url.path
+    # CSRF значим только для браузерной сессии вошедшего (user_id проставлен
+    # middleware): в открытом режиме и у машинных ключей запросы проходят без
+    # double-submit (curl/web-bot см. комментарий выше).
+    if (method not in ("GET", "HEAD", "OPTIONS")
+            and not path.startswith(("/health", "/static/", "/auth/",
+                                     "/confirm-end/"))
+            and not request.headers.get("x-api-key")
+            and not request.headers.get("authorization", "").lower()
+                .startswith("bearer ")
+            and getattr(request.state, "user_id", None) is not None
+            and not same_origin(request)
+            and not csrf_match(request,
+                               request.headers.get("x-csrf-token", ""))):
+        # не same-origin: допускаем double-submit по заголовку X-CSRF-Token
+        # (JS в base.html добавляет его к fetch/htmx). Hidden-поле csrf
+        # проверяют сами form-роуты (common.csrf_ok): чтение form() здесь
+        # съело бы поток тела.
+        return JSONResponse(
+            {"detail": "CSRF: чужой origin; обновите страницу и повторите"},
+            status_code=403)
+    resp = await call_next(request)
+    # cookie нужен UI-JS (voices/reviews/upload шлют X-CSRF-Token из cookie);
+    # раздаём на GET/HEAD, если ещё нет — но не переопределяем cookie, которую
+    # уже выставил роут (напр. /settings: hidden-поле формы = её токен).
+    # httponly=False — иначе JS не прочитает.
+    if method in ("GET", "HEAD") and CSRF_COOKIE not in request.cookies \
+            and not path.startswith(("/health", "/static/")) \
+            and not any(h.startswith(f"{CSRF_COOKIE}=")
+                        for h in resp.headers.getlist("set-cookie")):
+        import secrets
+        resp.set_cookie(CSRF_COOKIE, secrets.token_urlsafe(32), httponly=False,
+                        samesite="lax",
+                        secure=(request_scheme(request) == "https"))
+    return resp
+
+
+# ---------------------------------------------------------- периметр auth
+# Авторизация включена, когда задан API_TOKEN ИЛИ в БД есть хоть один
+# пользователь (тогда вход идёт по логину/паролю). Машина: X-API-Key/Bearer с
+# API_TOKEN (полный доступ). Человек: cookie mnema_session (роль admin — всё;
+# operator — встречи/уточнения/голоса, но не настройки/пресеты/пользователи).
+# Изъятия: /health (compose-healthcheck не знает токен), /static, /auth/
 # (сам вход), /confirm-end/ (самодостаточный уникальный token в ссылке письма).
 AUTH_EXEMPT_PREFIXES = ("/health", "/static/", "/auth/", "/confirm-end/")
 
+# Пути, недоступные роли operator (гейт здесь, на границе — сами роуты
+# проверяют только csrf/валидацию): настройка системы, реестр пресетов,
+# учётки, интеграции и управление VNC-стеком.
+ADMIN_ONLY_PREFIXES = ("/settings", "/users", "/presets",
+                       "/api/settings", "/api/planer/",
+                       "/api/mail/test", "/api/mail/poll",
+                       "/api/vnc/setup/")
 
-def _token_ok(request: Request) -> bool:
-    # Аудит 12.2026: реализация в common.token_ok (используется и в /health)
-    from .common import token_ok
-    return token_ok(request)
-
-
+# внутренние ручки web-bot: доступны ТОЛЬКО машинным ключам (INTERNAL_API_TOKEN
+# либо API_TOKEN), но не пользовательским сессиям
 _INTERNAL_PATH_RE = re.compile(
     r"^/api/jobs/\d+/(?:join-info|events|status|finished|confirm-end)$"
     r"|^/api/alert$"
@@ -223,76 +289,92 @@ def _internal_token_ok(request: Request) -> bool:
         expected.encode("utf-8", "replace")))
 
 
+async def _resolve_session(request: Request):
+    """Сессия из cookie mnema_session -> User (вне event loop: SQLite)."""
+    raw = request.cookies.get(SESSION_COOKIE, "")
+    if not raw:
+        return None
+    return await run_in_threadpool(auth_service.resolve_session, raw)
+
+
 @app.middleware("http")
 async def api_token_middleware(request: Request, call_next):
-    token_set = bool(os.environ.get("API_TOKEN", "").strip())
+    """Периметр и роли. request.state.actor/user_id/role — кто действует
+    (пустой actor = аноним в защищённом режиме)."""
     path = request.url.path
     is_internal = bool(_INTERNAL_PATH_RE.match(path))
-    if is_internal and _internal_token_configured():
-        if not _internal_token_ok(request):
-            return JSONResponse(
-                {"detail": "недоступно: требуется internal X-API-Key"},
-                status_code=401)
-    elif token_set and not path.startswith(AUTH_EXEMPT_PREFIXES) \
-            and not _token_ok(request):
-        if path.startswith("/api/") or request.method != "GET":
-            return JSONResponse({"detail": "недоступно: требуется X-API-Key"},
-                                status_code=401)
-        # HTML-навигация (GET) — на страницу входа (ставит cookie одним визитом)
-        return RedirectResponse("/auth/login", status_code=302)
+    token_set = bool(os.environ.get("API_TOKEN", "").strip())
+    internal_set = _internal_token_configured()
+    auth_on = token_set or await run_in_threadpool(auth_service.user_exists)
+    request.state.auth_on = auth_on
+    if path.startswith("/static/"):
+        # статика не несёт секретов и не резолвит личность вообще
+        return await call_next(request)
+    if is_internal:
+        if not (internal_set or token_set):
+            # машинных ключей в системе нет: как и раньше — открыто (иначе
+            # заведённый пользователь «закрыл» бы web-bot'у конвейер)
+            request.state.actor = "operator"
+            request.state.role = "admin"
+        else:
+            # внутренние ручки web-bot — только машинными ключами: при заданном
+            # INTERNAL_API_TOKEN UI-токен их не открывает (как раньше);
+            # сессионный вход человека не открывает вовсе (join-info = пароли
+            # Zoom, смена статусов конвейера)
+            if internal_set and _internal_token_ok(request):
+                request.state.actor = "internal"
+                request.state.role = "admin"
+            elif not internal_set and token_set and token_ok(request):
+                request.state.actor = "token"
+                request.state.role = "admin"
+            else:
+                return JSONResponse(
+                    {"detail": "недоступно: требуется internal X-API-Key"},
+                    status_code=401)
+    elif not path.startswith(AUTH_EXEMPT_PREFIXES):
+        if not auth_on:
+            # открытый режим (ни токена, ни учётных записей): всё открыто
+            request.state.actor = "operator"
+            request.state.role = "admin"
+        elif token_set and token_ok(request):
+            request.state.actor = "token"
+            request.state.role = "admin"
+        else:
+            user = await _resolve_session(request)
+            if user is None:
+                if path.startswith("/api/") or request.method != "GET":
+                    return JSONResponse(
+                        {"detail": "недоступно: требуется вход или "
+                                   "X-API-Key"}, status_code=401)
+                # HTML-навигация (GET) — на страницу входа
+                return RedirectResponse("/auth/login", status_code=302)
+            request.state.actor = user.username
+            request.state.user_id = user.id
+            request.state.role = user.role
+            if user.role != "admin" \
+                    and path.startswith(ADMIN_ONLY_PREFIXES):
+                return JSONResponse(
+                    {"detail": "недоступно: требуется администратор"},
+                    status_code=403)
+    else:
+        # изъятые пути (/health, /auth/, /confirm-end/): auth не требуется,
+        # но личность резолвится best-effort — её читают /health (полный
+        # ответ), /auth/profile и лимитер
+        if not auth_on:
+            request.state.actor = "operator"
+            request.state.role = "admin"
+        elif token_set and token_ok(request):
+            request.state.actor = "token"
+            request.state.role = "admin"
+        else:
+            user = await _resolve_session(request)
+            if user is not None:
+                request.state.actor = user.username
+                request.state.user_id = user.id
+                request.state.role = user.role
     # UI-настройки читаются на границе запроса; get() внутри роутов БД не трогает
     await run_in_threadpool(settings.refresh_if_stale)
     return await call_next(request)
-
-
-# --- CSRF: защита браузерной сессии (cookie mnema_token) ---------------------
-# Угроза (аудит 12.2026): cross-site форма/подзапрос с cookie оператора —
-# POST /presets/add, /jobs/create, /jobs/{id}/delete|rename|leave|rerun-llm,
-# /jobs/import-ics и cookie-auth вызовы /api/* не проверяли CSRF (в отличие
-# от /settings). SameSite=Lax уже не отправляет cookie на cross-site POST;
-# для запросов, несущих mnema_token (сессия оператора), дополнительно требуем
-# same-origin (браузер шлёт Origin на любом POST) или double-submit
-# cookie mnema_csrf против hidden-поля/заголовка X-CSRF-Token.
-# Не браузерная сессия — проходит без CSRF: запросы без mnema_token (curl,
-# web-bot, open-режим) и клиенты с явным X-API-Key/Bearer в заголовке.
-@app.middleware("http")
-async def csrf_middleware(request: Request, call_next):
-    method = request.method.upper()
-    path = request.url.path
-    # ВАЖНО: проверка должна быть ДО call_next. Иначе роутер успевает
-    # создать/удалить встречу, остановить запись или изменить настройки,
-    # а 403 только маскирует уже выполненное действие.
-    auth_header = request.headers.get("authorization", "")
-    if (method not in ("GET", "HEAD", "OPTIONS")
-            and not path.startswith(("/health", "/static/", "/auth/",
-                                     "/confirm-end/"))
-            and not request.headers.get("x-api-key")
-            and not auth_header.lower().startswith("bearer ")
-            and request.cookies.get("mnema_token")
-            and not same_origin(request)
-            and not csrf_match(request,
-                               request.headers.get("x-csrf-token", ""))):
-        # не same-origin: допускаем double-submit по заголовку X-CSRF-Token
-        # (JS в base.html добавляет его к fetch/htmx). Hidden-поле csrf
-        # проверяют сами form-роуты (common.csrf_ok): чтение form() здесь
-        # съело бы поток тела.
-        return JSONResponse(
-            {"detail": "CSRF: чужой origin; обновите страницу и повторите"},
-            status_code=403)
-    resp = await call_next(request)
-    # cookie нужен UI-JS (voices/reviews/upload шлют X-CSRF-Token из cookie);
-    # раздаём на GET/HEAD, если ещё нет — но не переопределяем cookie, которую
-    # уже выставил роут (напр. /settings: hidden-поле формы = её токен).
-    # httponly=False — иначе JS не прочитает.
-    if method in ("GET", "HEAD") and CSRF_COOKIE not in request.cookies \
-            and not path.startswith(("/health", "/static/")) \
-            and not any(h.startswith(f"{CSRF_COOKIE}=")
-                        for h in resp.headers.getlist("set-cookie")):
-        import secrets
-        resp.set_cookie(CSRF_COOKIE, secrets.token_urlsafe(32), httponly=False,
-                        samesite="lax",
-                        secure=(request_scheme(request) == "https"))
-    return resp
 
 
 # POST чанка архива — единственное изъятие request_size_guard: ручка сама

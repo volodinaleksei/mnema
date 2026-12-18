@@ -177,14 +177,16 @@ def test_settings_api_requires_token_when_configured(client, monkeypatch):
     assert r.status_code == 200
 
 
-def test_settings_actor_does_not_embed_token_hash(monkeypatch):
+def test_settings_actor_falls_back_operator_never_token(monkeypatch):
+    """actor — имя вошедшего (или «operator»), а не IP; секрет никогда не
+    попадает в значение (аудит 12.2026: раньше был «IP/operator»)."""
     from starlette.requests import Request
     from mnema.api.common import settings_actor
     monkeypatch.setenv("API_TOKEN", "super-secret")
     req = Request({"type": "http", "client": ("1.2.3.4", 1),
                    "headers": [], "method": "GET", "path": "/"})
     actor = settings_actor(req)
-    assert actor == "1.2.3.4/operator"
+    assert actor == "operator"
     assert "super-secret" not in actor
 
 

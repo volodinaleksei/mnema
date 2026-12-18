@@ -12,6 +12,7 @@ from .db import Base
 JOB_STATUSES = ("scheduled", "launching", "recording", "processing",
                 "awaiting_llm", "awaiting_review", "done", "failed",
                 "cancelled", "uploading")
+USER_ROLES = ("admin", "operator")
 SPEAKER_SOURCES = ("voiceprint", "unresolved", "multi_voice", "voice_mix",
                    "voice_skip")
 JOB_SOURCES = ("zoom", "upload", "split")
@@ -296,3 +297,42 @@ class PendingCommand(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     created_ts: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     pushed_ts: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class User(Base):
+    """Учётная запись человека (аудит 12.2026: вместо общего API_TOKEN).
+
+    password_hash — scrypt из stdlib в формате
+    ``scrypt$<n>$<r>$<p>$<salt-b64>$<hash-b64>``; сам пароль нигде не
+    хранится. Роль: admin — всё; operator — встречи/уточнения/голоса.
+    """
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    role: Mapped[str] = mapped_column(String(16), default="operator")  # admin|operator
+    password_hash: Mapped[str] = mapped_column(String(255), default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_ts: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    last_login_ts: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True)
+
+    sessions: Mapped[list["UserSession"]] = relationship(back_populates="user")
+
+
+class UserSession(Base):
+    """Активная сессия браузера: cookie несёт случайный токен, в БД — только
+    sha256(hex) от него: утечка дампа БД не даёт чужие сессии. Отзыв —
+    revoked_ts; смерть — expires_ts (абсолютный TTL, как старый 30-дневный
+    cookie, но отзываемый)."""
+    __tablename__ = "user_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    created_ts: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    expires_ts: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    revoked_ts: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True)
+
+    user: Mapped[User] = relationship(back_populates="sessions")

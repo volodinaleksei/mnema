@@ -12,6 +12,7 @@ from sqlalchemy import select
 from ..core.db import get_session
 from ..core.models import Job, Upload
 from ..core import uploads as uploads_svc
+from .common import actor_name
 from .media import ORIG_MIME, path_in_data_dir, serve_path as _serve_path
 
 router = APIRouter()
@@ -26,12 +27,13 @@ class UploadInit(BaseModel):
 
 
 @router.post("/api/uploads")
-def api_upload_init(body: UploadInit):
+def api_upload_init(body: UploadInit, request: Request):
     try:
         job, up = uploads_svc.create_upload(
             filename=body.filename, bytes_total=body.bytes_total,
             job_id=body.job_id, topic=body.topic or "",
-            meeting_date=body.meeting_date, note=body.note)
+            meeting_date=body.meeting_date, note=body.note,
+            created_by=actor_name(request))
     except (OverflowError,) as e:
         raise HTTPException(413, str(e))
     except KeyError:

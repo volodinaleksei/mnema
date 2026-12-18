@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Пользователи — Mnema{% endblock %}
+{% block content %}
+<div class="page-head"><h2>Пользователи</h2></div>
+
+{% if errors %}
+<div class="card" style="border-color:var(--err)">
+  {% for e in errors %}<p class="muted" style="color:var(--err)">{{ e }}</p>{% endfor %}
+</div>
+{% endif %}
+
+<div class="card">
+  <h3>Создать пользователя</h3>
+  <form method="post" action="/users/create" style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:center">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input name="username" placeholder="Имя входа (латиница, цифры, . - _)" required>
+    <select name="role"><option value="operator">оператор</option><option value="admin">администратор</option></select>
+    <input type="password" name="password" placeholder="Пароль" autocomplete="new-password" required>
+    <button class="primary" type="submit">Создать</button>
+  </form>
+  <p class="muted">Оператор: встречи, уточнения, протоколы. Администратор: плюс настройки,
+    пресеты и эта страница. Свой пароль меняется в разделе «Пароль» (ссылка внизу слева).
+    Смена/сброс пароля отзывают все живые сессии пользователя.</p>
+</div>
+
+<div class="table-wrap">
+<table>
+<tr><th>№</th><th>Имя входа</th><th>Роль</th><th>Состояние</th>
+    <th>Создан</th><th>Последний вход</th><th>Действия</th></tr>
+{% for u in users %}
+<tr>
+  <td>{{ u.id }}</td>
+  <td>{{ u.username }}{% if u.id == me_id %} <span class="badge done">вы</span>{% endif %}</td>
+  <td>
+    <form method="post" action="/users/{{ u.id }}/role" style="display:flex;gap:.4rem">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <select name="role" {% if u.id == me_id %}disabled title="Нельзя менять собственную роль"{% endif %}>
+        <option value="operator" {{ 'selected' if u.role == 'operator' }}>оператор</option>
+        <option value="admin" {{ 'selected' if u.role == 'admin' }}>администратор</option>
+      </select>
+      <button type="submit" {% if u.id == me_id %}disabled{% endif %}>Применить</button>
+    </form>
+  </td>
+  <td>{{ 'Активен' if u.is_active else 'Заблокирован' }}</td>
+  <td>{{ u.created_ts|msk }}</td>
+  <td>{{ u.last_login_ts|msk if u.last_login_ts else '—' }}</td>
+  <td class="actions-cell">
+    <form method="post" action="/users/{{ u.id }}/active">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="active" value="{{ 0 if u.is_active else 1 }}">
+      <button type="button" class="danger"
+        onclick="if(confirm('{{ 'Разблокировать' if not u.is_active else 'Заблокировать' }} {{ u.username }}?')) this.form.submit()">
+        {{ 'Разблокировать' if not u.is_active else 'Заблокировать' }}</button>
+    </form>
+    <form method="post" action="/users/{{ u.id }}/password" style="display:flex;gap:.4rem;margin-top:.4rem">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="password" name="password" placeholder="Новый пароль" autocomplete="new-password" required>
+      <button type="submit">Сбросить пароль</button>
+    </form>
+  </td>
+</tr>
+{% endfor %}
+</table>
+</div>
+{% endblock %}

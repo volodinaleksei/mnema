@@ -92,21 +92,27 @@ def test_csrf_cookie_not_secure_without_trust(web, monkeypatch):
 
 
 def test_auth_cookie_secure_behind_trusted_proxy(web, monkeypatch):
-    monkeypatch.setenv("API_TOKEN", "sekrit")
+    from mnema.core import auth_service
+    auth_service.create_user("boss", "correct-horse-battery-sh", "admin")
+    monkeypatch.delenv("API_TOKEN", raising=False)
     monkeypatch.setenv("TRUST_PROXY_HEADERS", "1")
-    r = web.post("/auth/login", data={"token": "sekrit"},
+    r = web.post("/auth/login",
+                 data={"username": "boss", "password": "correct-horse-battery-sh"},
                  headers={"X-Forwarded-Proto": "https"},
                  follow_redirects=False)
     cookie = r.headers.get("set-cookie", "")
     assert r.status_code == 302
-    assert "mnema_token=sekrit" in cookie
+    assert "mnema_session=" in cookie
     assert "secure" in cookie.lower()
 
 
 def test_auth_cookie_not_secure_when_forwarded_ignored(web, monkeypatch):
-    monkeypatch.setenv("API_TOKEN", "sekrit")
+    from mnema.core import auth_service
+    auth_service.create_user("boss", "correct-horse-battery-sh", "admin")
+    monkeypatch.delenv("API_TOKEN", raising=False)
     monkeypatch.delenv("TRUST_PROXY_HEADERS", raising=False)
-    r = web.post("/auth/login", data={"token": "sekrit"},
+    r = web.post("/auth/login",
+                 data={"username": "boss", "password": "correct-horse-battery-sh"},
                  headers={"X-Forwarded-Proto": "https"},
                  follow_redirects=False)
     assert "secure" not in r.headers.get("set-cookie", "").lower()

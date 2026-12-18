@@ -1,7 +1,7 @@
 # Mnema — описание API
 
 REST API сервиса `api` (FastAPI). Маршруты разнесены по доменным роутерам
-(`mnema/api/{jobs,web_ui,voices,reviews,settings_api,uploads,confirm_end,vnc,protocols,planer,mail,health,auth}.py`);
+(`mnema/api/{jobs,web_ui,voices,reviews,settings_api,uploads,confirm_end,vnc,protocols,planer,mail,health,auth,users}.py`);
 сборка app (lifespan, middlewares периметра/CSRF, OpenAPI, статика) — `mnema/api/main.py`.
 
 Запуск: `python -m mnema.api.main` (uvicorn, `0.0.0.0:8000`).
@@ -31,11 +31,12 @@ REST API сервиса `api` (FastAPI). Маршруты разнесены п�
   в RAM до валидации — аудит 12.2026). Изъятие — только чанк архива
   `POST /api/uploads/{uid}/chunk` (собственный потоковый лимит; аудиту
   12.2026: init/finalize/cancel остаются под общей гардой).
-- CSRF (12.2026): значим только для запросов с cookie-сессией `mnema_token`
-  (браузер UI) — требуется same-origin (`Origin`/`Referer`) или заголовок
-  `X-CSRF-Token` против cookie `mnema_csrf` (double-submit). Проверка идёт
-  **до** выполнения handler: при `403` действие уже не выполняется. Клиенты
-  с `X-API-Key`/`Bearer` и запросы без cookie сессии — без CSRF-проверки.
+- CSRF (12.2026): значим только для запросов с живой пользовательской
+  сессией `mnema_session` (браузер UI) — требуется same-origin
+  (`Origin`/`Referer`) или заголовок `X-CSRF-Token` против cookie `mnema_csrf`
+  (double-submit). Проверка идёт **до** выполнения handler: при `403` действие
+  уже не выполняется. Клиенты с `X-API-Key`/`Bearer` и запросы без сессии
+  (curl, web-bot, открытый режим) — без CSRF-проверки.
   Страницы UI отдаются с `Referrer-Policy: same-origin` (не `no-referrer`):
   при `no-referrer` Chromium шлёт `Origin: null` на обычный form POST, и
   формы из браузера получали бы `403 CSRF: чужой origin`. На внешние сайты
@@ -45,49 +46,98 @@ REST API сервиса `api` (FastAPI). Маршруты разнесены п�
   в UI много inline-JS). На HTTPS (или при `TRUST_PROXY_HEADERS=1` и
   `X-Forwarded-Proto: https`) добавляется
   `Strict-Transport-Security: max-age=15552000; includeSubDomains`, а cookie
-  `mnema_token`/`mnema_csrf` получают `Secure`. На http HSTS не выставляется,
+  `mnema_session`/`mnema_csrf` получают `Secure`. На http HSTS не выставляется,
   чтобы не сломать локальную разработку.
-- Если на сервере задан `API_TOKEN` — все маршруты (кроме изъятий) требуют
-  ключ; см. «Авторизация». В Swagger UI (`/docs`) ключ вводится через
+- Периметр включён, когда задан `API_TOKEN` **или** заведена хотя бы одна
+  учётная запись; все маршруты (кроме изъятий) требуют ключ/вход; см.
+  «Авторизация и роли». В Swagger UI (`/docs`) ключ вводится через
   Authorize (ApiKeyAuth / Bearer / cookie).
 
-## Авторизация (API_TOKEN)
+## Авторизация и роли (аудит-раунд 12.2026)
 
-Периметр включается опционально: пока `API_TOKEN` пуст (default) — доступ без
-ключа. Как только переменная установлена, middleware требует токен на всех
-маршрутах, кроме изъятий: `/health` (compose-healthcheck не знает токен),
-`/static/`, `/auth/` (сам вход), `/confirm-end/` (самодостаточный уникальный
-токен в ссылке письма).
+Раньше «авторизация» = один общий секрет `API_TOKEN`, который клался в cookie
+браузера целиком. Теперь люди входят **логином и паролем**, а `API_TOKEN`
+остался машинным ключом. Периметр включён, когда `API_TOKEN` непуст ИЛИ в БД
+есть хотя бы одна учётная запись (`users`); в открытом режиме (пусто и пусто)
+доступ открыт без проверок, а действие приписывается актору `operator`.
 
-Способы передать токен (равнозначны, значение — `API_TOKEN` сервера):
+Способы аутентификации (обработчик middleware — `api_token_middleware` в
+`mnema/api/main.py`, личность — `request.state.actor/user_id/role`):
 
-| Способ | Формат |
-|---|---|
-| Заголовок | `X-API-Key: <token>` |
-| Заголовок | `Authorization: Bearer <token>` |
-| Cookie | `mnema_token=<token>` (ставит `POST /auth/login`, 30 дней, httponly) |
+| Кто | Как | Права |
+|---|---|---|
+| Машина (web-bot, curl, deploy-guard) | `X-API-Key: <API_TOKEN>` или `Authorization: Bearer <API_TOKEN>` | полный доступ (actor `token`) |
+| Машина, внутренние ручки | `X-API-Key: <INTERNAL_API_TOKEN>` | только внутренние пути (actor `internal`) |
+| Человек | cookie `mnema_session=<случайный токен сессии>` после `POST /auth/login` | по роли: `admin` / `operator` |
 
-Без ключа:
-- `/api/*` и не-GET запросы → `401` `{"detail": "недоступно: требуется X-API-Key"}`;
-- GET HTML-навигация → `302` на `/auth/login`.
+- Токен сессии — 48 случайных байт; в БД хранится только его sha256
+  (`user_sessions.token_hash`), поэтому дамп БД не выдаёт чужие сессии. Срок —
+  `USER_SESSION_TTL_DAYS` (default 30, абсолютный, без продления), отзыв —
+  logout/блокировка/смена пароля. Пароли — scrypt
+  (`scrypt$N$r$p$salt$hash`, n=32768), не короче `USER_PASSWORD_MIN_LEN`
+  (default 12).
+- Без личности: `/api/*` и не-GET → `401`; GET HTML-навигация → `302` на
+  `/auth/login`.
+- Роль `operator` не получает: `/settings*`, `/api/settings*`, `/users*`,
+  `/presets*` (управление пресетами), `/api/planer/*`, `/api/mail/test`,
+  `/api/mail/poll`, `/api/vnc/setup/*` → `403` на границе. Встречи, уточнения,
+  протоколы, загрузки и реестр голосов — доступны.
+- Внутренние ручки web-bot (`/api/jobs/{id}/join-info|events|status|finished|
+  confirm-end`, `/api/alert`, `/api/internal/ui-ai/*`) пользовательской
+  сессией НЕ открываются: при заданном `INTERNAL_API_TOKEN` — только он; при
+  незаданном — `API_TOKEN`; если обоих нет (открытый режим) — открыто.
+- `actor`/`created_by`/`answered_by` больше не фиктивные: имя вошедшего
+  пользователя, либо `token` (машина), либо `operator` (открытый режим).
+  Поле `answered_by` в теле `POST /api/reviews/{rid}` игнорируется — берётся
+  из личности запроса.
 
-### `GET /auth/login` и `POST /auth/login`
+### `GET /auth/login`, `POST /auth/login`
 
-`GET` отдаёт форму входа (токен в query string не принимается — он попадал
-бы в access-логи/историю/Referer). `POST` с полем `token` проверяет токен,
-ставит cookie `mnema_token` и редиректит на `/`. Неверный/пустой токен →
-`401` с формой ввода. При пустом `API_TOKEN` — редирект на `/` без действий.
-Неудачные попытки ограничены по IP: после `AUTH_LOGIN_MAX_ATTEMPTS` (default
-`10`) за `AUTH_LOGIN_WINDOW_S` секунд (default `300`) вход отвечает `429`
-с `Retry-After` (без деталей; `0` попыток — лимит выключен). Успешный вход
-сбрасывает счётчик этого IP. Ответы входа отдаются с `Cache-Control: no-store` и
-`Referrer-Policy: no-referrer`. Защищённые эндпоинты, которые теперь требуют
-ключ при заданном `API_TOKEN`: в т.ч. `GET /api/jobs/{jid}/join-info` и
-`POST /api/alert` (web-bot и deploy guard передают `X-API-Key`).
-Дополнительно можно задать `INTERNAL_API_TOKEN`: тогда внутренние ручки
-web-bot (`/api/jobs/{id}/join-info|events|status|finished|confirm-end`,
-`/api/alert`, `/api/internal/ui-ai/decide|observe`) требуют именно его, а
-операторский `API_TOKEN` к ним доступа не даёт.
+`GET` отдаёт форму входа (логин+пароль; в query string значения не
+принимаются). `POST` с полями `username`/`password`: проверка пароля,
+регистрация сессии, `Set-Cookie: mnema_session` (httponly, SameSite=Lax,
+`Secure` на https) и `302` на `/`; ошибка — `401` с формой. При пустом
+API_TOKEN и пустой таблице users — редирект на `/` без действий.
+Неудачные попытки ограничены по IP и по имени аккаунта: после
+`AUTH_LOGIN_MAX_ATTEMPTS` (default `10`) за `AUTH_LOGIN_WINDOW_S` секунд
+(default `300`) — `429` с `Retry-After`. Успешный вход сбрасывает счётчики.
+Ответы входа — `Cache-Control: no-store`, `Referrer-Policy: no-referrer`.
+
+### `POST /auth/logout`
+
+Отзывает текущую сессию и снимает cookie; только same-origin (`403` иначе),
+редирект на `/auth/login`.
+
+### `GET /auth/profile`, `POST /auth/password`
+
+Страница и форма смены собственного пароля (поля `current`/`new`/`csrf`,
+double-submit). Текущий пароль обязателен; новый проходит политику длины.
+Смена отзывает ВСЕ сессии пользователя и подменяет cookie новой —
+редирект на `/auth/profile?ok=1`.
+
+### Bootstrap-админ
+
+`ADMIN_BOOTSTRAP_USER` + `ADMIN_BOOTSTRAP_PASSWORD` (оба обязательны для
+действия): при старте api, если таблица `users` пуста, создаётся админ. Ошибка
+конфигурации (короткий пароль) валит старт заметно. Если пользователи уже
+есть — bootstrap пропускается (лог).
+
+## Пользователи (`/users`)
+
+Управление учётками — только для роли `admin` (гейт на границе). Серверные
+формы с hidden-полем `csrf`; операторская часть UI (создание встреч и т. п.)
+живёт на своих страницах.
+
+| Маршрут | Тело формы | Поведение |
+|---|---|---|
+| `GET /users` | — | страница: список, форма создания, действия |
+| `POST /users/create` | `username`, `role` (`admin`/`operator`), `password`, `csrf` | `303`; `422` с текстом ошибки при неверном имени/коротком пароле/дубле |
+| `POST /users/{id}/role` | `role`, `csrf` | смена роли; собственную роль менять нельзя (`409`) |
+| `POST /users/{id}/active` | `active` (`0`/`1`), `csrf` | блокировка/разблокировка; себя — нельзя (`409`); блокировка гасит живые сессии |
+| `POST /users/{id}/password` | `password`, `csrf` | сброс пароля админом: все сессии цели отзываются, редирект на вход |
+
+Имя пользователя: `[a-z0-9][a-z0-9._-]{1,31}` (строчные латиница/цифры,
+`.` `-` `_`); пароли — см. политику выше.
 
 ## Статусы встречи (Job)
 
@@ -522,7 +572,7 @@ web-bot и отменой незавершённых загрузок (как ca
 `stale_error: true` — страница показывает «ошибка снята»; следующий опрос
 всё равно выполнится и запишет свежий результат.
 
-### `POST /api/mail/test`
+### `POST /api/mail/test` (только `admin`)
 
 Проверка подключения без чтения писем: логин + выбор папки.
 Ответ `{"ok": bool, "configured": bool, "detail": "..."}`; ошибка сети/логина
@@ -530,7 +580,7 @@ web-bot и отменой незавершённых загрузок (как ca
 сохраняется в `mail_state.json` и снимает ошибку прошлого опроса при успехе
 (см. `stale_error` в `/api/mail/status`).
 
-### `POST /api/mail/poll`
+### `POST /api/mail/poll` (только `admin`)
 
 Ручной опрос немедленно, без ожидания `MAIL_POLL_MIN`. Ответ — тот же счётчик,
 что в `last_result`, плюс `ok` и `error` (если опрос не удался).
@@ -611,7 +661,8 @@ UI показывает источник (`ui` | `env` | `default`) и моме�
 ### `GET /api/settings/audit?limit=50`
 
 История изменений: `key`, `old_value`, `new_value`, `actor`, `ts`. Значения
-секретов всегда `***`; actor — IP оператора (без хеша/фрагмента `API_TOKEN`).
+секретов всегда `***`; actor — имя вошедшего (или `token`/`operator`),
+IP и фрагменты `API_TOKEN` в него не попадают.
 
 ### `GET/POST /settings`, `POST /settings/reset`
 

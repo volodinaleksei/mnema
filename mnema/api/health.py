@@ -12,7 +12,7 @@ from ..core.capabilities import capability_status
 from ..core.db import get_engine, get_session
 from ..core.models import SessionHealth
 from ..core.queue import redis_url
-from .common import token_ok
+from .common import authenticated
 
 router = APIRouter()
 
@@ -58,10 +58,11 @@ def health(request: Request):
     Аудит 12.2026: capabilities БЕЗ синхронных probe (2×5 с на каждый
     healthcheck-интервал 30 с → api уходил в unhealthy при живой БД);
     свежий probe — GET /api/capabilities.
-    Аудит 12.2026 (периметр): при заданном API_TOKEN анонимный запрос получает
-    только status/queue (healthcheck compose не знает токен); capabilities и
-    состояние Zoom-сессии — по токену."""
-    full = token_ok(request)
+    Аудит 12.2026 (периметр): при включённой авторизации анонимный запрос
+    получает только status/queue (healthcheck compose не знает токен);
+    capabilities и состояние Zoom-сессии — только аутентифицированному
+    (машина-ключ или вошедший пользователь)."""
+    full = authenticated(request)
     caps = capability_status(probe=False)
     queue_ok, session_ok = _cached_dependencies()
     llm = caps["llm"]

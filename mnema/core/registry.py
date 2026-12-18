@@ -83,11 +83,31 @@ REGISTRY: tuple[Block, ...] = (
             "zoom_meeting_id, который уже жив (launching/recording)",
             if_empty="включено (0 = не проверять занятость комнаты)"),
         Key("API_TOKEN", DEFAULTED, "", secret=True,
-            readers="api", when="P1-4: периметр auth для /api/* и web-UI",
-            if_empty="auth выключен (доверенная сеть/reverse-proxy)",
-            comment="ключи: X-API-Key или Bearer; браузер — POST /auth/login "
-                    "с token в форме (cookie). /health, /confirm-end/*, "
-                    "/static всегда открыты"),
+            readers="api", when="P1-4: машинный ключ X-API-Key/Bearer "
+            "(web-bot, curl); периметр включён, когда задан ОН или есть "
+            "пользователи",
+            if_empty="машины не авторизуются заголовком (люди — логин/пароль)",
+            comment="в браузерные cookie больше не кладётся (аудит 12.2026: "
+                    "раньше сам токен жил в cookie 30 дней); люди входят "
+                    "через POST /auth/login, сессия — mnema_session. "
+                    "/health, /confirm-end/*, /static, /auth/ всегда открыты"),
+        Key("ADMIN_BOOTSTRAP_USER", DEFAULTED, "",
+            readers="api", when="имя первого админа; создаётся при старте, "
+            "пока таблица users пуста",
+            if_empty="bootstrap выключен (нужен API_TOKEN или другой способ "
+                     "завести админа)",
+            comment="пары USER+PASSWORD обязательны оба; смена требует "
+                    "чистого пересоздания (раз админов больше нет)"),
+        Key("ADMIN_BOOTSTRAP_PASSWORD", DEFAULTED, "", secret=True,
+            readers="api", when="пароль первого админа (bootstrap)",
+            if_empty="bootstrap выключен"),
+        Key("USER_PASSWORD_MIN_LEN", DEFAULTED, "12",
+            readers="api (auth)", when="минимальная длина пароля при "
+            "создании/смене/сбросе",
+            if_empty="12"),
+        Key("USER_SESSION_TTL_DAYS", DEFAULTED, "30",
+            readers="api (auth)", when="срок жизни cookie mnema_session",
+            if_empty="30 дней (абсолютный, без продления; отзыв — logout)"),
         Key("API_PUBLISH_BIND", DEFAULTED, "127.0.0.1:",
             readers="docker-compose", when="публикация api на хосте",
             if_empty="127.0.0.1 и когда ключ не задан, и когда значение явно "
@@ -103,11 +123,11 @@ REGISTRY: tuple[Block, ...] = (
             if_empty="используется общий API_TOKEN",
             comment="если задан, UI-токен не даёт доступ к внутренним ручкам"),
         Key("AUTH_LOGIN_MAX_ATTEMPTS", DEFAULTED, "10",
-            readers="api (auth)", when="P3-2: неудачных POST /auth/login с "
-            "одного IP за окно",
+            readers="api (auth)", when="P3-2: неудачных входов с одного IP "
+            "(и против одного имени) за окно",
             if_empty="10 (0 = лимит выключен)",
             comment="in-memory на процесс api; за reverse-proxy IP клиента "
-                    "совпадает с адресом прокси, т.е. лимит общий"),
+                    "совпадает с адресом прокси, т.е. IP-лимит общий"),
         Key("AUTH_LOGIN_WINDOW_S", DEFAULTED, "300",
             readers="api (auth)", when="P3-2: окно подсчёта неудачных входов",
             if_empty="300 s (<=0 трактуется как 300)"),

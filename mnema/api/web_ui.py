@@ -22,6 +22,7 @@ from ..core.tz import local_to_utc, to_local
 from ..core.zoom_link import link_valid
 from ..core import uploads as uploads_svc
 from ..core import vnc as vnc_svc
+from .common import actor_name as _actor_name
 from .common import templates, vnc_payload as _vnc_payload
 from .jobs import api_job_leave
 from .vnc import api_job_vnc
@@ -233,7 +234,8 @@ async def web_job_create(request: Request):
         # create_job — БД + APScheduler: вне event loop (см. web_preset_add)
         job = await run_in_threadpool(
             create_job, meeting_link=link, pwd=pwd, topic=topic,
-            start_at=start_at, end_at=end_at, created_by="web")
+            start_at=start_at, end_at=end_at,
+            created_by=_actor_name(request))
     except ValueError:
         return RedirectResponse("/jobs?error=end_before_start", status_code=303)
     return RedirectResponse(f"/jobs/{job.id}", status_code=303)

@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import datetime as dt
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import select
 
 from ..core.db import get_session
 from ..core.models import ReviewRequest, Segment, SessionEvent, VoiceProfile
 from ..core.validation import ANSWERED_BY_MAX, clip_str
+from .common import actor_name as _actor_name
 from .common import log
 
 router = APIRouter()
@@ -33,11 +34,10 @@ class ReviewAnswer(BaseModel):
     employee_id: int | None = None
     employee_name: str | None = None
     create_new: bool = False
-    answered_by: str | None = "web"
 
 
 @router.post("/api/reviews/{rid}")
-def api_answer_review(rid: int, body: ReviewAnswer):
+def api_answer_review(rid: int, body: ReviewAnswer, request: Request):
     """FT-28: ответ оператора; применяется ко всему кластеру."""
     from ..core.speaker import apply_review_answer
     with get_session() as s:
@@ -48,10 +48,11 @@ def api_answer_review(rid: int, body: ReviewAnswer):
         cluster = r.cluster_label
     try:
         # answered_by уходит в String(64): clip иначе длинное значение даёт
-        # DataError/500 (аудит 12.2026)
+        # DataError/500 (аудит 12.2026). Имя берётся из сессии/ключа, НЕ из
+        # тела запроса: оператор не может приписать ответ чужому
         name = apply_review_answer(
             rid, body.employee_id, body.employee_name, body.create_new,
-            clip_str(body.answered_by or "web", ANSWERED_BY_MAX,
+            clip_str(_actor_name(request), ANSWERED_BY_MAX,
                      field="review.answered_by"))
     except ValueError as e:
         # Пустое ФИО (P3-9): 400, а не 500 и не безымянный профиль.
@@ -75,7 +76,7 @@ def _enqueue_voice_enroll(job_id: int, cluster_label: str) -> None:
                     job_id, cluster_label, e)
 
 @router.delete("/api/reviews/{rid}/segments/{seg_id}")
-def api_exclude_review_segment(rid: int, seg_id: int):
+def api_exclude_review_segment(rid: int, seg_id: int, request: Request):
     """Удалить фрагмент из кластера: сегмент переносится в собственный
     подкластер и получает штучную pending review-request."""
     from ..core.pipeline import resume_after_reviews
@@ -100,7 +101,7 @@ def api_exclude_review_segment(rid: int, seg_id: int):
         review_closed = False
         if left is None:
             r.status = "superseded"
-            r.answered_by = "web"
+            r.answered_by = _actor_name(request)
             r.answered_ts = dt.datetime.now(dt.timezone.utc)
             review_closed = True
         dup = s.scalars(select(ReviewRequest).where(
@@ -117,7 +118,7 @@ def api_exclude_review_segment(rid: int, seg_id: int):
 
 
 @router.post("/api/reviews/{rid}/segments/{seg_id}/exclude")
-def api_exclude_segment_from_analysis(rid: int, seg_id: int):
+def api_exclude_segment_from_analysis(rid: int, seg_id: int, request: Request):
     """Исключить фрагмент из анализа полностью (два голоса/посторонние
     звуки): сегмент отмечается excluded и не попадает в стено/протокол.
     Если в кластере не осталось неисключённых фрагментов — review-request
@@ -142,7 +143,7 @@ def api_exclude_segment_from_analysis(rid: int, seg_id: int):
         cluster_closed = remaining is None
         if cluster_closed:
             r.status = "excluded"
-            r.answered_by = "web"
+            r.answered_by = _actor_name(request)
             r.answered_ts = dt.datetime.now(dt.timezone.utc)
         job_id = r.job_id
         s.commit()
@@ -151,7 +152,7 @@ def api_exclude_segment_from_analysis(rid: int, seg_id: int):
 
 
 @router.post("/api/reviews/{rid}/segments/{seg_id}/mix")
-def api_mark_segment_voice_mix(rid: int, seg_id: int):
+def api_mark_segment_voice_mix(rid: int, seg_id: int, request: Request):
     """Пометить фрагмент как микс двух голосов (перебивают друг друга):
     сегмент не распознаётся как отдельный голос (в embedding и имена не идёт),
     но остаётся в стено/протоколе с пометкой «два голоса». Если в кластере
@@ -183,7 +184,7 @@ def api_mark_segment_voice_mix(rid: int, seg_id: int):
         cluster_closed = waiting is None
         if cluster_closed:
             r.status = "mixed"
-            r.answered_by = "web"
+            r.answered_by = _actor_name(request)
             r.answered_ts = dt.datetime.now(dt.timezone.utc)
         job_id = r.job_id
         s.commit()
@@ -192,7 +193,7 @@ def api_mark_segment_voice_mix(rid: int, seg_id: int):
 
 
 @router.post("/api/reviews/{rid}/segments/{seg_id}/skip")
-def api_skip_segment_speaker(rid: int, seg_id: int):
+def api_skip_segment_speaker(rid: int, seg_id: int, request: Request):
     """Пропустить говорящего фрагмента: реплика остаётся в стено/протоколе
     без имени («Нет говорящего»), голос не распознаётся и в embedding не идёт.
     Если в кластере не осталось фрагментов, ждущих решения, — review
@@ -222,7 +223,7 @@ def api_skip_segment_speaker(rid: int, seg_id: int):
         cluster_closed = waiting is None
         if cluster_closed:
             r.status = "skipped"
-            r.answered_by = "web"
+            r.answered_by = _actor_name(request)
             r.answered_ts = dt.datetime.now(dt.timezone.utc)
         job_id = r.job_id
         s.commit()

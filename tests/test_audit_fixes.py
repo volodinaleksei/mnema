@@ -559,7 +559,7 @@ def test_auth_cookie_secure_only_on_https(client, monkeypatch):
     # https (TLS reverse-proxy) — cookie не утекает в plaintext
     from fastapi.testclient import TestClient
     from mnema.api.main import app
-    monkeypatch.delenv("API_TOKEN", raising=False)
+    monkeypatch.setenv("API_TOKEN", "sekrit")
     from mnema.core import auth_service
     auth_service.create_user("boss", "correct-passphrase-1", "admin")
     r_http = client.post("/auth/login",

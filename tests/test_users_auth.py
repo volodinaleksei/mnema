@@ -1,7 +1,7 @@
 """Интеграция авторизации: учётки, роли, сессии, честный actor (аудит 12.2026).
 
-API_TOKEN пуст — периметр включает наличие пользователей; машина ходит
-заголовком; человек — логином/паролем (cookie mnema_session).
+Периметр включает машинный ключ (API_TOKEN); люди входят логином/паролем
+(cookie mnema_session); в открытом режиме (ключей нет) учётки не заводятся.
 """
 import os
 
@@ -20,14 +20,13 @@ os.environ["ASR_BASE_URL"] = ""
 
 PW = "correct-horse-battery"
 PW2 = "second-correct-horse-9"
+TOKEN = "sekrit-machine"
 ORIGIN = {"Origin": "http://testserver"}
 CSRF = "csrf-token-for-tests"
 
 
 @pytest.fixture(autouse=True)
 def _clean_auth_env(monkeypatch):
-    monkeypatch.delenv("API_TOKEN", raising=False)
-    monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
     monkeypatch.delenv("ADMIN_BOOTSTRAP_USER", raising=False)
     monkeypatch.delenv("ADMIN_BOOTSTRAP_PASSWORD", raising=False)
     monkeypatch.delenv("USER_SESSION_TTL_DAYS", raising=False)
@@ -35,6 +34,7 @@ def _clean_auth_env(monkeypatch):
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
+    """Защищённый режим: машинный ключ API_TOKEN задан."""
     engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
                            connect_args={"check_same_thread": False})
     from mnema.core.db import Base, set_engine_for_test
@@ -44,6 +44,28 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setenv("ARCHIVE_DIR", str(tmp_path / "archive"))
     monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
+    monkeypatch.setenv("API_TOKEN", TOKEN)
+    monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
+    from fastapi.testclient import TestClient
+    from mnema.api.main import app
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.fixture()
+def open_client(tmp_path, monkeypatch):
+    """Открытый режим: ни одного машинного ключа."""
+    engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
+                           connect_args={"check_same_thread": False})
+    from mnema.core.db import Base, set_engine_for_test
+    import mnema.core.models  # noqa: F401
+    Base.metadata.create_all(engine)
+    set_engine_for_test(engine)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ARCHIVE_DIR", str(tmp_path / "archive"))
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
     from fastapi.testclient import TestClient
     from mnema.api.main import app
     with TestClient(app) as c:
@@ -64,45 +86,57 @@ def _login(c, username="boss", pw=PW):
     c.get("/")
 
 
-def _job_via_api(c, meeting_id="9814832999"):
-    r = c.post("/api/jobs", json={"meeting_id": meeting_id}, headers=ORIGIN)
+def _job_via_api(c, meeting_id="9814832999", **kw):
+    r = c.post("/api/jobs", json={"meeting_id": meeting_id},
+               headers=kw.get("headers", ORIGIN))
     assert r.status_code == 200, r.text
     return r.json()["id"]
 
 
-# ------------------------------------------------------- периметр и личность
-
-def test_open_mode_actor_is_operator(client):
-    """Ни токена, ни учётных записей: всё открыто, created_by — «operator»."""
-    jid = _job_via_api(client)
+def _job_created_by(jid) -> str:
     from mnema.core.db import get_session
     from mnema.core.models import Job
     with get_session() as s:
-        assert s.get(Job, jid).created_by == "operator"
+        return s.get(Job, jid).created_by
 
 
-def test_users_present_enables_perimeter(client):
-    _mkuser()
+# ------------------------------------------------------- периметр и личность
+
+def test_open_mode_all_open_actor_operator(open_client):
+    """Машинных ключей нет: всё открыто, created_by — «operator»."""
+    jid = _job_via_api(open_client)
+    assert _job_created_by(jid) == "operator"
+
+
+def test_open_mode_refuses_user_creation(open_client):
+    """Полу-режим «пользователи без машинного ключа» запрещён явно: 409."""
+    open_client.cookies.set("mnema_csrf", CSRF)
+    r = open_client.post("/users/create", data={
+        "username": "boss", "role": "admin", "password": PW, "csrf": CSRF},
+        headers=ORIGIN, follow_redirects=False)
+    assert r.status_code == 409
+    from mnema.core import auth_service
+    assert auth_service.get_user_by_name("boss") is None
+
+
+def test_machine_key_enables_perimeter(client):
+    """С ключом без учётных записей человек не войдёт, машина — да."""
     assert client.get("/api/jobs").status_code == 401
-    r = client.get("/", follow_redirects=False)
-    assert r.status_code == 302 and "/auth/login" in r.headers["location"]
+    r = client.get("/api/jobs", headers={"X-API-Key": TOKEN})
+    assert r.status_code == 200
 
 
 def test_login_grants_access_and_created_by_is_username(client):
     _mkuser()
     _login(client)
     jid = _job_via_api(client)
-    from mnema.core.db import get_session
-    from mnema.core.models import Job
-    with get_session() as s:
-        assert s.get(Job, jid).created_by == "boss"
+    assert _job_created_by(jid) == "boss"
 
 
-def test_login_password_never_in_cookie(client, monkeypatch):
-    monkeypatch.setenv("API_TOKEN", "sekrit-machine")
+def test_login_token_not_in_cookie(client):
     _mkuser()
     _login(client)
-    assert "sekrit-machine" not in str(client.cookies.items())
+    assert TOKEN not in str(client.cookies.items())
     assert client.get("/api/jobs").status_code == 200
 
 
@@ -126,34 +160,49 @@ def test_cross_origin_logout_rejected(client):
     assert r.status_code == 403
 
 
-def test_machine_token_full_access_without_users(client, monkeypatch):
-    monkeypatch.setenv("API_TOKEN", "sekrit-machine")
-    r = client.post("/api/jobs", json={"meeting_id": "9814832998"},
-                    headers={"X-API-Key": "sekrit-machine"})
-    assert r.status_code == 200
-    jid = r.json()["id"]
-    from mnema.core.db import get_session
-    from mnema.core.models import Job
-    with get_session() as s:
-        assert s.get(Job, jid).created_by == "token"
+def test_machine_created_by_token(client):
+    jid = client.post("/api/jobs", json={"meeting_id": "9814832998"},
+                      headers={"X-API-Key": TOKEN}).json()["id"]
+    assert _job_created_by(jid) == "token"
 
 
-def test_internal_endpoints_not_opened_by_session(client, monkeypatch):
+def test_internal_endpoints_not_opened_by_session(client):
     """Сессионный вход (даже админа) не открывает join-info: только ключ."""
-    monkeypatch.setenv("API_TOKEN", "sekrit-machine")
     _mkuser()
     _login(client)
     jid = _job_via_api(client, "9814832997")
     assert client.get(f"/api/jobs/{jid}/join-info").status_code == 401
     assert client.get(f"/api/jobs/{jid}/join-info",
-                      headers={"X-API-Key": "sekrit-machine"}).status_code == 200
+                      headers={"X-API-Key": TOKEN}).status_code == 200
+
+
+def test_internal_only_key_protects_human_routes(tmp_path, monkeypatch):
+    """Только INTERNAL_API_TOKEN: человек входит по сессии, X-API-Key людей
+    не авторизует (API_TOKEN пуст)."""
+    engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
+                           connect_args={"check_same_thread": False})
+    from mnema.core.db import Base, set_engine_for_test
+    import mnema.core.models  # noqa: F401
+    Base.metadata.create_all(engine)
+    set_engine_for_test(engine)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("API_TOKEN", "")
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "bot-only")
+    from fastapi.testclient import TestClient
+    from mnema.api.main import app
+    from mnema.core import auth_service
+    with TestClient(app) as c:
+        u = auth_service.create_user("boss", PW, "admin")
+        raw = auth_service.create_session(u.id)
+        c.cookies.set("mnema_session", raw)
+        assert c.get("/api/jobs").status_code == 200
 
 
 # ------------------------------------------------------------------ роли
 
 def test_operator_cannot_touch_admin_surfaces(client):
     _mkuser("worker", role="operator")
-    _login(client, "worker", pw=PW)
+    _login(client, "worker")
     assert client.get("/settings").status_code == 403
     assert client.get("/users").status_code == 403
     assert client.patch("/api/settings", json={"values": {}},
@@ -226,7 +275,7 @@ def test_admin_cannot_disable_or_demote_self(client):
 
 
 def test_disable_user_kills_live_session(client):
-    u = _mkuser()
+    _mkuser()
     _login(client)
     client.cookies.set("mnema_csrf", CSRF)
     from mnema.core import auth_service
@@ -283,9 +332,7 @@ def test_profile_password_change_flow(client):
 
 # ---------------------------------------------------------------- bootstrap
 
-def test_bootstrap_admin_from_env_creates_login(tmp_path, monkeypatch):
-    monkeypatch.setenv("ADMIN_BOOTSTRAP_USER", "root")
-    monkeypatch.setenv("ADMIN_BOOTSTRAP_PASSWORD", PW)
+def test_bootstrap_creates_admin_at_startup(tmp_path, monkeypatch):
     engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
                            connect_args={"check_same_thread": False})
     from mnema.core.db import Base, set_engine_for_test
@@ -293,8 +340,11 @@ def test_bootstrap_admin_from_env_creates_login(tmp_path, monkeypatch):
     Base.metadata.create_all(engine)
     set_engine_for_test(engine)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("ARCHIVE_DIR", str(tmp_path / "archive"))
     monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
+    monkeypatch.setenv("API_TOKEN", TOKEN)
+    monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
+    monkeypatch.setenv("ADMIN_BOOTSTRAP_USER", "root")
+    monkeypatch.setenv("ADMIN_BOOTSTRAP_PASSWORD", PW)
     from fastapi.testclient import TestClient
     from mnema.api.main import app
     with TestClient(app) as c:
@@ -305,6 +355,26 @@ def test_bootstrap_admin_from_env_creates_login(tmp_path, monkeypatch):
         assert c.get("/api/jobs").status_code == 200
 
 
+def test_bootstrap_skipped_in_open_mode(tmp_path, monkeypatch):
+    """В открытом режиме bootstrap не создаёт учётки (полу-режим запрещён)."""
+    engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
+                           connect_args={"check_same_thread": False})
+    from mnema.core.db import Base, set_engine_for_test
+    import mnema.core.models  # noqa: F401
+    Base.metadata.create_all(engine)
+    set_engine_for_test(engine)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
+    monkeypatch.setenv("ADMIN_BOOTSTRAP_USER", "root")
+    monkeypatch.setenv("ADMIN_BOOTSTRAP_PASSWORD", PW)
+    from fastapi.testclient import TestClient
+    from mnema.api.main import app
+    with TestClient(app) as c:
+        from mnema.core import auth_service
+        assert auth_service.get_user_by_name("root") is None
+
+
 def test_weak_bootstrap_password_fails_startup(tmp_path, monkeypatch):
     engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
                            connect_args={"check_same_thread": False})
@@ -313,6 +383,7 @@ def test_weak_bootstrap_password_fails_startup(tmp_path, monkeypatch):
     Base.metadata.create_all(engine)
     set_engine_for_test(engine)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("API_TOKEN", TOKEN)
     monkeypatch.setenv("ADMIN_BOOTSTRAP_USER", "root")
     monkeypatch.setenv("ADMIN_BOOTSTRAP_PASSWORD", "tiny")
     from fastapi.testclient import TestClient

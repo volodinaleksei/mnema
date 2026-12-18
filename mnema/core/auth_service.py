@@ -21,7 +21,7 @@ import secrets
 from sqlalchemy import delete, exists, select
 
 from .db import get_session
-from .models import User, UserSession
+from .models import USER_ROLES, User, UserSession
 
 log = logging.getLogger("mnema.auth")
 
@@ -99,15 +99,22 @@ def username_problem(username: str) -> str | None:
     return None
 
 
+def machine_configured() -> bool:
+    """Машинный ключ задан (API_TOKEN или INTERNAL_API_TOKEN): ТОЛЬКО так
+    включается периметр. Открытый режим (оба пусты) — люди не авторизуются,
+    учётки не заводятся; полу-режима «пользователи без машинного ключа» нет
+    намеренно: иначе внутренние ручки web-bot (join-info = пароли Zoom)
+    остались бы открыты анонимам, а deploy-guard без токена ослеп."""
+    return bool(os.environ.get("API_TOKEN", "").strip()
+                or os.environ.get("INTERNAL_API_TOKEN", "").strip())
+
+
 def user_exists() -> bool:
-    """Есть ли хоть одна учётная запись (включая заблокированные): вместе с
-    непустым API_TOKEN включает периметр."""
-    try:
-        with get_session() as s:
-            return bool(s.scalar(select(exists().select_from(User))))
-    except Exception:  # noqa: BLE001 — нет таблицы/БД: считаем, что юзеров нет
-        log.exception("user_exists check failed (auth stays env-driven)")
-        return False
+    """Есть ли хоть одна учётная запись (включая заблокированные). Ошибки БД
+    НЕ проглатываются: на них старт/запрос падают заметно, а не молча
+    переходят в «пользователей нет»."""
+    with get_session() as s:
+        return bool(s.scalar(select(exists().select_from(User))))
 
 
 def create_user(username: str, password: str, role: str,
@@ -117,8 +124,8 @@ def create_user(username: str, password: str, role: str,
     err = username_problem(username)
     if err:
         raise ValueError(err)
-    if role not in ("admin", "operator"):
-        raise ValueError("роль: admin или operator")
+    if role not in USER_ROLES:
+        raise ValueError("роль: " + " или ".join(USER_ROLES))
     problems = password_problems(password)
     if problems:
         raise ValueError("; ".join(problems))
@@ -262,8 +269,8 @@ def set_active(user_id: int, active: bool) -> User | None:
 
 
 def set_role(user_id: int, role: str) -> User | None:
-    if role not in ("admin", "operator"):
-        raise ValueError("роль: admin или operator")
+    if role not in USER_ROLES:
+        raise ValueError("роль: " + " или ".join(USER_ROLES))
     with get_session() as s:
         user = s.get(User, user_id)
         if user is None:
@@ -275,13 +282,23 @@ def set_role(user_id: int, role: str) -> User | None:
 
 
 def bootstrap_admin() -> None:
-    """Первый админ из env (ADMIN_BOOTSTRAP_USER/PASSWORD), пока таблица
-    users пуста. Вызывается из lifespan api. Ошибка конфигурации поднимается:
-    тихий пропуск оставил бы систему без админа (лог не увидишь, а войти
-    некем) — старт обязан упасть заметно."""
+    """Первый админ из env (ADMIN_BOOTSTRAP_USER/PASSWORD) при пустой таблице
+    users. Вызывается из lifespan api. Ошибка конфигурации поднимается: тихий
+    пропуск оставил бы систему без админа — старт обязан упасть заметно."""
+    configured = machine_configured()
     username = os.environ.get("ADMIN_BOOTSTRAP_USER", "").strip()
     password = os.environ.get("ADMIN_BOOTSTRAP_PASSWORD", "").strip()
+    if not configured:
+        if username or password:
+            log.warning("ADMIN_BOOTSTRAP_* заданы, но ни API_TOKEN, ни "
+                        "INTERNAL_API_TOKEN не заданы: авторизация выключена "
+                        "(открытый режим), bootstrap админа пропущен")
+        return
     if not username or not password:
+        if not user_exists():
+            log.warning("авторизация включена (машинный ключ задан), учётных "
+                        "записей нет и ADMIN_BOOTSTRAP_USER/PASSWORD не заданы "
+                        "— людям некем входить")
         return
     if user_exists():
         log.info("bootstrap admin: таблица пользователей не пуста — пропущен")

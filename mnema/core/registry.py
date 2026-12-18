@@ -84,20 +84,22 @@ REGISTRY: tuple[Block, ...] = (
             if_empty="включено (0 = не проверять занятость комнаты)"),
         Key("API_TOKEN", DEFAULTED, "", secret=True,
             readers="api", when="P1-4: машинный ключ X-API-Key/Bearer "
-            "(web-bot, curl); периметр включён, когда задан ОН или есть "
-            "пользователи",
-            if_empty="машины не авторизуются заголовком (люди — логин/пароль)",
+            "(web-bot, curl); периметр включён, когда задан ОН или "
+            "INTERNAL_API_TOKEN",
+            if_empty="при обоих пустых — открытый режим: всё открыто, "
+                     "учётки людей не заводятся (доверенная сеть)",
             comment="в браузерные cookie больше не кладётся (аудит 12.2026: "
                     "раньше сам токен жил в cookie 30 дней); люди входят "
                     "через POST /auth/login, сессия — mnema_session. "
                     "/health, /confirm-end/*, /static, /auth/ всегда открыты"),
         Key("ADMIN_BOOTSTRAP_USER", DEFAULTED, "",
             readers="api", when="имя первого админа; создаётся при старте, "
-            "пока таблица users пуста",
-            if_empty="bootstrap выключен (нужен API_TOKEN или другой способ "
-                     "завести админа)",
-            comment="пары USER+PASSWORD обязательны оба; смена требует "
-                    "чистого пересоздания (раз админов больше нет)"),
+            "пока таблица users пуста (только при включённом периметре: "
+            "задан API_TOKEN или INTERNAL_API_TOKEN)",
+            if_empty="bootstrap выключен; с предупреждением в лог: людям некем "
+                     "входить, заведите пару ADMIN_BOOTSTRAP_*",
+            comment="пары USER+PASSWORD обязательны оба; в открытом режиме "
+                    "(без машинных ключей) игнорируется с warning"),
         Key("ADMIN_BOOTSTRAP_PASSWORD", DEFAULTED, "", secret=True,
             readers="api", when="пароль первого админа (bootstrap)",
             if_empty="bootstrap выключен"),
@@ -119,8 +121,9 @@ REGISTRY: tuple[Block, ...] = (
                     "(не задано) = 127.0.0.1"),
         Key("INTERNAL_API_TOKEN", DEFAULTED, "", secret=True,
             readers="api/web-bot", when="отдельный токен внутренних web-bot "
-            "endpoint'ов (join-info/status/finished/events/alert/confirm-end)",
-            if_empty="используется общий API_TOKEN",
+            "endpoint'ов (join-info/status/finished/events/alert/confirm-end); "
+            "как и API_TOKEN, включает периметр",
+            if_empty="внутренние ручки защищаются общим API_TOKEN",
             comment="если задан, UI-токен не даёт доступ к внутренним ручкам"),
         Key("AUTH_LOGIN_MAX_ATTEMPTS", DEFAULTED, "10",
             readers="api (auth)", when="P3-2: неудачных входов с одного IP "

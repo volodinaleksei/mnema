@@ -23,7 +23,9 @@ PW = "correct-horse-battery"
 
 @pytest.fixture(autouse=True)
 def _clean_auth_env(monkeypatch):
-    """bootstrap-ключи не должны протекать из окружения разработчика."""
+    """auth-env не должен течь из окружения разработчика."""
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
     monkeypatch.delenv("ADMIN_BOOTSTRAP_USER", raising=False)
     monkeypatch.delenv("ADMIN_BOOTSTRAP_PASSWORD", raising=False)
     monkeypatch.delenv("USER_SESSION_TTL_DAYS", raising=False)
@@ -215,8 +217,9 @@ def test_set_role_updates(db):
 
 # ---------------------------------------------------------------- bootstrap
 
-def test_bootstrap_admin_creates_when_empty(db, monkeypatch):
+def test_bootstrap_admin_creates_when_machine_key_set(db, monkeypatch):
     from mnema.core import auth_service
+    monkeypatch.setenv("API_TOKEN", "sekrit-machine")
     monkeypatch.setenv("ADMIN_BOOTSTRAP_USER", "root")
     monkeypatch.setenv("ADMIN_BOOTSTRAP_PASSWORD", PW)
     auth_service.bootstrap_admin()
@@ -226,6 +229,7 @@ def test_bootstrap_admin_creates_when_empty(db, monkeypatch):
 
 def test_bootstrap_skipped_when_users_exist(db, monkeypatch):
     from mnema.core import auth_service
+    monkeypatch.setenv("API_TOKEN", "sekrit-machine")
     auth_service.create_user("boss", PW, "admin")
     monkeypatch.setenv("ADMIN_BOOTSTRAP_USER", "root")
     monkeypatch.setenv("ADMIN_BOOTSTRAP_PASSWORD", PW)
@@ -233,12 +237,24 @@ def test_bootstrap_skipped_when_users_exist(db, monkeypatch):
     assert auth_service.get_user_by_name("root") is None
 
 
-def test_bootstrap_inactive_with_empty_env(db):
+def test_bootstrap_inactive_in_open_mode(db, monkeypatch):
+    """Без машинных ключей bootstrap не создаёт учётки (полу-режим запрещён)."""
     from mnema.core import auth_service
-    import os as _os
-    assert not _os.environ.get("ADMIN_BOOTSTRAP_USER")
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
+    monkeypatch.setenv("ADMIN_BOOTSTRAP_USER", "root")
+    monkeypatch.setenv("ADMIN_BOOTSTRAP_PASSWORD", PW)
     auth_service.bootstrap_admin()
     assert auth_service.user_exists() is False
+
+
+def test_machine_configured_reads_both_keys(db, monkeypatch):
+    from mnema.core import auth_service
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
+    assert auth_service.machine_configured() is False
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "bot")
+    assert auth_service.machine_configured() is True
 
 
 def test_user_exists_false_on_empty_table(db):

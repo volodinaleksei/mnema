@@ -43,22 +43,24 @@ log = setup_logging("api")
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
+def header_token(request: Request) -> str:
+    """Токен из машинного заголовка: X-API-Key или Bearer (без cookie!)."""
+    auth = request.headers.get("authorization", "")
+    return (request.headers.get("x-api-key")
+            or (auth[7:] if auth.lower().startswith("bearer ") else "")
+            or "").strip()
+
+
 def token_ok(request: Request) -> bool:
-    """P1-4 (исправлено аудитом 12.2026): проверка МАШИННОГО ключа API_TOKEN —
-    только заголовки X-API-Key / Bearer. Раньше сюда же принималась cookie
+    """Проверка МАШИННОГО ключа API_TOKEN (X-API-Key / Bearer). Пустой
+    API_TOKEN = ключ не задан = False (открытый режим опознаётся middleware
+    по machine_configured(), а не здесь). Раньше сюда же принималась cookie
     mnema_token, в которой лежал сам API_TOKEN: утечка cookie = компрометация
-    ключа, отзыв был невозможен. Люди входят по логину/паролю (auth.py), их
-    сессия — cookie mnema_session, которую разбирает middleware в
-    request.state.actor; здесь её нет намеренно."""
+    ключа, отзыв был невозможен (аудит 12.2026)."""
     import secrets
     token = os.environ.get("API_TOKEN", "").strip()
-    if not token:
-        return True
-    auth = request.headers.get("authorization", "")
-    supplied = (request.headers.get("x-api-key")
-                or (auth[7:] if auth.lower().startswith("bearer ") else "")
-                or "").strip()
-    if not supplied:
+    supplied = header_token(request)
+    if not token or not supplied:
         return False
     # compare_digest по str бросает TypeError на не-ASCII (заголовки
     # декодируются latin-1): байты из X-API-Key давали 500 вместо 401

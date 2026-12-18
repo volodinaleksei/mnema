@@ -22,6 +22,7 @@ os.environ["ASR_BASE_URL"] = ""
 
 USER = "boss"
 PW = "correct-passphrase-rl"
+TOKEN = "sekrit-machine"
 
 
 @pytest.fixture()
@@ -35,6 +36,9 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setenv("ARCHIVE_DIR", str(tmp_path / "archive"))
     monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
+    # периметр включает машинный ключ (env-only активация, аудит 12.2026)
+    monkeypatch.setenv("API_TOKEN", TOKEN)
+    monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
     from mnema.core import auth_service
     auth_service.create_user(USER, PW, "admin")
     from fastapi.testclient import TestClient

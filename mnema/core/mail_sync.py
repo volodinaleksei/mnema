@@ -70,8 +70,12 @@ RESCHEDULE_RUNNING_STATUSES = ("launching", "recording")
 # снимается со старой), а не теряется как mail_update_ignored
 RESCHEDULE_DETACH_STATUSES = ("done", "failed", "cancelled",
                               "awaiting_llm", "awaiting_review")
-# ручные встречи, которые можно привязать к почтовому UID вместо дубля
-MANUAL_CREATED_BY = ("web", "api")
+# учётки/сущности, ЧЬИ встречи не «ручные» (привязка письма к ним не нужна):
+# почта, планёрочный портал, ics-импорт, разделение записи. created_by ручных
+# встреч — имя оператора или «operator»/«token» (акторы периметра 12.2026),
+# поэтому фильтр исключающий: allowlist литералов ("web","api") молча
+# перестал бы находить ручные встречи после смены атрибуции
+INTEGRATION_CREATED_BY = (MAIL_CREATED_BY, "planer", "ics", "split")
 # защита памяти: огромное письмо (видео-вложение) не парсим
 MAX_MESSAGE_BYTES = 25 * 1024 * 1024
 # перманентно падающее письмо (битый парсинг/баг обработки) не должно
@@ -731,7 +735,7 @@ def _find_manual_match(*, topic: str, start: dt.datetime,
         candidates = list(s.scalars(select(Job).where(
             Job.status == "scheduled",
             Job.ics_uid.is_(None),
-            Job.created_by.in_(MANUAL_CREATED_BY),
+            Job.created_by.notin_(INTEGRATION_CREATED_BY),
             Job.source == "zoom",
         ).order_by(Job.id)).all())
     for job in candidates:

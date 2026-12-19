@@ -321,11 +321,15 @@ def _asr_committed(s, job_id: int) -> bool:
 
 
 def _resort_pass(job_id: int, wav: Path, centroids: dict,
-                 locked_labels: set[str]) -> None:
+                 locked_labels: set[str]) -> bool:
     """phrase_resort одной свежей сессией; общий хвост run_speaker и
     resort_backfill (H3). Если asr-ветка ещё не закоммитила asr_json —
     resort откладывается: ставится событие phrase_resort_wait, повторный
-    прогон делает задача run_phrase_backfill (после asr_done, до run_join)."""
+    прогон делает задача run_phrase_backfill (после asr_done, до run_join).
+
+    Возвращает True только если проход реально выполнен и закоммичен
+    (нужно backfill'у, чтобы не снимать wait-событие при отложенном/сбойном
+    resort)."""
     from ..core.db import get_session as _gs
     with _gs() as s:
         if not _asr_committed(s, job_id):
@@ -334,7 +338,7 @@ def _resort_pass(job_id: int, wav: Path, centroids: dict,
                 detail="speaker-ветка обогнала asr: resort отложен до "
                        "backfill-прохода после asr_done"))
             s.commit()
-            return
+            return False
         try:
             n = phrase_resort(s, job_id, wav, list(s.scalars(select(Segment).where(
                 Segment.job_id == job_id).order_by(Segment.t_start)).all()),
@@ -348,7 +352,9 @@ def _resort_pass(job_id: int, wav: Path, centroids: dict,
         except Exception as e:  # noqa: BLE001 — resort не ронит speaker-этап
             log.warning("phrase_resort failed (%r) — skip", e)
             s.rollback()  # не коммитить половину переносов/новых Segment
+            return False
         s.commit()
+        return True
 
 
 def resort_backfill(job_id: int) -> None:
@@ -378,7 +384,10 @@ def resort_backfill(job_id: int) -> None:
         _, centroids, _turns = _build_centroids(s, job_id, p["wav"],
                                                 locked_labels)
     log.info("phrase backfill %s: повторный resort после asr_done", job_id)
-    _resort_pass(job_id, p["wav"], centroids, locked_labels)
+    if not _resort_pass(job_id, p["wav"], centroids, locked_labels):
+        # resort отложен (asr ещё не готов) или упал — wait-сигнал оставляем:
+        # повторный backfill должен иметь шанс отработать
+        return
     # one-shot (аудит 12.2026): wait-событие отработало — убираем, иначе
     # повторный enqueue backfill повторял resort (лишние embeddings)
     with get_session() as s:

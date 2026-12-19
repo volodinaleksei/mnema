@@ -41,12 +41,19 @@ def room_stop_grace_remaining(job_id: int) -> int:
                 return 0
             now = dt.datetime.now(dt.timezone.utc)
             cutoff = now - dt.timedelta(seconds=STOP_GRACE_S)
+            # Только отмена реально запущенной встречи (launching/recording):
+            # у неё есть событие status:launching (его пишут и захват слота,
+            # и web-bot). Отмена scheduled-встречи бота в комнате не было —
+            # grace для неё ложный.
+            launched = select(SessionEvent.job_id).where(
+                SessionEvent.event == "status:launching")
             ts = s.scalars(
                 select(SessionEvent.ts)
                 .join(Job, Job.id == SessionEvent.job_id)
                 .where(Job.zoom_meeting_id == job.zoom_meeting_id,
                        Job.id != job_id,
                        Job.status == "cancelled",
+                       Job.id.in_(launched),
                        SessionEvent.event == "cancelled",
                        SessionEvent.ts >= cutoff)
                 .order_by(SessionEvent.ts.desc()).limit(1)
@@ -223,10 +230,15 @@ def _push_launch(job_id: int, run_at: dt.datetime,
     if grace > 0:
         # Недавно отменённая встреча той же комнаты ещё могла не выйти
         # (stop не подтверждён) — откладываем push, не тратя попытки.
+        # run_at — исходное плановое время: его нельзя подменять на now,
+        # иначе payload/compose увидят ложное время старта.
         log.warning("launch #%s: grace %ss после отмены встречи той же "
                     "комнаты — push отложен", job_id, grace)
-        _reschedule_push(job_id, dt.datetime.now(dt.timezone.utc)
-                         + dt.timedelta(seconds=grace), remaining)
+        now = dt.datetime.now(dt.timezone.utc)
+        run_at_aware = (run_at.replace(tzinfo=dt.timezone.utc)
+                        if run_at.tzinfo is None else run_at)
+        run_date = max(run_at_aware, now + dt.timedelta(seconds=grace))
+        _reschedule_push(job_id, run_date, remaining, run_at)
         return
     if not _job_is_scheduled(job_id):
         log.info("launch #%s: status is not scheduled — push cancelled", job_id)
@@ -248,7 +260,7 @@ def _push_launch(job_id: int, run_at: dt.datetime,
                     "(attempts left: %s)", job_id, remaining - 1)
         _reschedule_push(job_id,
                          dt.datetime.now(dt.timezone.utc)
-                         + dt.timedelta(seconds=60), remaining - 1)
+                         + dt.timedelta(seconds=60), remaining - 1, run_at)
     else:
         _fallback_command("launch", job_id,
                           f"push исчерпан ({remaining} попыток)")
@@ -258,16 +270,17 @@ def _push_launch(job_id: int, run_at: dt.datetime,
 
 
 def _reschedule_push(job_id: int, run_date: dt.datetime,
-                     remaining: int) -> None:
+                     remaining: int, run_at: dt.datetime) -> None:
     """Отложенный повтор push (redis-blip / stop-grace): APScheduler, при его
-    отсутствии — fallback в pending_commands."""
+    отсутствии — fallback в pending_commands. run_at — исходное плановое
+    время встречи, сохраняется через все retry (аудит 12.2026)."""
     from .scheduler import get_scheduler
     try:
         get_scheduler().add_job(
             _push_launch, trigger="date", run_date=run_date,
             id=f"launch:{job_id}:retry", replace_existing=True,
             kwargs={"job_id": job_id,
-                    "run_at": dt.datetime.now(dt.timezone.utc),
+                    "run_at": run_at,
                     "remaining": remaining})
     except Exception:  # noqa: BLE001 — нет планировщика: идём в fallback
         _fallback_command("launch", job_id, "push отложен: нет планировщика")
@@ -296,13 +309,16 @@ def enqueue_launch(job_id: int, run_at: dt.datetime) -> bool:
     now = dt.datetime.now(dt.timezone.utc)
     delay = (run_at - now).total_seconds()
     retries = int(settings.get("LAUNCH_PUSH_RETRIES", "30") or 30)
-    if room_stop_grace_remaining(job_id) > 0:
-        # stop-grace: недавно отменённая встреча той же комнаты ещё в комнате
-        # (stop не подтверждён web-bot'ом) — откладываем push на конец grace
-        _reschedule_push(job_id, now + dt.timedelta(
-            seconds=room_stop_grace_remaining(job_id)), retries)
-        return False
     if delay <= 0:
+        grace = room_stop_grace_remaining(job_id)
+        if grace > 0:
+            # stop-grace: недавно отменённая встреча той же комнаты ещё в
+            # комнате (stop не подтверждён web-bot'ом) — откладываем уже
+            # наступивший push на конец grace. Будущие встречи не трогаем:
+            # они штатно ждут своего run_at (grace проверит _push_launch).
+            _reschedule_push(job_id, now + dt.timedelta(seconds=grace),
+                             retries, run_at)
+            return False
         # Атомарный захват слота (H6 аудита 12.2026): две встречи одной
         # комнаты с одинаковым стартом больше не проходят gate параллельно —
         # условный UPDATE scheduled->launching с проверкой комнаты в том же

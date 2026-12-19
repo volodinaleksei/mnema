@@ -304,10 +304,11 @@ async function runTask(task, redis) {
   const { job_id } = task;
   const recordersHolder = { requestStop: null };
   // отложенный stop (job ещё не была в работе, когда команда пришла):
-  // применяем до confirmLaunch — отмена увидит pendingStop и не войдёт
+  // применяем до confirmLaunch — он проверит isCancelled до POST launching
+  // и не отправит подтверждение/не запустит браузер
   const deferredStop = pendingStops.get(job_id);
   pendingStops.delete(job_id);
-  if (deferredStop && !recordersHolder.pendingStop) {
+  if (deferredStop) {
     recordersHolder.pendingStop = deferredStop.reason || "stop";
     log.warn(`job ${job_id}: deferred stop applied before start` +
              ` (${recordersHolder.pendingStop})`);

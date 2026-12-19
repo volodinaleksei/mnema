@@ -87,6 +87,12 @@ export async function confirmLaunch({
   let attempts = 0;
   let last = { ok: false, status: 0, text: "" };
   for (;;) {
+    // stop/дрейн до первой попытки: не отправляем launching вовсе (иначе
+    // job переходит в launching, и вызывающий запускает браузер зря)
+    if (isCancelled()) {
+      return { ok: false, cancelled: true, status: last.status,
+               text: last.text, attempts };
+    }
     attempts += 1;
     last = await postStatus(jobId, "launching", null, null, 1);
     if (last && last.ok) return { ok: true, attempts };

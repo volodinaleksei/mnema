@@ -28,6 +28,10 @@ PROBE_COOLDOWN_S = 30
 # одновременный refresh: зависший refresh не плодит потоки, остальные
 # запросы отдают последнее известное состояние.
 _EXPORT_STATE_TTL_S = 5.0
+# Сколько ждём refresh в запросе: дольше — отдаём pending, не вешая /health
+# на зависшем CIFS hard-mount. Первый refresh идёт в фоновом потоке, чтобы
+# даже холодный кэш не блокировал healthcheck бесконечно.
+_EXPORT_STATE_WAIT_S = 1.0
 _export_state_cache: dict = {"key": None, "ts": 0.0, "state": None}
 _export_state_lock = threading.Lock()
 _export_refresh_lock = threading.Lock()
@@ -37,6 +41,13 @@ def _reset_export_state_cache() -> None:
     """Сброс кэша (для тестов)."""
     with _export_state_lock:
         _export_state_cache.update(key=None, ts=0.0, state=None)
+
+
+def _pending_export_state() -> dict:
+    """Ответ, пока первая/очередная проверка ещё не завершилась (не блокирует
+    /health файловыми stat'ами по зависшему CIFS)."""
+    return {"state": "pending", "path": None, "marker": False,
+            "detail": "проверка выгрузки ещё выполняется"}
 
 # P2-2: адреса, которые откроются только на самом сервере.
 _LOCAL_URL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1", "::"}
@@ -105,22 +116,57 @@ def export_state(force: bool = False) -> dict:
                 and _export_state_cache["state"] is not None
                 and now - _export_state_cache["ts"] < _EXPORT_STATE_TTL_S):
             return dict(_export_state_cache["state"])
-    if _export_refresh_lock.acquire(blocking=False):
+    if not _export_refresh_lock.acquire(blocking=False):
+        # refresh уже выполняется (возможно, завис на SMB) — не ждём его и
+        # не плодим зависшие потоки: отдаём последнее известное состояние,
+        # а на холодном кэше — pending (без нового FS-вызова).
+        with _export_state_lock:
+            if (_export_state_cache["state"] is not None
+                    and _export_state_cache["key"] == key):
+                return dict(_export_state_cache["state"])
+        return _pending_export_state()
+
+    done = threading.Event()
+
+    def _refresh() -> None:
         try:
             state = _export_state_uncached()
             with _export_state_lock:
                 _export_state_cache.update(key=key, ts=time.monotonic(),
                                            state=state)
-            return dict(state)
+        except Exception as e:  # noqa: BLE001 — диагностика не роняет /health
+            with _export_state_lock:
+                if _export_state_cache["state"] is None:
+                    _export_state_cache.update(
+                        key=key, ts=time.monotonic(),
+                        state={"state": "misconfigured", "path": None,
+                               "marker": False,
+                               "detail": "проверка выгрузки не удалась: "
+                                         f"{type(e).__name__}"})
         finally:
             _export_refresh_lock.release()
-    # refresh уже выполняется (возможно, завис на SMB) — не ждём его и не
-    # плодим зависшие потоки: отдаём последнее известное состояние.
+            done.set()
+
+    try:
+        threading.Thread(target=_refresh, name="export-state-refresh",
+                         daemon=True).start()
+    except Exception:  # noqa: BLE001 — нет потоков: не блокируем запрос
+        _export_refresh_lock.release()
+        return _pending_export_state()
+
+    if not done.wait(_EXPORT_STATE_WAIT_S):
+        # Зависший refresh (CIFS) не должен вешать запрос: отдаём последнее
+        # известное состояние или pending; поток сам обновит кэш, когда ответит.
+        with _export_state_lock:
+            state = _export_state_cache["state"]
+            if state is not None and _export_state_cache["key"] == key:
+                return dict(state)
+        return _pending_export_state()
     with _export_state_lock:
-        if (_export_state_cache["state"] is not None
-                and _export_state_cache["key"] == key):
-            return dict(_export_state_cache["state"])
-    return _export_state_uncached()
+        state = _export_state_cache["state"]
+        if state is not None and _export_state_cache["key"] == key:
+            return dict(state)
+    return _pending_export_state()
 
 
 def _export_state_uncached() -> dict:

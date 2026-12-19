@@ -318,14 +318,23 @@ def test_double_enqueue_same_job_pushes_once(db, fake_redis):
     assert len(pushes) == 1
 
 
-def _mk_cancelled_same_room(db, mid, seconds_ago):
-    """Отменённая встреча комнаты с событием cancelled N секунд назад."""
+def _mk_cancelled_same_room(db, mid, seconds_ago, active=True):
+    """Отменённая встреча комнаты с событием cancelled N секунд назад.
+
+    active=True — встреча реально запускалась (есть status:launching):
+    только такие отмены дают stop-grace. active=False — отмена scheduled
+    (бота в комнате не было)."""
     from mnema.core.db import get_session
     from mnema.core.models import Job, SessionEvent
     with get_session() as s:
         j = Job(topic="old", zoom_meeting_id=mid, status="cancelled")
         s.add(j)
         s.flush()
+        if active:
+            s.add(SessionEvent(
+                job_id=j.id, event="status:launching",
+                ts=dt.datetime.now(dt.timezone.utc) - dt.timedelta(
+                    seconds=seconds_ago + 5)))
         s.add(SessionEvent(
             job_id=j.id, event="cancelled",
             ts=dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=seconds_ago)))
@@ -377,3 +386,88 @@ def test_stop_grace_ignores_other_rooms_and_old_cancels(db, fake_redis):
     jid = _mk_job("999", "scheduled")
     run_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)
     assert jobs_launch.enqueue_launch(jid, run_at) is True
+
+
+def test_stop_grace_ignores_cancelled_scheduled_job(db, fake_redis):
+    """Отмена ещё не запускавшейся (scheduled) встречи не создаёт grace:
+    бот в комнату не заходил и выходить ему неоткуда."""
+    from mnema.core import jobs_launch
+
+    _mk_cancelled_same_room(db, "778", seconds_ago=5, active=False)
+    jid = _mk_job("778", "scheduled")
+    run_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)
+    assert jobs_launch.room_stop_grace_remaining(jid) == 0
+    assert jobs_launch.enqueue_launch(jid, run_at) is True
+    pushes = [k for (k, _) in fake_redis.pushes
+              if k == jobs_launch.LAUNCH_QUEUE_KEY]
+    assert len(pushes) == 1
+
+
+def test_stop_grace_does_not_pull_future_launch_earlier(
+        db, fake_redis, monkeypatch):
+    """Grace не должен перехватывать будущий run_at и пушить встречу через
+    3 минуты: будущая встреча штатно идёт в планировщик на свой run_at."""
+    from mnema.core import jobs_launch
+
+    scheduled = {}
+
+    class FakeScheduler:
+        def add_job(self, fn, **kw):
+            scheduled["fn"] = fn
+            scheduled["kw"] = kw
+
+    monkeypatch.setattr("mnema.core.scheduler.get_scheduler",
+                        lambda: FakeScheduler())
+    _mk_cancelled_same_room(db, "779", seconds_ago=30)
+    jid = _mk_job("779", "scheduled")
+    run_at = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)
+    assert jobs_launch.enqueue_launch(jid, run_at) is True
+    assert scheduled["kw"]["run_date"] == run_at, "push остаётся на run_at"
+    assert scheduled["kw"]["kwargs"]["run_at"] == run_at
+    assert fake_redis.pushes == []
+
+
+def test_push_grace_preserves_run_at(db, fake_redis, monkeypatch):
+    """Отложенный grace push не теряет исходный run_at и не запускает
+    встречу раньше него."""
+    from mnema.core import jobs_launch
+
+    scheduled = {}
+
+    class FakeScheduler:
+        def add_job(self, fn, **kw):
+            scheduled["fn"] = fn
+            scheduled["kw"] = kw
+
+    monkeypatch.setattr("mnema.core.scheduler.get_scheduler",
+                        lambda: FakeScheduler())
+    _mk_cancelled_same_room(db, "780", seconds_ago=30)
+    jid = _mk_job("780", "scheduled")
+    run_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)
+    jobs_launch._push_launch(jid, run_at, 5)
+    assert fake_redis.pushes == []
+    assert scheduled["kw"]["kwargs"]["run_at"] == run_at
+    assert scheduled["kw"]["kwargs"]["remaining"] == 5
+    now = dt.datetime.now(dt.timezone.utc)
+    assert scheduled["kw"]["run_date"] > now
+    assert scheduled["kw"]["run_date"] <= now + dt.timedelta(
+        seconds=jobs_launch.STOP_GRACE_S + 5)
+
+
+def test_cancel_job_launched_sets_grace_only_for_active(db):
+    """Интеграционно: cancel_job запущенной (launching) встречи даёт grace,
+    отмена scheduled — нет."""
+    from mnema.core import jobs_launch
+    from mnema.core.jobs_api import cancel_job
+    from mnema.core.pipeline import transition
+
+    old_active = _mk_job("781", "scheduled")
+    transition(old_active, "launching", event="status:launching")
+    cancel_job(old_active)
+    new_id = _mk_job("781", "scheduled")
+    assert jobs_launch.room_stop_grace_remaining(new_id) > 0
+
+    old_sched = _mk_job("782", "scheduled")
+    cancel_job(old_sched)
+    new2 = _mk_job("782", "scheduled")
+    assert jobs_launch.room_stop_grace_remaining(new2) == 0

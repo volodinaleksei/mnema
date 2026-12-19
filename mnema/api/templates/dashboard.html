@@ -43,6 +43,9 @@
       {% elif e.state == 'not_configured' %}
         <span class="badge not_configured" id="cap-export-badge">Не настроена</span>
         <span class="muted">{{ e.detail }}</span>
+      {% elif e.state == 'pending' %}
+        <span class="badge pending" id="cap-export-badge">Не проверено</span>
+        <span class="muted">{{ e.detail }}</span>
       {% else %}
         <span class="badge failed" id="cap-export-badge">Небезопасна</span>
         <span class="muted">каталог={{ e.path or '—' }} · {{ e.detail }}</span>

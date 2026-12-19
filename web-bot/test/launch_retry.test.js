@@ -154,17 +154,32 @@ test("confirmLaunch: на последней попытке задержка н�
   assert.deepEqual(c.sleeps, [20000]);
 });
 
-test("confirmLaunch: stop до повтора (pendingStop) — cancelled без паузы", async () => {
+test("confirmLaunch: stop до первой попытки — ни одного POST launching", async () => {
   const c = fakeClock();
-  const post = responder([{ ok: false, status: 500, text: "boom" }]);
+  const post = responder([{ ok: true, status: 200 }]);
   const res = await confirmLaunch({
     jobId: 16, postStatus: post, now: c.now, sleep: c.sleep,
     isCancelled: () => true,
   });
   assert.equal(res.ok, false);
   assert.equal(res.cancelled, true);
-  assert.equal(res.attempts, 1);
+  assert.equal(res.attempts, 0);
+  assert.equal(post.calls.length, 0, "launching не отправляется после stop");
   assert.deepEqual(c.sleeps, [], "ожидание не начинается после stop");
+});
+
+test("confirmLaunch: stop, пришедший после первого POST, прерывает повтор", async () => {
+  const c = fakeClock();
+  const post = responder([{ ok: false, status: 500, text: "boom" }]);
+  let cancelled = false;
+  const res = await confirmLaunch({
+    jobId: 18, postStatus: post, now: c.now, sleep: c.sleep,
+    isCancelled: () => cancelled,
+    onRetry: () => { cancelled = true; },
+  });
+  assert.equal(res.cancelled, true);
+  assert.equal(res.attempts, 1);
+  assert.equal(post.calls.length, 1);
 });
 
 test("confirmLaunch: stop во время backoff прерывает ожидание", async () => {

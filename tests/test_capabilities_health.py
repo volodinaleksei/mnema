@@ -359,3 +359,87 @@ def test_health_includes_links_capability(web, monkeypatch):
     monkeypatch.delenv("API_TOKEN", raising=False)
     payload = web.get("/health").json()
     assert "links" in payload["capabilities"]
+
+
+def test_export_state_in_progress_returns_pending_without_fs(monkeypatch):
+    """Аудит 12.2026: холодный кэш + уже идущий refresh (завис на CIFS) —
+    второй запрос не вызывает _export_state_uncached синхронно, а получает
+    pending (не плодит зависшие потоки и не вешает /health)."""
+    from mnema.core import capabilities as caps
+    from mnema.core import settings as st
+    st.clear_cache()
+    caps._reset_export_state_cache()
+    calls = {"n": 0}
+
+    def boom():
+        calls["n"] += 1
+        raise AssertionError("uncached не должен вызываться при чужом refresh")
+
+    monkeypatch.setattr(caps, "_export_state_uncached", boom)
+    caps._export_refresh_lock.acquire()
+    try:
+        state = caps.export_state()
+    finally:
+        caps._export_refresh_lock.release()
+        caps._reset_export_state_cache()
+        st.clear_cache()
+    assert state["state"] == "pending"
+    assert calls["n"] == 0
+
+
+def test_export_state_hung_refresh_times_out_to_pending(monkeypatch):
+    """Зависший refresh (CIFS) не блокирует вызов дольше таймаута: пока
+    проверка не завершилась — pending; после завершения кэш обновляется."""
+    import threading
+    import time
+    from mnema.core import capabilities as caps
+    from mnema.core import settings as st
+    monkeypatch.setenv("EXPORT_DIR", "/tmp/hung-export")
+    st.clear_cache()
+    caps._reset_export_state_cache()
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow():
+        started.set()
+        release.wait(2.0)
+        return {"state": "configured", "path": "/tmp/hung-export",
+                "marker": True, "detail": None}
+
+    monkeypatch.setattr(caps, "_export_state_uncached", slow)
+    monkeypatch.setattr(caps, "_EXPORT_STATE_WAIT_S", 0.05)
+    try:
+        t0 = time.monotonic()
+        state = caps.export_state()
+        assert state["state"] == "pending"
+        assert time.monotonic() - t0 < 0.5
+        assert started.wait(1.0)
+        release.set()
+        deadline = time.monotonic() + 2.0
+        while caps._export_refresh_lock.locked() and \
+                time.monotonic() < deadline:
+            time.sleep(0.01)
+        state2 = caps.export_state()
+        assert state2["state"] == "configured"
+    finally:
+        release.set()
+        caps._reset_export_state_cache()
+        st.clear_cache()
+
+
+def test_dashboard_export_pending_badge(web, monkeypatch):
+    """Пока export_state в pending, дашборд показывает нейтральный бейдж,
+    а не «Небезопасна»."""
+    from mnema.core import capabilities as caps
+    from mnema.core import settings as st
+    st.clear_cache()
+    caps._reset_export_state_cache()
+    caps._export_refresh_lock.acquire()
+    try:
+        html = web.get("/").text
+    finally:
+        caps._export_refresh_lock.release()
+        caps._reset_export_state_cache()
+        st.clear_cache()
+    assert 'class="badge pending" id="cap-export-badge"' in html
+    assert "Не проверено" in html

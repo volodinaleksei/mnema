@@ -1424,6 +1424,8 @@ def test_poll_reschedule_running_create_failure_restores_uid(
     restored = _jobs()[0]
     assert restored.id == old_job.id
     assert restored.ics_uid == "uid-1@example.ru", "UID возвращён на место"
+    assert "mail_rescheduled" not in _events(old_job.id), \
+        "при сбое create_job событие о переносе не пишется"
     # следующее письмо серии находит встречу по восстановленному UID
     conn.messages[4] = make_email(
         make_ics(start=new, summary="Планёрка (перенесена)"),

@@ -885,3 +885,51 @@ def test_phrase_verify_off_words_understood(db, monkeypatch):
                               {"s": 4.0, "e": 6.0, "t": "b"}], "SPEAKER_00")])
     assert _resort(141, {"SPEAKER_00": [1.0, 0.0]}) == 0
     assert len(_all_segs(141)) == 1
+
+
+def test_resort_backfill_keeps_wait_on_resort_error(db, monkeypatch):
+    """Аудит 12.2026: если phrase_resort упал (транзиентная ошибка), wait-
+    событие НЕ удаляется — повторный backfill должен иметь шанс."""
+    from mnema.core import speaker_match
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+    from mnema.worker.tasks import _run_speaker
+    _resort_env(db, monkeypatch, 145)
+    _unresolved_matching(monkeypatch)
+    _run_speaker(145)  # дефер + phrase_resort_wait
+    with get_session() as s:
+        s.add(SessionEvent(job_id=145, event="asr_done", detail=""))
+        s.commit()
+
+    def boom(*a, **k):
+        raise RuntimeError("embedding blip")
+
+    monkeypatch.setattr(speaker_match, "phrase_resort", boom)
+    speaker_match.resort_backfill(145)
+    assert len(_all_segs(145)) == 1
+    with get_session() as s:
+        assert s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == 145,
+            SessionEvent.event == "phrase_resort_wait")).first() is not None
+        assert s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == 145,
+            SessionEvent.event == "phrase_resort")).first() is None
+
+
+def test_resort_backfill_keeps_wait_when_asr_not_committed(db, monkeypatch):
+    """Если к моменту backfill asr_done всё ещё нет, _resort_pass ставит
+    новый wait и НЕ удаляет wait-события (старый и новый остаются)."""
+    from mnema.core import speaker_match
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+    from mnema.worker.tasks import _run_speaker
+    _resort_env(db, monkeypatch, 146)
+    _unresolved_matching(monkeypatch)
+    _run_speaker(146)  # wait-событие первого прохода
+    speaker_match.resort_backfill(146)
+    assert len(_all_segs(146)) == 1
+    with get_session() as s:
+        waits = s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == 146,
+            SessionEvent.event == "phrase_resort_wait")).all()
+        assert len(waits) >= 1

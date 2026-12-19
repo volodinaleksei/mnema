@@ -718,9 +718,6 @@ def _reschedule_running_job(job: Job, *, mail: dict, old_status: str,
         _add_event(old_id, "mail_update_ignored",
                    f"статус {status}; письмо: {mail.get('subject', '')}")
         return "skipped", f"#{old_id} в статусе {status}"
-    _add_event(old_id, "mail_rescheduled",
-               f"перенос встречи в статусе {old_status}: запись остановлена; "
-               f"письмо: {mail.get('subject', '')}")
     try:
         created = create_job(meeting_link=meeting_arg, pwd=pwd or old_pwd,
                              topic=topic or old_topic, start_at=start,
@@ -731,6 +728,11 @@ def _reschedule_running_job(job: Job, *, mail: dict, old_status: str,
         # нашло старую встречу и путь самовосстановился (см. audit 12.2026)
         restore_uid()
         raise
+    # событие пишем только после успешного создания: при сбое create_job
+    # переноса не было (аудит 12.2026)
+    _add_event(old_id, "mail_rescheduled",
+               f"перенос встречи в статусе {old_status}: запись остановлена; "
+               f"письмо: {mail.get('subject', '')}")
     _add_event(created.id, "mail_imported",
                f"письмо: {mail.get('subject', '')}")
     _add_event(created.id, "mail_rescheduled",

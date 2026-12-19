@@ -15,7 +15,7 @@
 - Компоненты (`docker-compose.yml`):
   - `api` — FastAPI + Jinja2/htmx + APScheduler (расписание, maintenance), `:8000`;
     роутеры разнесены по доменам (`mnema/api/{jobs,web_ui,voices,reviews,settings_api,
-    uploads,confirm_end,vnc,protocols,planer,mail,health,auth}.py`, общие хелперы —
+    uploads,confirm_end,vnc,protocols,planer,mail,health,auth,users}.py`, общие хелперы —
     `common.py`/`media.py`; `main.py` — сборка app/middlewares), документация
     `/docs`, `/redoc`.
   - `worker` — RQ-очереди `prep,asr,speaker,structure` (вход
@@ -126,7 +126,7 @@
 ## Особенности тестов (pytest)
 
 - Python: использовать venv проекта: `./venv/bin/python -m pytest` (см. правило python_venv.md).
-- **Полный прогон `tests/` — ~3.5 минуты (1423 теста собрано, 10 skipped; 1413 passed).**
+- **Полный прогон `tests/` — ~5 минут (1688 passed, 10 skipped).**
   Актуальный итог — `make test`, он же гоняет `node --test web-bot/test/`.
   По умолчанию Bash-команды ограничены 120 с, поэтому pytest без явного `timeout`
   будет убит посреди прогона. Всегда передавайте большой `timeout`
@@ -149,7 +149,7 @@
   `POST /api/jobs/{id}/status` (см. `ALLOWED_TRANSITIONS` в `mnema/core/pipeline.py`);
   недопустимый переход → 409, это проверяемое поведение.
 - web-bot (Node.js, `web-bot/`) — тесты на встроенном раннере: `node --test web-bot/test/`
-  (284 теста, ~23 с, без npm-зависимостей).
+  (346 тестов, ~23 с, без npm-зависимостей).
   Минимальная синтаксическая проверка изменённого файла — `node --check src/<file>.js`.
 - Postgres-smoke (`tests/test_postgres_smoke.py`) выполняется только при
   `TEST_POSTGRES_URL` (например
@@ -195,11 +195,13 @@
   длятся минуты — встречa может начаться в этом окне); неизвестное состояние
   (API недоступен/ответ не разобрался) блокирует так же; политика — `scripts/deploy-guard-lib.sh`
   (тестируется в tests/test_deploy_active_check.py); обход — `FORCE_DEPLOY=1`.
-- Периметр `API_TOKEN` (P1-4): когда в `.env` задан `API_TOKEN`, все `/api/*`
-  требуют заголовок `X-API-Key` (или Bearer/cookie); `curl` /api на сервере без
-  токена вернёт 401 = «неизвестное состояние», деплой заблокируется. Деплой-гард
-  берёт токен из `deploy-gpu.local.env` (локально) и из серверного `.env`
-  (на сервере); передаёт его через окружение `MNEMA_API_TOKEN`, а не аргументом
+- Периметр (P1-4, аудит 12.2026) включается ровно когда задан машинный ключ
+  `API_TOKEN` или `INTERNAL_API_TOKEN` — только по env, без запроса к БД.
+  Все `/api/*` требуют `X-API-Key`/Bearer (люди — сессию `mnema_session`);
+  `curl` /api на сервере без токена вернёт 401 = «неизвестное состояние»,
+  деплой заблокируется. Деплой-гард берёт токен из `deploy-gpu.local.env`
+  (локально) и из серверного `.env` (опциональные кавычки значения
+  снимаются), передаёт его через окружение `MNEMA_API_TOKEN`, а не аргументом
   командной строки (argv виден соседям по хосту через `ps`). web-bot получает
   его же явным pass-through в compose и шлёт `X-API-Key` в каждом запросе.
   `/health`, `/static/`, `/auth/`, `/confirm-end/` — без токена.
@@ -229,7 +231,7 @@
 ## HTTPS за reverse-proxy: HSTS и Secure-cookie (P3-3)
 
 - Прокси терминирует TLS, до api доходит http; без доверия к заголовку схема
-  считалась бы http, и cookie сессии (`mnema_token`) / CSRF (`mnema_csrf`)
+  считалась бы http, и cookie сессии (`mnema_session`) / CSRF (`mnema_csrf`)
   уходили бы без `Secure`, а HSTS не выставлялся.
 - `TRUST_PROXY_HEADERS=1` (default `0`, ключ в `mnema/core/registry.py`) —
   api берёт схему из первого значения `X-Forwarded-Proto` (`https`/`http`);
@@ -243,6 +245,39 @@
 - Проверка после деплоя: `curl -sI https://<host>/health | grep -i
   strict-transport` и `curl -sI https://<host>/auth/login | grep -i
   set-cookie` (ожидание: `Secure`).
+
+## Авторизация и роли (аудит 12.2026)
+
+- Периметр включается только по env: задан `API_TOKEN` или
+  `INTERNAL_API_TOKEN` (БД на горячем пути не опрашивается). Оба пусты —
+  открытый режим доверенной сети: доступ под `operator`, учётки не создаются
+  (`409`), внутренние ручки web-bot открыты.
+- Люди входят логином/паролем (`/auth/login`) и получают cookie
+  `mnema_session` (48 случайных байт; в `user_sessions` только sha256).
+  TTL — `USER_SESSION_TTL_DAYS` (default 30, кламп снизу 1 день), отзыв —
+  logout/блокировка/смена пароля. Пароли — scrypt n=32768, длина
+  `USER_PASSWORD_MIN_LEN` (12)…128; пароль длиннее 128 отклоняется до scrypt
+  (CPU-амплификация). `set_password` меняет хеш и отзывает сессии одной
+  транзакцией.
+- Роли `admin`/`operator`: `/users*`, `/settings*`, пресеты,
+  `/api/planer/*`, `/api/mail/test|poll`, `/api/vnc/setup/*` — только admin.
+  Сброс пароля чужой учётки не разлогинивает админа (свой сброс ведёт на
+  `/auth/login`). Первый админ — `ADMIN_BOOTSTRAP_USER`/`ADMIN_BOOTSTRAP_PASSWORD`
+  при пустой таблице `users` (пароль берётся дословно, без trim).
+- `API_TOKEN` — машинный ключ (`X-API-Key`/Bearer) для api/web-bot/curl;
+  `INTERNAL_API_TOKEN`, если задан, оставляет внутренние ручки
+  (`join-info/events/status/finished/confirm-end`, `/api/alert`,
+  `/api/internal/ui-ai/*`) только для него.
+- Вход лимитируется по IP (`AUTH_LOGIN_MAX_ATTEMPTS`, 10, окно
+  `AUTH_LOGIN_WINDOW_S`, 300 с; `0` — выкл) и по имени аккаунта с порогом ×10
+  (защита от lockout-DoS); имя нормализуется `strip().lower()`.
+  `X-Forwarded-For` не используется; за reverse-proxy IP общий.
+- CSRF: для запросов с `mnema_session` нужен same-origin или double-submit
+  cookie `mnema_csrf`; `/settings`, `/users`, `/auth/profile` выставляют
+  cookie уже на GET, чтобы первый POST не отваливался 400. Не-ASCII в
+  CSRF-токене — fail-closed `403` (сравнение по байтам), не `500`.
+- `TRUST_PROXY_HEADERS=1` нужен для `Secure`-cookie/HSTS за TLS-прокси;
+  без него `X-Forwarded-Proto` игнорируется. HSTS выставляется только на https.
 
 ## Разделение говорящих при перебиваниях (пословная резка)
 
@@ -276,8 +311,16 @@
 - Kill-switch: `DIAR_WORD_SPLIT=0` (по умолчанию включено; ключ в registry.py и
   `.env.example`). Смежные ручки: `COALESCE_SPLIT_TURNS`, `COALESCE_PART_MIN_COVERAGE`,
   `PHRASE_VERIFY`, `OVERLAP_MIN_COVERAGE`.
+- Гонка H3 speaker/asr: если `_resort_pass` пришёл раньше коммита `asr_json`,
+  он пишет `phrase_resort_wait`; `run_phrase_backfill` (ставится orchestrate с
+  `depends_on=[asr, speaker]`, учтён в `CONVEYOR_FUNCS`) повторяет resort после
+  `asr_done` без повторной диаризации (центроиды пересобираются pass-1
+  логикой). One-shot: wait-событие снимается только после успешного
+  закоммиченного resort; при ошибке или ещё не готовом ASR оно остаётся для
+  повтора. `run_prep` чистит stale-события прошлого прогона.
 - Тесты: `tests/test_word_split.py` (индекс, резка, рендер, сбор слов ASR, resort,
-  multi_voice, rebase при разделении встреч).
+  multi_voice, rebase при разделении встреч), `tests/test_phrase_resort.py`
+  (дефер/backfill/гарды/one-shot).
 
 ## Длинные аудио и память (`vad.py`, `asr_client.py`)
 
@@ -308,9 +351,12 @@
   строка «Выгрузка в шару (SMB)», а `/api/capabilities` и `/health` отдают
   ключ `export` (`capabilities.export_state`): `not_configured` — `EXPORT_DIR`
   не задан, `configured` — каталог доступен на запись и маркер на месте,
-  `misconfigured` — каталог недоступен/не writable или маркера нет. В
-  `misconfigured` retention fail-closed приостановлен (старые записи не
-  удаляются) и приходит alert; `/health` отдаёт ключ без сетевого probe.
+  `misconfigured` — каталог недоступен/не writable или маркера нет, `pending` —
+  проверка ещё идёт в фоне. В `misconfigured` retention fail-closed приостановлен
+  (старые записи не удаляются) и приходит alert. `export_state` кэшируется на
+  5 с и обновляется в фоне с таймаутом 1 с (single-flight): зависший CIFS-маунт
+  не вешает `/health` и не плодит зависшие запросы; дашборд показывает pending
+  нейтральным бейджем.
 - Ручное удаление встречи (`POST /jobs/{id}/delete` в UI) запрещено для
   `processing`/`uploading` (`JobBusy` → `409`), а для `launching`/`recording`
   сначала надо остановить встречу: воркер продолжил бы писать в удалённый
@@ -351,16 +397,31 @@
   `failed(launch_failed)` с письмом оператору (watchdog остаётся последним
   рубежом для случая «API недоступен целиком»). `409/404` не повторяются
   (отмена/недопустимый переход/нет задачи), stop и SIGTERM-дрейн прерывают
-  ожидание.
+  ожидание. `confirmLaunch` проверяет stop до первого `POST launching` — если
+  stop пришёл, пока job ждала в очереди/backpressure, браузер не запускается.
+- **stop-grace после отмены** (аудит 12.2026): отмена `launching`/`recording`
+  ставит stop; запуск другой встречи той же комнаты с уже наступившим `run_at`
+  откладывается на `STOP_GRACE_S` (180 с), пока web-bot не выйдет (grace
+  определяется по событию `status:launching` — отмена `scheduled` его не
+  создаёт). Будущие `run_at` не сдвигаются, исходное время сохраняется во всех
+  retry; pending launch-команды в grace-окне остаются в очереди до следующего
+  drain.
+- **Отложенный stop в web-bot**: stop для job, ещё не взятой в работу,
+  запоминается (`pendingStops`, TTL 2 ч) и применяется в `runTask` до
+  подтверждения запуска; молча не теряется.
+- **`/finished` на cancelled**: отмена во время записи оставляет аудио на
+  диске; web-bot досылает `finished`, API регистрирует `audio_files`
+  (идемпотентно по `UNIQUE (job_id, kind)`), не делая transition — `cancelled`
+  терминален, файлы не остаются сиротами.
 - Постановка в RQ идемпотентна: `enqueue_job(dedupe=True)` не создаёт дубль,
   если задача `func+args` уже стоит в очереди, а `dedupe_started=True`
   (P2-6) считает дублем и уже выполняющуюся задачу — повторный `/finished`
   web-bot не запускает вторую обработку той же встречи. `QUEUE_CACHE_TTL_S`
   (30 с, P2-13) — как часто переоценивается режим rq/direct.
-- Базовые образы `python:3.12-slim`, `node:20-bookworm-slim` и CUDA-база
-  `nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04` (manifest list) закреплены по
-  digest; redis-тег оставлен плавающим осознанно, чтобы `up` не пересоздавал
-  очередь.
+- Базовые образы `python:3.12-slim`, `node:20-bookworm-slim`, `redis:7.4` и
+  CUDA-база `nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04` (manifest list)
+  закреплены по digest. Смену digest redis делать осознанно, в окне без
+  активных встреч: `up` пересоздаст контейнер и сбросит очередь.
 
 ## Выгрузка в самба-шару (SMB-зеркало, `mnema/core/export.py`)
 
@@ -443,11 +504,13 @@
   и relay без STARTTLS письмо не отправляется (fail-closed) — осознанный
   обход только через `SMTP_ALLOW_PLAINTEXT=1` (в этом случае AUTH открытым
   текстом, warning в лог). Реализация: `_smtp_send` в `mnema/core/notify.py`.
-- Вход в панель (`POST /auth/login`, токен `API_TOKEN`) лимитируется по IP:
-  `AUTH_LOGIN_MAX_ATTEMPTS` (10; `0` выключает) за `AUTH_LOGIN_WINDOW_S`
-  (300 с; `<=0` трактуется как 300). Счётчик in-memory на процесс api; за
-  reverse-proxy IP клиента — адрес прокси, поэтому лимит общий.
-  `X-Forwarded-For` намеренно не используется (подделывается клиентом).
+- Вход в панель (`POST /auth/login` — логин/пароль, не токен) лимитируется по
+  IP и имени аккаунта: `AUTH_LOGIN_MAX_ATTEMPTS` (10; `0` выключает) за
+  `AUTH_LOGIN_WINDOW_S` (300 с; `<=0` трактуется как 300), для имени порог ×10
+  против lockout-DoS. Счётчик in-memory на процесс api; за reverse-proxy IP
+  клиента — адрес прокси, поэтому IP-лимит общий. `X-Forwarded-For` намеренно
+  не используется (подделывается клиентом). Роли/сессии — раздел
+  «Авторизация и роли».
 
 ## Почта: расписание из IMAP (`mnema/core/mail_sync.py`)
 
@@ -461,6 +524,12 @@
   включая поддомены). Пустой список = deny all: письма пропускаются, в лог
   идёт warning. Голые подстроки (`example.ru`) игнорируются с warning — иначе
   подстрочное совпадение по заголовку позволяло подделать отправителя.
+- Фильтры темы/комнаты (аудит 12.2026): `MAIL_TOPIC_MATCHES`/
+  `MAIL_TOPIC_NOT_MATCHES` (SUMMARY, при пустом — тема письма) и
+  `MAIL_ROOM_MATCHES`/`MAIL_ROOM_NOT_MATCHES` (ICS LOCATION). Семантика как у
+  макросов Zabbix: пусто — фильтр выключен, MATCHES — только совпавшее,
+  NOT_MATCHES — исключить совпавшее. Битый regexp = no-match (fail-closed).
+  Гейт применяется к REQUEST/PUBLISH; CANCEL ищет по UID без фильтра.
 - APScheduler-тик `mail_sync` — раз в минуту; реальный интервал `MAIL_POLL_MIN`
   (по умолчанию 5). Опрос идёт в потоке планировщика api, не в HTTP-запросе.
 - Чтение — `BODY.PEEK[]`, чтобы не ставить `\Seen`; флаг ставится только при
@@ -496,8 +565,12 @@
   активные `processing`/`uploading` по-прежнему дают `mail_update_ignored`.
   `METHOD:CANCEL` отменяет через `cancel_job` (как planer).
   Событие без UID получает `mailmsg:<sha1>` от Message-ID/темы/комнаты/времени.
-  Прошедшие встречи (старше `MAIL_PAST_GRACE_MIN`) не импортируются; CANCEL
-  обрабатывается всегда. Чужие Job с тем же UID не трогаются.
+  При переносе идущей встречи сбой `cancel_job`/`create_job` возвращает UID
+  старой встрече (`restore_uid`), чтобы следующее письмо серии нашло её и путь
+  самовосстановился; событие `mail_rescheduled` пишется только после успешного
+  создания новой встречи. Прошедшие встречи (старше `MAIL_PAST_GRACE_MIN`) не
+  импортируются; CANCEL обрабатывается всегда. Чужие Job с тем же UID не
+  трогаются.
 - Ограничения: `RRULE` не разворачивается (импортируется первый `DTSTART`);
   несколько календарей в письме обрабатываются независимо.
 - API: `GET /api/mail/status`, `POST /api/mail/test`, `POST /api/mail/poll`;
@@ -532,7 +605,8 @@
 ## Документация API
 
 - `docs/api.md` — описание REST API (маршруты, ответы, переходы статусов,
-  авторизация `API_TOKEN`); автодокументация FastAPI — `/docs`, `/redoc`
+  авторизация: машинные `API_TOKEN`/`INTERNAL_API_TOKEN`, пользовательские
+  сессии и роли); автодокументация FastAPI — `/docs`, `/redoc`
   (security-схемы X-API-Key/Bearer/cookie регистрируются в `_custom_openapi`
   в `mnema/api/main.py`). При изменении маршрутов/поведения/периметра —
   обновляйте `docs/api.md` в том же коммите (проверялось по `26b1a8c`:
@@ -705,7 +779,7 @@ def test_add_large_numbers():
   `./venv/bin/python -m pytest tests/<affected_files> -q` (см. `test.md` и раздел
   «Особенности тестов» выше; полный прогон — только с большим timeout).
 - Для web-bot (Node.js): `node --test web-bot/test/` для затронутых модулей
-  (автотесты есть, 284 шт.); быстрая проверка синтаксиса — `node --check src/<file>.js`.
+  (автотесты есть, 346 шт.); быстрая проверка синтаксиса — `node --check src/<file>.js`.
 - Если тесты падают — править код, контейнеры НЕ трогать.
 
 ### 2. Ask the User About Rebuild/Restart (mandatory)

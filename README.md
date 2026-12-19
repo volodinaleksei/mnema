@@ -21,6 +21,7 @@ LLM (`ollama`) **не деплоятся** Mnema — подключение по
 - автоподключение к запланированным встречам Zoom по расписанию (импорт `.ics`),
 - автоматический приём расписания из почты (IMAP + ICS-приглашения): создание,
   перенос и отмена встреч по письмам (`MAIL_*` в `.env`, страница «Почта»),
+  фильтры тем/комнат `MAIL_TOPIC_*_MATCHES` и `MAIL_ROOM_*_MATCHES`,
 - запись микса с ack‑протоколом и **salvage**‑восстановлением после обрывов —
   приоритет «звук записывается всегда»,
 - VAD → диаризация (pyannote) → ASR по сегментам → эмбеддинги → матчинг с
@@ -132,6 +133,10 @@ worker'а ограничена размером куска, а не длител
 Атрибуция говорящих уточняется пофразово и пословно: ASR‑фразы режутся по
 границам diar turns (при частых перебиваниях — по словам, `DIAR_WORD_SPLIT`),
 чужие фразы переносятся в свой кластер по voiceprint‑проверке (`_phrase_resort`).
+Если speaker‑ветка обогнала ASR, resort откладывается (`phrase_resort_wait`) и
+выполняется задачей `run_phrase_backfill` после `asr_done`; успешный проход
+one-shot снимает wait‑событие, при ошибке/отсутствии ASR оно сохраняется для
+повтора.
 
 Порядок «уточнение людей → анализ»: LLM‑протокол строится **после** того,
 как все говорящие определены. При нераспознанных голосах Job останавливается
@@ -173,6 +178,16 @@ processing` разрешён как fallback для `/finished`, если ста
   очередь второй раз), watchdog `stalled_recording_watch` поднимает зависшие
   в `recording`;
 - EBML‑склейка сегментов без потерь на битых швах;
+- **отмена запущенной встречи**: `launching`/`recording` получают stop, а запуск
+  другой встречи той же комнаты с наступившим `run_at` откладывается на
+  stop‑grace (`STOP_GRACE_S` = 180 с), пока бот не вышел из комнаты; отмена
+  `scheduled` grace не создаёт, будущие `run_at` не сдвигаются. Если stop
+  пришёл, когда job ещё не взята в работу, web-bot запоминает его и проверяет
+  до первого `POST launching` (`confirmLaunch`), не запуская браузер зря;
+- **`/finished` на `cancelled`**: если встречу отменили во время записи,
+  web-bot всё равно регистрирует аудиофайлы (идемпотентно по `UNIQUE (job_id,
+  kind)`), чтобы запись не оставалась сиротой до retention; статус остаётся
+  терминальным `cancelled`;
 - ручной безопасный выход из «бессмертной» встречи: `POST /api/jobs/{id}/confirm-end`
   присылает письмо со ссылками «Завершить» / «Посмотреть экран».
 
@@ -206,7 +221,8 @@ LLM‑детекция). Решение фиксируется в `jobs.split_js
   уточнений, реестр голосов (регистрация с микрофона, прослушивание эталонов
   и кластеров, переверификация), редактирование сегментов, почта (состояние
   IMAP, ручная проверка ящика, последние встречи из писем), настройки
-  оператора (`/settings`: почта, SMTP, LLM/ASR, пороги, retention, экспорт).
+  оператора (`/settings`: почта, SMTP, LLM/ASR, пороги, retention, экспорт),
+  управление учётками (`/users`: роли, блокировка, сброс пароля — только admin).
 - **REST**: полное описание — `docs/api.md`; Swagger — `GET /docs`.
 - **Уведомления** — HTML‑письма: failure + скриншот, `protocol_ready`,
   `awaiting_llm`, `confirm_end`, `job_export_failed`; cooldown и дайджест
@@ -243,7 +259,11 @@ Capabilities (деградация без внешних сервисов):
 - `MAIL_SCAN=0`/нет `MAIL_IMAP_HOST` → почта не опрашивается (`mail: not_configured`);
   при включении — `MAIL_IMAP_USER`/`MAIL_IMAP_PASSWORD` и обязательный
   allowlist `MAIL_IMAP_SENDERS` (адреса или `@домены`); пусто — письма
-  не импортируются; хост по умолчанию — `SMTP_HOST`.
+  не импортируются; хост по умолчанию — `SMTP_HOST`. Дополнительно тема
+  (`SUMMARY`/тема письма) и комната (`LOCATION`) фильтруются regexp-парами
+  `MAIL_TOPIC_MATCHES`/`MAIL_TOPIC_NOT_MATCHES` и
+  `MAIL_ROOM_MATCHES`/`MAIL_ROOM_NOT_MATCHES` (пусто — без фильтра; битый
+  regexp — fail-closed; CANCEL фильтров не касается).
 - `SMTP_HOST` задан, а `MNEMA_PUBLIC_URL` пуст/дефолтный `localhost`/`127.0.0.1` →
   `links: misconfigured` в `/api/capabilities` (и в `/health`) плюс warning на
   старте api: ссылки `confirm-end` и на протоколы в письмах откроются только на
@@ -254,6 +274,9 @@ Capabilities (деградация без внешних сервисов):
   а также в строке «Выгрузка в шару» на дашборде; retention работает
   fail-closed — старые записи не удаляются, приходит alert. Маркер появляется
   после первой успешной выгрузки или создаётся `scripts/smb-mount.sh`.
+  Проверка `export_state` кэшируется на 5 с и обновляется в фоне (таймаут 1 с):
+  зависший CIFS-маунт не блокирует `/health`, на холодном кэше отдаётся
+  `export: pending` (нейтральный бейдж на дашборде).
 - `SMTP_SSL=1` (или порт 465) — implicit TLS с первого байта, иначе STARTTLS;
   `SMTP_REQUIRE_TLS=1` запрещает отправку без него. Если заданы
   `SMTP_USER`/`SMTP_PASSWORD`, а relay не предлагает STARTTLS, письмо не
@@ -282,8 +305,8 @@ CIFS‑маунт (`scripts/smb-mount.sh`, обязателен `iocharset=utf8`
 
 ```bash
 python -m venv venv && ./venv/bin/pip install -r requirements.txt && ./venv/bin/pip install -r requirements-dev.txt
-./venv/bin/python -m pytest    # 1423 собрано (1413 passed, 10 skip), unit + api-integration + offline pipeline smoke (без сети/Zoom/GPU, ~3.5 мин)
-node --test web-bot/test/      # 314 тестов web-bot: ack-drain, record guard, salvage, склейка webm, детектор тишины, лимит длительности
+./venv/bin/python -m pytest    # 1688 passed, 10 skip, unit + api-integration + offline pipeline smoke (без сети/Zoom/GPU, ~5 мин)
+node --test web-bot/test/      # 346 тестов web-bot: ack-drain, record guard, salvage, склейка webm, детектор тишины, лимит длительности, launch-retry
 ```
 
 Postgres-smoke (миграции, Job CRUD, sequence) запускается только при
@@ -353,13 +376,21 @@ HEAD и только потом выполняет `reset --hard`; compose за�
   живёт на volume `data`; копия на сетевой ресурс появляется только при
   включённом SMB‑зеркале (`EXPORT_DIR`).
 - Пароли встреч не пишутся в логи и письма (`pwd_ref`, секреты вне git).
-- Авторизация веб‑панели — единый операторский токен: `API_TOKEN` даёт
-  `X-API-Key`/Bearer для API и cookie после `POST /auth/login`; ролей нет.
-  Неудачные входы лимитируются по IP: `AUTH_LOGIN_MAX_ATTEMPTS` (10) за
-  `AUTH_LOGIN_WINDOW_S` (300 с), `0` отключает лимит. Доступ — по сетевому
-  периметру. Панель и noVNC (порты 8000, 8080‑8100) по умолчанию слушают
+- Авторизация: машинный ключ `API_TOKEN` (`X-API-Key`/Bearer, web-bot/curl)
+  и учётки людей — вход логином/паролем (`POST /auth/login`), cookie
+  `mnema_session` (в БД только sha256 токена, TTL `USER_SESSION_TTL_DAYS`,
+  default 30, минимум 1 день), роли `admin`/`operator`; пароли — scrypt,
+  от `USER_PASSWORD_MIN_LEN` (12) до 128 символов. Периметр включается чисто
+  по env — задан `API_TOKEN` или `INTERNAL_API_TOKEN`; при обоих пустых
+  открытый режим доверенной сети (учётки не заводятся). Первый админ —
+  `ADMIN_BOOTSTRAP_USER`/`ADMIN_BOOTSTRAP_PASSWORD` (пароль дословно) при
+  пустой таблице `users`. Неудачные входы лимитируются по IP
+  (`AUTH_LOGIN_MAX_ATTEMPTS`, 10, за `AUTH_LOGIN_WINDOW_S`, 300 с) и по имени
+  аккаунта (порог ×10 — против lockout-DoS); `0` отключает лимит. Браузерные
+  POST с сессией защищены CSRF (same-origin или double-submit cookie
+  `mnema_csrf`). Панель и noVNC (порты 8000, 8080‑8100) по умолчанию слушают
   только `127.0.0.1`; не выставляйте их в недоверенную сеть без
-  reverse-proxy/SSH-туннелей, `API_TOKEN`, `VNC_PASSWORD`.
+  reverse-proxy/SSH-туннелей, `API_TOKEN`/учётных записей, `VNC_PASSWORD`.
 - Контейнеры — от непривилегированного пользователя `mnema` (uid 10001);
   web-bot не получает секреты из `.env` (SMTP/IMAP/HF/LLM-ключи — только
   api/worker, web-bot'у передан явный список рантайм-переменных в compose).

@@ -35,8 +35,10 @@ REST API сервиса `api` (FastAPI). Маршруты разнесены п�
   сессией `mnema_session` (браузер UI) — требуется same-origin
   (`Origin`/`Referer`) или заголовок `X-CSRF-Token` против cookie `mnema_csrf`
   (double-submit). Проверка идёт **до** выполнения handler: при `403` действие
-  уже не выполняется. Клиенты с `X-API-Key`/`Bearer` и запросы без сессии
-  (curl, web-bot, открытый режим) — без CSRF-проверки.
+  уже не выполняется. Страницы с формами (`/settings`, `/users`,
+  `/auth/profile`) выставляют cookie `mnema_csrf` уже на GET — hidden-поле
+  и cookie совпадают с первого POST. Клиенты с `X-API-Key`/`Bearer` и запросы
+  без сессии (curl, web-bot, открытый режим) — без CSRF-проверки.
   Страницы UI отдаются с `Referrer-Policy: same-origin` (не `no-referrer`):
   при `no-referrer` Chromium шлёт `Origin: null` на обычный form POST, и
   формы из браузера получали бы `403 CSRF: чужой origin`. На внешние сайты
@@ -77,10 +79,11 @@ REST API сервиса `api` (FastAPI). Маршруты разнесены п�
 
 - Токен сессии — 48 случайных байт; в БД хранится только его sha256
   (`user_sessions.token_hash`), поэтому дамп БД не выдаёт чужие сессии. Срок —
-  `USER_SESSION_TTL_DAYS` (default 30, абсолютный, без продления), отзыв —
-  logout/блокировка/смена пароля. Пароли — scrypt
-  (`scrypt$N$r$p$salt$hash`, n=32768), не короче `USER_PASSWORD_MIN_LEN`
-  (default 12).
+  `USER_SESSION_TTL_DAYS` (default 30, абсолютный, без продления; значения
+  `< 1` клампятся к 1 дню), отзыв — logout/блокировка/смена пароля. Пароли —
+  scrypt (`scrypt$N$r$p$salt$hash`, n=32768), длина от `USER_PASSWORD_MIN_LEN`
+  (default 12) до 128 символов; слишком длинный пароль отклоняется до
+  вычисления scrypt.
 - Без личности: `/api/*` и не-GET → `401`; GET HTML-навигация → `302` на
   `/auth/login`.
 - Роль `operator` не получает: `/settings*`, `/api/settings*`, `/users*`,
@@ -105,10 +108,13 @@ REST API сервиса `api` (FastAPI). Маршруты разнесены п�
 регистрация сессии, `Set-Cookie: mnema_session` (httponly, SameSite=Lax,
 `Secure` на https) и `302` на `/`; ошибка — `401` с формой. В открытом
 режиме (машинных ключей нет) — редирект на `/` без действий.
-Неудачные попытки ограничены по IP и по имени аккаунта: после
-`AUTH_LOGIN_MAX_ATTEMPTS` (default `10`) за `AUTH_LOGIN_WINDOW_S` секунд
-(default `300`) — `429` с `Retry-After`. Успешный вход сбрасывает счётчики.
-Ответы входа — `Cache-Control: no-store`, `Referrer-Policy: no-referrer`.
+Неудачные попытки ограничены по IP и по имени аккаунта: для IP порог
+`AUTH_LOGIN_MAX_ATTEMPTS` (default `10`), для имени аккаунта — в 10 раз
+больше (защита от lockout-DoS одним IP), окно `AUTH_LOGIN_WINDOW_S` (default
+`300` секунд); превышение — `429` с `Retry-After`. Имя в лимитере
+нормализуется (`strip().lower()`), как и при входе. Успешный вход сбрасывает
+счётчики. Ответы входа — `Cache-Control: no-store`,
+`Referrer-Policy: no-referrer`.
 
 ### `POST /auth/logout`
 
@@ -126,8 +132,9 @@ double-submit). Текущий пароль обязателен; новый п�
 
 `ADMIN_BOOTSTRAP_USER` + `ADMIN_BOOTSTRAP_PASSWORD` (оба обязательны для
 действия): при старте api, если периметр включён (задан машинный ключ) и
-таблица `users` пуста, создаётся админ. Ошибка конфигурации (короткий
-пароль) валит старт заметно. Если пользователи уже есть — bootstrap
+таблица `users` пуста, создаётся админ. Пароль берётся из env дословно
+(ведущие/хвостовые пробелы значимы, не обрезаются). Ошибка конфигурации
+(короткий пароль) валит старт заметно. Если пользователи уже есть — bootstrap
 пропускается (лог); если ключей нет — пропускается с warning (см. выше).
 
 ## Пользователи (`/users`)
@@ -144,7 +151,7 @@ hidden-полем `csrf`; операторская часть UI (создани
 | `POST /users/create` | `username`, `role` (`admin`/`operator`), `password`, `csrf` | `303`; `422` с текстом ошибки при неверном имени/коротком пароле/дубле |
 | `POST /users/{id}/role` | `role`, `csrf` | смена роли; собственную роль менять нельзя (`409`) |
 | `POST /users/{id}/active` | `active` (`0`/`1`), `csrf` | блокировка/разблокировка; себя — нельзя (`409`); блокировка гасит живые сессии |
-| `POST /users/{id}/password` | `password`, `csrf` | сброс пароля админом: все сессии цели отзываются, редирект на вход |
+| `POST /users/{id}/password` | `password`, `csrf` | сброс пароля админом: все сессии цели отзываются одной транзакцией; чужой сброс → редирект на `/users` (сессия админа жива), свой → `/auth/login` с очисткой cookie |
 
 Имя пользователя: `[a-z0-9][a-z0-9._-]{1,31}` (строчные латиница/цифры,
 `.` `-` `_`); пароли — см. политику выше.
@@ -277,6 +284,12 @@ web-bot, для `uploading` незавершённые загрузки пере
 (`POST /jobs/{jid}/delete`, см. раздел WEB UI); в `processing`/`uploading`
 оно запрещено (`409`), чтобы не гоняться с воркером за рабочий каталог.
 
+Отмена запущенной встречи (`launching`/`recording`) включает stop-grace:
+запуск другой встречи той же комнаты, чей `run_at` уже наступил, откладывается
+до `STOP_GRACE_S` (180 с) после отмены — web-bot мог ещё не выйти из комнаты.
+Отмена `scheduled`-встречи grace не создаёт; будущие `run_at` не сдвигаются,
+исходное время сохраняется во всех retry.
+
 ### `GET /api/jobs/{jid}/join-info`
 
 Служебный эндпоинт для web-bot: возвращает `{meeting_id, pwd, join_link,
@@ -365,6 +378,9 @@ salvage ubitogo web-bot) не даёт 409 — файлы перезаписыв
 
 Ручное завершение встречи оператором (web-bot выходит из созвона).
 Допустимо только для статусов `launching` / `recording` (иначе `409`).
+Если web-bot ещё не взял задачу в работу (очередь/backpressure), stop
+запоминается и применяется при старте задачи до подтверждения `launching` —
+команда не теряется.
 
 Ответ: `{"ok": true, "status": "...", "stop_queued": true}`
 
@@ -1151,9 +1167,12 @@ removed|unknown","confidence":0.0-1.0,"reason":str,"model":str,"vision":bool}`;
 Проверяет: доступные возможности (LLM/ASR; почта — `configured`/`not_configured`
 без сетевого probe), состояние Zoom-сессии
 (последняя `SessionHealth`, результат health-check забирается из redis), доступность
-очереди (Redis ping). DB/Redis-пробы
+очереди (Redis ping с socket-connect/read timeout 1 с). DB/Redis-пробы
 кэшируются на 5 секунд, чтобы частый мониторинг не создавал лишнюю нагрузку;
-деградация Redis видна на следующем тике compose-healthcheck.
+деградация Redis видна на следующем тике compose-healthcheck. Состояние
+`export` кэшируется на 5 с и обновляется в фоновом потоке с таймаутом 1 с:
+зависший CIFS-маунт не блокирует `/health` (на холодном кэше/во время
+refresh отдаётся `export.state = "pending"`).
 
 Capabilities отдаются БЕЗ синхронных сетевых probe (12.2026: probe 2×5 с на
 каждый healthcheck-интервал 30 с — api уходил в unhealthy при живой БД и

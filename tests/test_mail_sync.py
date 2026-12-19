@@ -1143,6 +1143,17 @@ def test_mail_page_and_nav(client):
     assert 'class="empty compact"' not in r.text
 
 
+def test_mail_page_shows_configured_filters(client, monkeypatch):
+    """Заданные regexp-фильтры темы/комнаты видны на странице /mail."""
+    monkeypatch.setenv("MAIL_TOPIC_MATCHES", "Планёрка.*")
+    monkeypatch.setenv("MAIL_ROOM_NOT_MATCHES", "Гость")
+    r = client.get("/mail")
+    assert r.status_code == 200
+    assert "Планёрка.*" in r.text
+    assert "Гость" in r.text
+    assert "MATCHES" in r.text
+
+
 def test_dashboard_shows_mail_row(client, monkeypatch):
     import redis as _redis
     monkeypatch.setattr(_redis.Redis, "ping", lambda self, *a, **k: True)
@@ -1353,6 +1364,8 @@ def test_mail_page_marks_partial_errors_without_fatal_error(client, monkeypatch)
         "user": "u@example.ru", "has_password": True, "mailbox": "INBOX",
         "senders": [], "poll_min": 5, "initial_days": 7,
         "past_grace_min": 30, "mark_seen": False,
+        "topic_matches": "", "topic_not_matches": "",
+        "room_matches": "", "room_not_matches": "",
     })
     r = client.get("/mail")
     assert r.status_code == 200
@@ -1481,3 +1494,101 @@ def test_poll_reschedule_running_cancel_failure_keeps_uid(
     assert result2["updated"] == 1
     jobs = _jobs()
     assert len(jobs) == 2  # дубля нет
+
+
+# ------------------------------------------------------- filters (MATCHES/…)
+
+def test_load_config_reads_filter_fields(monkeypatch):
+    monkeypatch.setenv("MAIL_TOPIC_MATCHES", "Планёрка")
+    monkeypatch.setenv("MAIL_TOPIC_NOT_MATCHES", "Тест")
+    monkeypatch.setenv("MAIL_ROOM_MATCHES", "Vip")
+    monkeypatch.setenv("MAIL_ROOM_NOT_MATCHES", "Gold")
+    from mnema.core.mail_sync import load_config
+    cfg = load_config()
+    assert cfg.topic_matches == "Планёрка"
+    assert cfg.topic_not_matches == "Тест"
+    assert cfg.room_matches == "Vip"
+    assert cfg.room_not_matches == "Gold"
+
+
+def test_topic_matches_allowlists_by_summary(db, conn, monkeypatch):
+    """MATCHES по теме: совпало — создаём, не совпало — пропускаем."""
+    monkeypatch.setenv("MAIL_TOPIC_MATCHES", "Планёрка")
+    conn.messages[2] = make_email(make_ics(uid="u2", summary="Планёрка"))
+    conn.messages[3] = make_email(make_ics(uid="u3", summary="Летучка"),
+                                  message_id="<m3@x>")
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 1
+    assert _jobs()[0].ics_uid == "u2"
+
+
+def test_topic_not_matches_excludes_by_summary(db, conn, monkeypatch):
+    monkeypatch.setenv("MAIL_TOPIC_NOT_MATCHES", "Летучка")
+    conn.messages[2] = make_email(make_ics(uid="u2", summary="Летучка"))
+    conn.messages[3] = make_email(make_ics(uid="u3", summary="Планёрка"),
+                                  message_id="<m3@x>")
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 1
+    assert _jobs()[0].ics_uid == "u3"
+
+
+def test_room_filter_is_independent_from_topic(db, conn, monkeypatch):
+    """Фильтр комнаты работает отдельно от темы: LOCATION вне MATCHES —skip."""
+    monkeypatch.setenv("MAIL_ROOM_MATCHES", "Gold")
+    conn.messages[2] = make_email(make_ics(uid="u2", location="Room Vip"))
+    conn.messages[3] = make_email(make_ics(uid="u3", location="Room Gold"),
+                                  message_id="<m3@x>")
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 1
+    assert _jobs()[0].ics_uid == "u3"
+
+
+def test_both_filters_must_pass(db, conn, monkeypatch):
+    """Встреча создаётся только если проходит и тему, и комнату."""
+    monkeypatch.setenv("MAIL_TOPIC_MATCHES", "Планёрка")
+    monkeypatch.setenv("MAIL_ROOM_MATCHES", "Vip")
+    conn.messages[2] = make_email(make_ics(uid="u2", summary="Планёрка",
+                                           location="Room Gold"))
+    conn.messages[3] = make_email(make_ics(uid="u3", summary="Летучка",
+                                           location="Room Vip"),
+                                  message_id="<m3@x>")
+    conn.messages[4] = make_email(make_ics(uid="u4", summary="Планёрка",
+                                           location="Room Vip"),
+                                  message_id="<m4@x>")
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 1
+    jobs = _jobs()
+    assert len(jobs) == 1 and jobs[0].ics_uid == "u4"
+
+
+def test_invalid_filter_regexp_fails_closed(db, conn, monkeypatch):
+    """Битый regexp-фильтр темы не должен создавать встречу (fail-closed)."""
+    monkeypatch.setenv("MAIL_TOPIC_MATCHES", "[unclosed")
+    conn.messages[2] = make_email(make_ics())
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 0
+    assert _jobs() == []
+
+
+def test_cancel_is_not_blocked_by_topic_filter(db, conn, monkeypatch):
+    """CANCEL ищет встречу по UID и не зависит от фильтра темы."""
+    start = _future(hours=0)
+    conn.messages[2] = make_email(make_ics(uid="uid-1@example.ru",
+                                           summary="Планёрка", start=start))
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    assert len(_jobs()) == 1
+    # теперь исключаем эту тему — но отмена обязана пройти
+    monkeypatch.setenv("MAIL_TOPIC_NOT_MATCHES", "Планёрка")
+    conn.messages[3] = make_email(
+        make_ics(uid="uid-1@example.ru", summary="Планёрка",
+                 method="CANCEL", include_dtstart=False),
+        message_id="<m2@x>")
+    result = poll_once(force=True)
+    assert result["cancelled"] == 1
+    assert _jobs()[0].status == "cancelled"

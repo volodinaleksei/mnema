@@ -82,6 +82,20 @@ SPECS: tuple[Spec, ...] = (
     _s("MAIL_IMAP_SENDERS", "mail", label="Фильтр отправителей",
        help="Адреса целиком или домены вида @example.ru через запятую; "
             "пусто — никому не доверять"),
+    _s("MAIL_TOPIC_MATCHES", "mail", label="Темы: создавать (MATCHES)",
+       help="Regexp по теме встречи; пусто — не фильтровать. Непусто — "
+            "создаём только совпавшее"),
+    _s("MAIL_TOPIC_NOT_MATCHES", "mail", label="Темы: не создавать "
+       "(NOT_MATCHES)",
+       help="Regexp по теме встречи; пусто — ничего не исключать. Совпало — "
+            "встреча не создаётся"),
+    _s("MAIL_ROOM_MATCHES", "mail", label="Комнаты: создавать (MATCHES)",
+       help="Regexp по комнате (LOCATION); пусто — не фильтровать. Непусто — "
+            "создаём только совпавшее"),
+    _s("MAIL_ROOM_NOT_MATCHES", "mail", label="Комнаты: не создавать "
+       "(NOT_MATCHES)",
+       help="Regexp по комнате (LOCATION); пусто — ничего не исключать. "
+            "Совпало — встреча не создаётся"),
     _s("MAIL_POLL_MIN", "mail", "int", label="Интервал опроса, мин", minimum=1),
     _s("MAIL_INITIAL_DAYS", "mail", "int", label="Глубина первого скана, дней",
        minimum=0, help="0 — весь ящик (осторожно)"),

@@ -107,6 +107,10 @@ class MailConfig:
     password: str
     mailbox: str
     senders: tuple[str, ...]
+    topic_matches: str
+    topic_not_matches: str
+    room_matches: str
+    room_not_matches: str
     poll_min: int
     initial_days: int
     max_per_poll: int
@@ -183,6 +187,66 @@ def _normalize_senders(raw: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(out))
 
 
+# ------------------------------------------------------------------ filters
+# Regexp-гейты (как макросы MATCHES/NOT_MATCHES в Zabbix): отдельная пара на
+# тему встречи (SUMMARY, при пустом — тема письма) и отдельная на комнату
+# (ICS LOCATION). MATCHES — пусто ⇒ не фильтруем; непусто ⇒ создаём только
+# совпавшее. NOT_MATCHES — непусто ⇒ НЕ создаём при совпадении. Битый regexp
+# считается несовпадением (fail-closed: встречу не создаём).
+_filter_re_cache: dict[str, re.Pattern | None] = {}
+
+
+def _compile_filter(pattern: str) -> re.Pattern | None:
+    """Скомпилировать фильтр-регулярку с кэшем; None — некомпилируема."""
+    if pattern in _filter_re_cache:
+        return _filter_re_cache[pattern]
+    try:
+        compiled: re.Pattern | None = re.compile(pattern)
+    except re.error as e:
+        log.warning("mail: invalid filter regexp %r: %s — treated as no-match",
+                    pattern[:120], e)
+        compiled = None
+    _filter_re_cache[pattern] = compiled
+    return compiled
+
+
+def _filter_allow(pattern: str, value: str, field: str) -> tuple[bool, str]:
+    """MATCHES: пустой паттерн — пропускаем; иначе только совпадение."""
+    if not pattern:
+        return True, ""
+    compiled = _compile_filter(pattern)
+    if compiled is None or not compiled.search(value or ""):
+        return False, f"{field} не совпала с фильтром MATCHES"
+    return True, ""
+
+
+def _filter_deny(pattern: str, value: str, field: str) -> tuple[bool, str]:
+    """NOT_MATCHES: пустой паттерн — не исключаем; совпадение — исключаем."""
+    if not pattern:
+        return True, ""
+    compiled = _compile_filter(pattern)
+    if compiled is None:
+        return False, f"{field}: фильтр NOT_MATCHES не разобран (битый regexp)"
+    if compiled.search(value or ""):
+        return False, f"{field} исключена фильтром NOT_MATCHES"
+    return True, ""
+
+
+def _event_allowed(cfg: MailConfig, *, topic: str,
+                   room: str) -> tuple[bool, str]:
+    """Проверить оба гейта (тема, комната). True — встречу можно создать."""
+    for pattern, value, field, deny in (
+            (cfg.topic_matches, topic, "тема", False),
+            (cfg.topic_not_matches, topic, "тема", True),
+            (cfg.room_matches, room, "комната", False),
+            (cfg.room_not_matches, room, "комната", True)):
+        ok, reason = (_filter_deny if deny
+                      else _filter_allow)(pattern, value, field)
+        if not ok:
+            return False, reason
+    return True, ""
+
+
 def load_config() -> MailConfig:
     security = _security()
     host = (settings.get("MAIL_IMAP_HOST", "").strip()
@@ -200,6 +264,10 @@ def load_config() -> MailConfig:
         mailbox=(settings.get("MAIL_IMAP_MAILBOX", "INBOX").strip()
                  or "INBOX"),
         senders=senders,
+        topic_matches=(settings.get("MAIL_TOPIC_MATCHES", "").strip()),
+        topic_not_matches=(settings.get("MAIL_TOPIC_NOT_MATCHES", "").strip()),
+        room_matches=(settings.get("MAIL_ROOM_MATCHES", "").strip()),
+        room_not_matches=(settings.get("MAIL_ROOM_NOT_MATCHES", "").strip()),
         poll_min=_env_int("MAIL_POLL_MIN", 5, minimum=1),
         initial_days=_env_int("MAIL_INITIAL_DAYS", 7, minimum=0),
         max_per_poll=_env_int("MAIL_MAX_PER_POLL", 50, minimum=1),
@@ -307,6 +375,10 @@ def status() -> dict:
         "user": cfg.user or None,
         "mailbox": cfg.mailbox,
         "senders": list(cfg.senders),
+        "topic_matches": cfg.topic_matches,
+        "topic_not_matches": cfg.topic_not_matches,
+        "room_matches": cfg.room_matches,
+        "room_not_matches": cfg.room_not_matches,
         "poll_min": cfg.poll_min,
         "initial_days": cfg.initial_days,
         "max_per_poll": cfg.max_per_poll,
@@ -896,6 +968,15 @@ def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
                    f"письмо: {mail.get('subject', '')}")
         return "cancelled", f"#{job.id}"
 
+    # Фильтры по теме/комнате (как макросы MATCHES/NOT_MATCHES). Гейт
+    # применяется только к созданию/обновлению (REQUEST/PUBLISH): CANCEL выше
+    # ищет встречу по UID и от фильтра не зависит (иначе ранее созданную
+    # встречу нельзя было бы отменить письмом).
+    gate_topic = _event_topic(mail, ev)
+    allowed, why = _event_allowed(cfg, topic=gate_topic, room=location)
+    if not allowed:
+        return "skipped", why
+
     # REQUEST: комната из LOCATION -> пресет planer_rooms.json. Если в ICS нет
     # ссылки — берём её из пресета; если ссылка есть, но без пароля (так шлёт
     # portal.example.ru) — пароль/ссылку берём из пресета, иначе бот попадает
@@ -948,7 +1029,7 @@ def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
     if start < now - dt.timedelta(minutes=cfg.past_grace_min):
         return "skipped", "встреча в прошлом"
     end = _as_utc(ev.get("end_at"))
-    topic = _event_topic(mail, ev)
+    topic = gate_topic
     dedup_uid = uid or _synthetic_uid(mail, ev, start)
     job = _find_by_uid(dedup_uid)
 

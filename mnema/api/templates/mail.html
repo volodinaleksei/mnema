@@ -23,6 +23,10 @@
     <tr><th>Учётка</th><td>{{ mail.user or '—' }} <span class="muted">(пароль {{ 'задан' if mail.has_password else 'не задан' }})</span></td></tr>
     <tr><th>Папка</th><td>{{ mail.mailbox }}</td></tr>
     <tr><th>Фильтр отправителей</th><td>{% if mail.senders %}{{ mail.senders|join(', ') }}{% else %}<span class="muted">не задан — письма не импортируются</span>{% endif %}</td></tr>
+    <tr><th>Темы: MATCHES</th><td>{% if mail.topic_matches %}<code>{{ mail.topic_matches }}</code>{% else %}<span class="muted">не задан — не фильтруем по теме</span>{% endif %}</td></tr>
+    <tr><th>Темы: NOT_MATCHES</th><td>{% if mail.topic_not_matches %}<code>{{ mail.topic_not_matches }}</code>{% else %}<span class="muted">не задан</span>{% endif %}</td></tr>
+    <tr><th>Комнаты: MATCHES</th><td>{% if mail.room_matches %}<code>{{ mail.room_matches }}</code>{% else %}<span class="muted">не задан — не фильтруем по комнате</span>{% endif %}</td></tr>
+    <tr><th>Комнаты: NOT_MATCHES</th><td>{% if mail.room_not_matches %}<code>{{ mail.room_not_matches }}</code>{% else %}<span class="muted">не задан</span>{% endif %}</td></tr>
     <tr><th>Интервал опроса</th><td>{{ mail.poll_min }} мин <span class="muted">(проверка — раз в минуту)</span></td></tr>
     <tr><th>Первый скан</th><td>{{ mail.initial_days }} дн. назад</td></tr>
     <tr><th>Прошедшие встречи</th><td>не импортировать старше {{ mail.past_grace_min }} мин</td></tr>
@@ -32,6 +36,11 @@
   <p class="muted">Настройки меняются на странице <a href="/settings">Настройки</a>
     (или в <code>.env</code>, ключи <code>MAIL_*</code>). Здесь показано текущее
     состояние; изменения из UI применяются без рестарта api.</p>
+  <p class="muted">Регулярки-фильтры работают как макросы Zabbix: <code>MATCHES</code>
+    — «создавать только совпавшее» (пусто — не фильтровать), <code>NOT_MATCHES</code>
+    — «не создавать при совпадении». Отдельная пара по теме встречи и отдельная —
+    по комнате (<code>LOCATION</code>). Встреча создаётся, только если проходит обе
+    пары; отмена (<code>CANCEL</code>) фильтров не касается.</p>
 </div>
 
 <div class="card">

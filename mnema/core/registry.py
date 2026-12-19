@@ -405,6 +405,24 @@ REGISTRY: tuple[Block, ...] = (
             readers="api (mail_sync)", when="allowlist отправителей",
             if_empty="никому не доверять (письма пропускаются); через "
                      "запятую — адреса целиком или домены вида @example.ru"),
+        Key("MAIL_TOPIC_MATCHES", DEFAULTED, "",
+            readers="api (mail_sync)", when="создавать только встречи, чья тема "
+            "(SUMMARY, а при пустом — тема письма) совпала с regexp",
+            if_empty="пусто — не фильтровать по теме (все проходящие по "
+                     "отправителю письма импортируются)"),
+        Key("MAIL_TOPIC_NOT_MATCHES", DEFAULTED, "",
+            readers="api (mail_sync)", when="не создавать встречи, чья тема "
+            "совпала с regexp (работает поверх MAIL_TOPIC_MATCHES)",
+            if_empty="пусто — ничего не исключать по теме"),
+        Key("MAIL_ROOM_MATCHES", DEFAULTED, "",
+            readers="api (mail_sync)", when="создавать только встречи, чья "
+            "комната (ICS LOCATION) совпала с regexp",
+            if_empty="пусто — не фильтровать по комнате (пустая LOCATION "
+                     "тоже проходит)"),
+        Key("MAIL_ROOM_NOT_MATCHES", DEFAULTED, "",
+            readers="api (mail_sync)", when="не создавать встречи, чья комната "
+            "совпала с regexp (работает поверх MAIL_ROOM_MATCHES)",
+            if_empty="пусто — ничего не исключать по комнате"),
         Key("MAIL_POLL_MIN", DEFAULTED, "5",
             readers="api (mail_sync)", when="интервал опроса ящика",
             if_empty="5 min (тик планировщика — 1 min)"),

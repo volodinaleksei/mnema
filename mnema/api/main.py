@@ -1,4 +1,4 @@
-"""Mnema api: REST (FT-21) + веб-интерфейс (FT-22) + APScheduler (6.4).
+"""Mnema api: REST + веб-интерфейс + APScheduler (6.4).
 
 Аудит 12.2026: main.py был «божественным модулем» на 2200+ строк (82 маршрута,
 122 функции). Здесь — только сборка app: lifespan, middlewares (периметр

@@ -1,4 +1,4 @@
-"""CRUD Job (FT-3, FT-21 бизнес-логика)."""
+"""CRUD Job (бизнес-логика)."""
 from __future__ import annotations
 
 import datetime as dt

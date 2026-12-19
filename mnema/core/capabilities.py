@@ -1,4 +1,4 @@
-"""Состояние capabilities (FT-39): computed + лёгкий health-probe с cooldown.
+"""Состояние capabilities: computed + лёгкий health-probe с cooldown.
 
 not_configured: URL пуст; configured: URL задан;
 misconfigured: URL задан, но probe не отвечает.

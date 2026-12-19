@@ -1,4 +1,4 @@
-"""Юнит-тесты разборщиков: LLM ответ -> JSON (FT-17), ASR verbose -> сегменты."""
+"""Юнит-тесты разборщиков: LLM ответ -> JSON, ASR verbose -> сегменты."""
 import pytest
 
 from mnema.core.llm_client import LLMError, _extract_json, validate_protocol, _map_reduce

@@ -74,7 +74,7 @@ function ebmlOffsetsStream(p) {
   return offs;
 }
 
-// ------------------------------------------------------------- finalize FT-6/41
+// ------------------------------------------------------------- finalize
 // segs: [{p, bytes, epochMs}] — по одному webm-потоку на фрейм-пайплайн;
 // общий хронометраж — epochMs (Date.now момента rec.start() по часам
 // контейнера). База шклы — первый сегмент. Один сегмент без шва — просто
@@ -233,7 +233,7 @@ export async function finalize(jobId, segs, webmPath, wavPath, mp3Path, state, e
     try { fs.rmSync(tmpMix, { force: true }); } catch { /* */ }
   }
 
-  // починка повреждённого webm (FT-6), если контейнер не читается. Берём
+  // починка повреждённого webm, если контейнер не читается. Берём
   // вариант с наилучшим ПОЛНЫМ ДЕКОДОМ. Сравниваем варианты ПО ПОЛНОМУ ДЕКОДУ
   // (ffmpeg-reencode с ignore_err, mkvmerge, сам исходный) и берём наилучший:
   // mkvmerge на оборванном без cues может съесть 97% payload (job 17).
@@ -304,7 +304,7 @@ export async function finalize(jobId, segs, webmPath, wavPath, mp3Path, state, e
     suspect = true;
     onEvent(ERROR, `записано ${writtenBytes} байт из ${browserBytes}, выброшенных браузером — часть аудио потеряна`);
   }
-  // wav и mp3 (mp3 сразу — FT-41a)
+  // wav и mp3 (mp3 сразу)
   let wavOk = false, mp3Ok = false;
   try {
     await execFileT("ffmpeg", ["-y", "-err_detect", "ignore_err", "-i", webmPath,

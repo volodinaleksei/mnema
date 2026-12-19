@@ -1,4 +1,4 @@
-"""Приём результата health-check Zoom-сессии из redis в SessionHealth (FT-24).
+"""Приём результата health-check Zoom-сессии из redis в SessionHealth.
 
 web-bot кладёт {ok, ts} в `mnema:session_health`, api переносит это в БД.
 Без redis приём — no-op, но не ошибка.

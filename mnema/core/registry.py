@@ -1,4 +1,4 @@
-"""Реестр ключей конфигурации (SSOT, FT-38).
+"""Реестр ключей конфигурации (SSOT).
 
 Классы ключей (по образцу Vexa config.v1):
   - "required-explicit": не задан/пуст => сервис НЕ стартует;
@@ -6,7 +6,7 @@
   - "capability":        ключ опциональной возможности (llm/asr);
                          сервис стартует в любом случае.
 
-Из этого же реестра генерируется .env.example (FT-37); тест на дрейф
+Из этого же реестра генерируется .env.example; тест на дрейф
 сравнивает файл с генерацией.
 """
 from __future__ import annotations
@@ -47,11 +47,11 @@ REGISTRY: tuple[Block, ...] = (
             readers="api/worker/web-bot", when="всегда",
             if_empty="redis:6379 по умолчанию"),
         Key("MNEMA_PUBLIC_URL", DEFAULTED, "http://localhost:8000",
-            readers="notifier/api", when="ссылки в письмах (FT-35b)",
+            readers="notifier/api", when="ссылки в письмах",
             if_empty="http://localhost:8000"),
         Key("APP_TZ", DEFAULTED, "Europe/Moscow",
             readers="api/worker/web-bot (UI, уведомления, cron)",
-            when="отображение и ввод даты (FT-22)",
+            when="отображение и ввод даты",
             if_empty="Europe/Moscow",
             comment="пояс веб-интерфейса и писем; хранение всегда UTC"),
         Key("DATA_DIR", DEFAULTED, "/data",
@@ -210,16 +210,16 @@ REGISTRY: tuple[Block, ...] = (
         Key("RECORDER_URL_TEMPLATE", DEFAULTED,
             "https://app.zoom.us/wc/{meeting_id}/join?pwd={pwd}",
             readers="web-bot", when="старт сессии",
-            if_empty="шаблон по FT-1"),
+            if_empty="встроенный шаблон"),
         Key("BOT_PREJOIN_SECONDS", DEFAULTED, "420",
             readers="scheduler", when="плановые встречи",
             if_empty="7 min до start_at",
             comment="запас на LLM/VLM-проверки входа; должен быть меньше "
                     "JOIN_DEADLINE_MIN (дедлайн входа считается от запуска)"),
         Key("JOIN_DEADLINE_MIN", DEFAULTED, "15",
-            readers="web-bot", when="FT-5", if_empty="15 min"),
+            readers="web-bot", when="дедлайн входа в встречу", if_empty="15 min"),
         Key("SILENCE_END_TIMEOUT_MIN", DEFAULTED, "5",
-            readers="web-bot", when="FT-4", if_empty="5 min"),
+            readers="web-bot", when="автовыход по тишине", if_empty="5 min"),
         Key("SILENCE_ALERT_MIN", DEFAULTED, "10",
             readers="web-bot", when="ранний алерт оператору при тишине",
             if_empty="10 min; 0 — выключено",
@@ -238,9 +238,10 @@ REGISTRY: tuple[Block, ...] = (
             comment="звук выше порога сбрасывает таймер; comfort-noise Zoom "
                     "~ -60..-70 dBFS, шёпот ~ -45"),
         Key("BOT_MAX_DURATION_MIN", DEFAULTED, "360",
-            readers="web-bot", when="FT-4", if_empty="6 ч"),
+            readers="web-bot", when="жёсткий лимит длительности записи",
+            if_empty="6 ч"),
         Key("PAGE_RELOAD_RETRIES", DEFAULTED, "2",
-            readers="web-bot", when="FT-4", if_empty="2"),
+            readers="web-bot", when="перезагрузка страницы при сбое", if_empty="2"),
         Key("CAPTCHA_WAIT_MIN", DEFAULTED, "15",
             readers="web-bot", when="reCAPTCHA на Join (§12)",
             if_empty="15 min ждём ручного прохода через noVNC"),
@@ -274,13 +275,14 @@ REGISTRY: tuple[Block, ...] = (
                     "используйте VNC_PUBLISH_BIND; 127.0.0.1 здесь сделает "
                     "опубликованный порт недоступным"),
         Key("SESSION_HEALTHCRON", DEFAULTED, "0 9 * * *",
-            readers="scheduler", when="FT-24", if_empty="09:00 ежедневно"),
+            readers="scheduler", when="health-check Zoom-сессии",
+            if_empty="09:00 ежедневно"),
         Key("ANNOUNCE_ENABLED", DEFAULTED, "1",
-            readers="web-bot", when="анонс при входе в созвон (FT-10)",
+            readers="web-bot", when="анонс при входе в созвон",
             if_empty="включён",
             comment="0/false/off/no -> анонс пропускается; файла нет -> без анонса"),
         Key("ANNOUNCE_WAV", DEFAULTED, "templates/announce.wav",
-            readers="web-bot", when="FT-10",
+            readers="web-bot", when="аудио-объявление при входе",
             if_empty="templates/announce.wav; нет файла -> без объявления"),
         Key("WEBBOT_HEARTBEAT_FILE", DEFAULTED, "/data/web-bot.heartbeat",
             readers="web-bot/api", when="диагностика watchdog-а (в деталях события)",
@@ -332,7 +334,7 @@ REGISTRY: tuple[Block, ...] = (
             readers="web-bot (recorder)", when="override URL входа для тест-фикстур",
             if_empty="используется RECORDER_URL_TEMPLATE"),
     )),
-    Block("notify (обязателен; сбой без письма = дефект, FT-24)", (
+    Block("notify (обязателен; сбой без письма = дефект)", (
         Key("SMTP_HOST", REQUIRED,
             readers="notifier", when="всегда",
             if_empty="=> сервис не стартует"),
@@ -362,20 +364,21 @@ REGISTRY: tuple[Block, ...] = (
             readers="notifier", when="всегда",
             if_empty="=> сервис не стартует"),
         Key("NOTIFY_EMAIL_ADMIN", DEFAULTED, "",
-            readers="notifier", when="FT-35g", if_empty="без копии"),
+            readers="notifier", when="копия администратору", if_empty="без копии"),
         Key("NOTIFY_FROM", DEFAULTED, "Mnema <mnema@localhost>",
             readers="notifier", when="всегда", if_empty="Mnema <mnema@localhost>"),
         Key("ALERT_COOLDOWN_MIN", DEFAULTED, "60",
-            readers="notifier", when="FT-35v", if_empty="60 min"),
+            readers="notifier", when="кулдаун повторяющихся алертов",
+            if_empty="60 min"),
         Key("ALERT_DIGEST_CRON", DEFAULTED, "0 9 * * *",
-            readers="scheduler", when="FT-35v", if_empty="09:00"),
+            readers="scheduler", when="дайджест накопленных алертов", if_empty="09:00"),
         Key("NOTIFY_EVENTS", DEFAULTED,
             "job_failed=email,protocol_ready=email,"
             "awaiting_llm=email,job_export_failed=email,confirm_end=email,"
             "alert=email",
-            readers="notifier", when="FT-36; при отказе выгрузки в самбу; "
+            readers="notifier", when="событие -> канал; при отказе выгрузки в самбу; "
             "alert — письма от web-bot (/api/alert: reCAPTCHA, зависший вход)",
-            if_empty="дефолт из FT-36 + job_export_failed, confirm_end, alert"),
+            if_empty="дефолт + job_export_failed, confirm_end, alert"),
     )),
     Block("mail (расписание из IMAP; опционально)", (
         Key("MAIL_SCAN", DEFAULTED, "0",
@@ -441,10 +444,10 @@ REGISTRY: tuple[Block, ...] = (
     )),
     Block("asr (capability:asr; worker как клиент)", (
         Key("ASR_ENGINE", DEFAULTED, "gigastt",
-            readers="worker:asr", when="FT-12",
+            readers="worker:asr", when="выбор ASR-движка",
             if_empty="gigastt | faster-whisper"),
         Key("ASR_BASE_URL", CAPABILITY, "", capability="asr",
-            readers="worker:asr", when="FT-12/FT-39",
+            readers="worker:asr", when="подключение к внешнему ASR",
             if_empty="=> asr=not_configured, fallback faster-whisper",
             comment="пример: http://ai-host:9876"),
         Key("ASR_API_KEY", CAPABILITY, "", secret=True, capability="asr",
@@ -469,7 +472,7 @@ REGISTRY: tuple[Block, ...] = (
             readers="worker:asr", when="GPU-версия: segmentation/embedding batch",
             if_empty="4 (32 на 30-мин записи даёт OOM; поднимать осторожно)"),
         Key("DIARIZER", DEFAULTED, "pyannote-3.1",
-            readers="worker:asr", when="FT-25", if_empty="pyannote-3.1"),
+            readers="worker:asr", when="выбор модели диаризации", if_empty="pyannote-3.1"),
         Key("DIAR_SEG_STEP", DEFAULTED, "0",
             readers="worker:speaker", when="чувствительность к коротким сменам голоса",
             if_empty="дефолт pyannote (1.0 s)",
@@ -483,7 +486,7 @@ REGISTRY: tuple[Block, ...] = (
                     "одной ASR-фразы; пословные таймстампы (asr_json[].w) "
                     "режут её на реплики разных говорящих по diar turns"),
         Key("HF_TOKEN", CAPABILITY, "", secret=True, capability="asr",
-            readers="worker:asr,worker:speaker", when="FT-25/FT-27",
+            readers="worker:asr,worker:speaker", when="gated-веса pyannote",
             if_empty="pyannote gated weights недоступны: диаризация/эмбеддинги stub"),
         Key("HUGGINGFACE_TOKEN", CAPABILITY, "", secret=True, capability="asr",
             readers="worker:asr,worker:speaker", when="алиас HF_TOKEN (HF-SDK standard)",
@@ -537,10 +540,11 @@ REGISTRY: tuple[Block, ...] = (
             readers="worker:speaker", when="мин SNR при регистрации профиля",
             if_empty="3 dB"),
         Key("SPEAKER_T_CONFIRM", DEFAULTED, "0.65",
-            readers="worker:speaker", when="FT-27",
+            readers="worker:speaker", when="порог автоматического сопоставления",
             if_empty="0.65 (калибровать!)"),
         Key("SPEAKER_T_HINT", DEFAULTED, "0.45",
-            readers="worker:speaker", when="FT-27", if_empty="0.45"),
+            readers="worker:speaker", when="порог кандидата на уточнение",
+            if_empty="0.45"),
         Key("SPEAKER_MERGE_COS", DEFAULTED, "0.75",
             readers="worker:speaker",
             when="слияние переразбитых кластеров одного голоса до матчинга",
@@ -570,21 +574,22 @@ REGISTRY: tuple[Block, ...] = (
             "фразы в него",
             if_empty="0.45"),
         Key("REVIEW_TIMEOUT_HOURS", DEFAULTED, "48",
-            readers="worker:speaker", when="FT-28", if_empty="48 ч"),
+            readers="worker:speaker", when="тайм-аут уточнения", if_empty="48 ч"),
         Key("CONFIRM_END_TTL_HOURS", DEFAULTED, "48",
             readers="api (maintenance)", when="ссылка «Завершить запись» из письма",
             if_empty="48 ч", comment="<=0 — без срока действия (не рекомендуется)"),
     )),
     Block("llm (capability:llm; структурирование протокола)", (
         Key("LLM_BASE_URL", CAPABILITY, "", capability="llm",
-            readers="worker:structure", when="FT-40",
+            readers="worker:structure", when="подключение к LLM",
             if_empty="=> llm=not_configured, Job в awaiting_llm",
             comment="пример: http://ai-host:11434/v1"),
         Key("LLM_API_KEY", CAPABILITY, "", secret=True, capability="llm",
             readers="worker:structure", when="не-Ollama бренды",
             if_empty="пусто для Ollama"),
         Key("LLM_MODEL", CAPABILITY, "llama3-saiga:32b", capability="llm",
-            readers="worker:structure", when="FT-17", if_empty="llama3-saiga:32b"),
+            readers="worker:structure", when="выбор модели LLM",
+            if_empty="llama3-saiga:32b"),
         Key("LLM_MODEL_ALLOWLIST", DEFAULTED, "",
             readers="worker:structure", when="операторский гейт",
             if_empty="разрешены все модели"),
@@ -763,10 +768,10 @@ KEY_INDEX: dict[str, Key] = {
 
 
 def render_env_example() -> str:
-    """Генерирует .env.example (FT-37): комментарий у каждого ключа."""
+    """Генерирует .env.example: комментарий у каждого ключа."""
     lines: list[str] = []
     lines.append("# Mnema — .env.example")
-    lines.append("# Автогенерация из mnema/core/registry.py (FT-37/FT-38).")
+    lines.append("# Автогенерация из mnema/core/registry.py.")
     lines.append("# Классы: [R] required-explicit, [D] defaulted, [C:*] capability.")
     lines.append("# Пустое значение = ключ не задан; поведение — в комментарии.")
     for block in REGISTRY:
@@ -792,7 +797,7 @@ def render_env_example() -> str:
 def preflight(services: tuple[str, ...] | None = None,
               env: dict[str, str] | None = None,
               exclude: tuple[str, ...] = ()) -> list[str]:
-    """Проверяет required-explicit (FT-38). Возвращает список ошибок.
+    """Проверяет required-explicit. Возвращает список ошибок.
 
     Именует КЛЮЧ (не значение) и говорит, где взять пример.
     services: если указан, проверяются только ключи, которые читает сервис
@@ -818,7 +823,7 @@ def preflight(services: tuple[str, ...] | None = None,
 
 
 def state_for(capability: str) -> dict:
-    """Производное состояние capability (FT-39): computed из env/UI, не healthprobe."""
+    """Производное состояние capability: computed из env/UI, не healthprobe."""
     # Локальный импорт: settings импортирует registry (KEY_INDEX) на верхнем
     # уровне, поэтому обратный импорт здесь создал бы цикл.
     from . import settings

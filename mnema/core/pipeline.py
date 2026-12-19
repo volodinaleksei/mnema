@@ -1,4 +1,4 @@
-"""Оркестрация конвейера (FT-34) и валидные переходы статусов (HT-2).
+"""Оркестрация конвейера и валидные переходы статусов (HT-2).
 
 scheduled -> launching -> recording -> processing -> awaiting_llm? ->
 awaiting_review? -> done | failed. Retry шагов с backoff; повтор processing
@@ -250,7 +250,7 @@ def expire_confirm_end_requests() -> int:
 
 
 def review_timeout_check() -> int:
-    """FT-28: нет ответов по REVIEW_TIMEOUT_HOURS — публикуем с 'Голос N'."""
+    """Нет ответов по REVIEW_TIMEOUT_HOURS — публикуем с 'Голос N'."""
     hours = settings.get_int("REVIEW_TIMEOUT_HOURS", 48)
     now = dt.datetime.now(dt.timezone.utc)
     done = 0
@@ -277,7 +277,7 @@ def review_timeout_check() -> int:
                     r.status = "timeout"
                     r.answered_ts = now
                     r.answered_by = "timeout"
-                j.note = "уточнение по тайм-ауту (FT-28): публикуем как определено"
+                j.note = "уточнение по тайм-ауту: публикуем как определено"
                 ids.append(j.id)
         s.commit()
     # 5.1: после тайм-аута LLM-анализ всё равно выполняется (незавершённый

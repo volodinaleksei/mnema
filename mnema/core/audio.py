@@ -1,4 +1,4 @@
-"""Работа со звуком: ffmpeg/mkvmerge (FT-6/FT-41)."""
+"""Работа со звуком: ffmpeg/mkvmerge."""
 from __future__ import annotations
 
 import json
@@ -104,7 +104,7 @@ def repaired_pick(cands: list[tuple], slack: float = 60.0):
 
 
 def repair_webm(webm: Path) -> bool:
-    """Починить повреждённый при падении webm (FT-6).
+    """Починить повреждённый при падении webm.
 
     Режим mkvmerge опасен на обрыванном без cues: он пишет «исправленный»
     index, съедая payload (job 17: 34 MB -> 973 KB, 72 s из 3980 s). Поэтому
@@ -145,7 +145,7 @@ def repair_webm(webm: Path) -> bool:
 
 
 def webm_to_wav16k(webm: Path, wav: Path) -> None:
-    """webm (opus 48k) -> PCM WAV 16 kHz 16-bit mono (FT-6).
+    """webm (opus 48k) -> PCM WAV 16 kHz 16-bit mono.
 
     `-f wav` явно: вызывающие пишут в `.part` для атомарной замены,
     а ffmpeg выводит muxer по расширению и на `meeting.wav.part` упал бы
@@ -166,7 +166,7 @@ def _mp3_tmp_path(mp3: Path) -> Path:
 
 
 def wav16k_to_mp3(wav: Path, mp3: Path, bitrate: str = "64k") -> bool:
-    """Распространённый mp3 для выгрузки (FT-41a): 44.1 kHz mono ~64 kbit/s.
+    """Распространённый mp3 для выгрузки: 44.1 kHz mono ~64 kbit/s.
 
     Возвращает False если mp3-encoder недоступен (тогда выдаётся webm).
     """
@@ -182,7 +182,7 @@ def wav16k_to_mp3(wav: Path, mp3: Path, bitrate: str = "64k") -> bool:
 
 
 def webm_to_mp3(webm: Path, mp3: Path, bitrate: str = "64k") -> bool:
-    """Из сырого webm сразу mp3 (не ждя ASR — FT-41a: mp3 появляется сразу)."""
+    """Из сырого webm сразу mp3 (не ждя ASR — mp3 появляется сразу)."""
     tmp = _mp3_tmp_path(mp3)
     r = run(["ffmpeg", "-y", "-err_detect", "ignore_err", "-i", str(webm),
              "-ar", "44100", "-ac", "1", "-b:a", bitrate, str(tmp)])

@@ -781,7 +781,7 @@ HTML-форма по группам. POST защищён double-submit CSRF-cook
 
 ### `PATCH /api/protocols/{pid}/segments`
 
-FT-32: ручное исправление имён говорящих в сегментах встречи.
+Ручное исправление имён говорящих в сегментах встречи.
 
 Тело: `{"segments": [{"id": <segment_id>, "speaker_name": "Иванов И. И."}, ...]}`
 
@@ -1301,7 +1301,7 @@ writable либо маркера нет — retention fail-closed приоста
   `FailedJobRegistry`, при его пустоте — полный повторный enqueue; после
   `PROCESSING_MAX_REQUEUES` (default 3) — `failed` + алерт;
   `expire_confirm_end_requests` (ссылки старше `CONFIRM_END_TTL_HOURS`);
-  `gc_stale_uploads`; `review_timeout_check` (FT-28); `dispatch_pending`
+  `gc_stale_uploads`; `review_timeout_check`; `dispatch_pending`
   (очередь писем); `retention_purge` (`RETENTION_DAYS`, default 180;
   0 = выключено): чистка терминальных job'ов старше N дней (строки БД +
   файлы, ≤50/тик) + ретраи выгрузки в SMB.

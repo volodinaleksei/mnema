@@ -1,10 +1,10 @@
-"""Нормализация ссылок-приглашений Zoom (FT-1) + структурные причины сбоя (FT-5)."""
+"""Нормализация ссылок-приглашений Zoom + структурные причины сбоя."""
 from __future__ import annotations
 
 import re
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse
 
-# FT-5: структурные причины, которые НЕ ретраятся
+# структурные причины, которые НЕ ретраятся
 STRUCTURAL_FAIL_REASONS = frozenset({
     "zoom_requires_rtms", "auth_session_missing", "waiting_room_stuck",
 })

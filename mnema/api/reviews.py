@@ -38,7 +38,7 @@ class ReviewAnswer(BaseModel):
 
 @router.post("/api/reviews/{rid}")
 def api_answer_review(rid: int, body: ReviewAnswer, request: Request):
-    """FT-28: ответ оператора; применяется ко всему кластеру."""
+    """Ответ оператора; применяется ко всему кластеру."""
     from ..core.speaker import apply_review_answer
     with get_session() as s:
         r = s.get(ReviewRequest, rid)

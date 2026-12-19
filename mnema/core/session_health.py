@@ -1,4 +1,4 @@
-"""Приём результата health-check Zoom-сессии от web-bot (FT-24).
+"""Приём результата health-check Zoom-сессии от web-bot.
 
 web-bot выполняет проверку профиля и кладёт результат в redis-список
 `mnema:session_health` (см. web-bot/src/index.js). Здесь результат

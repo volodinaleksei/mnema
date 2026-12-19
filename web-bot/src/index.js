@@ -1,4 +1,4 @@
-// Mnema web-bot: запускает записи встреч Zoom через веб-клиент (FT-1..10, 41).
+// Mnema web-bot: запускает записи встреч Zoom через веб-клиент.
 // Читает задачи из redis (mnema:launch), шлёт статусы/события обратно в API.
 // VNC-сессия (концепт "настройка + экраны встреч") — в vnc_manager.js.
 import { createClient } from "redis";

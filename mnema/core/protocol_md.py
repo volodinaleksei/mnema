@@ -1,4 +1,4 @@
-"""Сборка протокола (FT-18/FT-19): Markdown + DOCX.
+"""Сборка протокола: Markdown + DOCX.
 
 DOCX по шаблону templates/protocol.docx если есть; иначе базовый документ.
 """

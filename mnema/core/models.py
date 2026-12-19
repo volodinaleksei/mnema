@@ -236,7 +236,7 @@ class SessionHealth(Base):
 
 
 class Notification(Base):
-    """Очередь/журнал уведомлений (FT-35): живёт рестарт (в БД и redis)."""
+    """Очередь/журнал уведомлений: живёт рестарт (в БД и redis)."""
     __tablename__ = "notifications"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

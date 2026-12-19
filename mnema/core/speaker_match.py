@@ -202,7 +202,7 @@ def _build_centroids(s, job_id: int, wav: Path,
 
 
 def run_speaker(job_id: int) -> None:
-    """FT-25..28: embedding кластеров + матчинг + review заполнение.
+    """Embedding кластеров + матчинг + review заполнение.
 
     V5: кластеры с ответом оператора (confirmed не автоматом) — замочены:
     повторный матчинг (rematch после backfill) не переходит в них имена.

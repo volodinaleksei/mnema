@@ -1,8 +1,7 @@
 """Голосовая идентификация (4.6): эмбеддинги, матчинг с порогами, ответы оператора.
 
 Тяжёлая часть (pyannote embedding) — lazy import: если модель не
-установлена/используется CPU-only stub, система не упадает (холодный старт,
-FT-29). Embedding — вектор; сравнение — косинусное сходство (FT-27).
+установлена/используется CPU-only stub, система не упадает (холодный старт).
 """
 from __future__ import annotations
 
@@ -101,7 +100,7 @@ def _pyannote_embedding(path: Path) -> list[float]:
 
 
 def quality_gate(path: Path) -> tuple[bool, str]:
-    """FT-29a: длительность + SNR/уровень — иначе перезапись.
+    """Длительность + SNR/уровень — иначе перезапись.
 
     'Мёртвый' микрофон (RMS ~0) и шум с SNR < ~3 dB отбрасываются:
     embedding с такой записи загрязняет профиль. Пороги env-тюнингуемые."""
@@ -126,7 +125,7 @@ def quality_gate(path: Path) -> tuple[bool, str]:
     return True, "ok"
 
 
-# ---- косинусное сходство и матчинг (FT-27) --------------------------------
+# ---- косинусное сходство и матчинг -----------------------------------------
 def cosine(a: list[float], b: list[float]) -> float:
     if not a or not b or len(a) != len(b):
         return 0.0
@@ -212,7 +211,7 @@ def _cluster_embedding_for(s, job_id: int, cluster_label: str) -> list[float] | 
 
 def apply_review_answer(rid: int, employee_id: int | None, employee_name: str | None,
                         create_new: bool, answered_by: str) -> str | None:
-    """FT-28/FT-32: ответ применяется ко всему кластеру + доклеивает профиль."""
+    """Ответ применяется ко всему кластеру + доклеивает профиль."""
     # Имя из ответа оператора: trim, длинное режем до VARCHAR(255)
     # профиля/сегмента (P2-1). Пустое имя недопустимо, когда профиль создаётся
     # или подбирается по имени (P3-9): иначе в реестре и стенограмме появлялся
@@ -276,7 +275,7 @@ def apply_review_answer(rid: int, employee_id: int | None, employee_name: str | 
                 seg.speaker_name = name
                 seg.speaker_source = "voiceprint"
             seg.needs_review = False
-        # update match_stats (FT-33)
+        # update match_stats
         if r.candidate_profile_id:
             v = s.get(VoiceProfile, r.candidate_profile_id)
             if v:

@@ -1,4 +1,4 @@
-// Запись встречи Zoom через веб-клиент (FT-1..10, FT-41).
+// Запись встречи Zoom через веб-клиент.
 // Техника по разделу 3 ТЗ: патч RTCPeerConnection до навигации, микширование
 // удалённых аудиодорожек в AudioContext, MediaRecorder(opus/webm), выкачивание
 // чанков каждые 5 с, проверка состояний страницы.
@@ -51,7 +51,7 @@ function ensureSilenceWav(dataDir) {
   }
 }
 
-// Health-check Zoom-сессии (FT-24): открыть app.zoom.us КОПИЕЙ persistent-profile
+// Health-check Zoom-сессии: открыть app.zoom.us КОПИЕЙ persistent-profile
 // (живой setup-браузер держит базовый профиль — SingletonLock) и проверить,
 // не требуется ли login (сессия живая ~2 недели). Возвр. true ok.
 export async function healthCheckSession(cfg) {
@@ -82,7 +82,7 @@ export async function healthCheckSession(cfg) {
   }
 }
 
-export const EVENT = { // FT-9
+export const EVENT = {
   NAVIGATING: "navigating", PREJOIN: "prejoin", WAITING_ROOM: "waiting_room",
   JOINED: "joined", ENDED: "ended", BOT_WALL: "bot_wall", LOGIN_REQUIRED: "login_required",
   TRACK_ADDED: "track_added", TRACK_REMOVED: "track_removed",
@@ -228,7 +228,7 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     }, !!silenceWav);
     await page.addInitScript(INIT_SCRIPT);
 
-    // --- выкачивание чанков каждые N с (FT-1). Оконный протокол:
+    // --- выкачивание чанков каждые N с. Оконный протокол:
     //     окно 0 (до arma, приветствие) ВЫТРАСЫВАЕТСЯ; каждый следующий хлопнул
     //     окно W>=1 (фрейм x окно) пишется в raw.<n>_w<W>.webm эпоха = Date.now
     //     реального rec.start() (running AudioContext + anchor-blip 17.5k 8 ms в
@@ -460,7 +460,7 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     // подключаем маршрут, иначе запись будет без звука.
     await ensureAudioRoute(page, cfg, onEvent);
 
-    // Аудио-объявление (FT-10) сыграет ДО записи: pre-arm окно 0 в каждом
+    // Аудио-объявление сыграет ДО записи: pre-arm окно 0 в каждом
     // фрейме вытрясывается; после окончания фразы __mnemaArm открывает
     // окно 1 (настоящая запись) с точной эпохой rec.start().
     // ANNOUNCE_ENABLED=0 — анонс пропускается (окно 0 всё равно вытрясывается).
@@ -499,7 +499,7 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
         `не позже ${new Date(state.hardEndMs).toISOString()}`);
     }
 
-    // узел конца встречи / тишины / hard-limit (FT-4)
+    // узел конца встречи / тишины / hard-limit
     let end;
     try {
       end = await waitForEnd(page, cfg, state, onEvent);
@@ -814,7 +814,7 @@ async function askConfirmEnd(page, cfg, state, onEvent, reason) {
   }
 }
 
-// Классификатор состояния страницы по нескольким признакам (FT-4/12 'хлипкость' DOM).
+// Классификатор состояния страницы по нескольким признакам ('хлипкость' DOM).
 // Веб-клиент Zoom: /my/... и /j/... открывают заглушку с iframe
 // (meetings/iframe.html), где лежат кнопки «Join from browser»/pre-join.
 //
@@ -1790,7 +1790,7 @@ async function cleanupContext(ctx, jobId, cfg, onEvent) {
   catch (e) { onEvent(EVENT.ERROR, `ctx close: ${redactText(e.message)}`); }
 }
 
-// ------------------------------------------------------------- объявление FT-10
+// ------------------------------------------------------------- объявление
 async function playAnnouncement(page, cfg, onEvent) {
   const wavPath = path.resolve(cfg.announceWav);
   if (!fs.existsSync(wavPath)) {
@@ -2217,7 +2217,7 @@ const INIT_SCRIPT = `
     return out;
   };
 
-  // FT-10: один раз влить wav в канал микрофона (micMixerDest -> Zoom ->
+  // один раз влить wav в канал микрофона (micMixerDest -> Zoom ->
   // участники). В НАШУ запись никуда не льём: запись отрезается до конца
   // приветствия (armEpoch) и приветствие в неё не должно попадать.
   // Повторные вызовы НЕ проигрывают: флаг __mnemaAnnPlayed. Gain-ramp 20 ms

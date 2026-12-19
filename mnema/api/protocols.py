@@ -39,7 +39,7 @@ def api_protocol(pid: int, format: str = "md"):
 
 @router.get("/api/protocols/{pid}/audio")
 def api_protocol_audio(request: Request, pid: int, format: str = "mp3"):
-    """FT-41: mp3|wav|webm с поддержкой Range."""
+    """mp3|wav|webm с поддержкой Range."""
     with get_session() as s:
         p = s.get(Protocol, pid)
         if p is None:
@@ -50,7 +50,7 @@ def api_protocol_audio(request: Request, pid: int, format: str = "mp3"):
 
 @router.get("/api/jobs/{jid}/audio")
 def api_job_audio(request: Request, jid: int, format: str = "webm"):
-    """Аудио для Job (mp3 доступен сразу после окончания записи — FT-41v)."""
+    """Аудио для Job (mp3 доступен сразу после окончания записи)."""
     return _serve_audio(jid, format, request)
 
 class SegmentPatch(BaseModel):
@@ -61,7 +61,7 @@ class SegmentPatch(BaseModel):
 
 @router.patch("/api/protocols/{pid}/segments")
 def api_patch_segments(pid: int, body: SegmentPatch):
-    """FT-32: исправление имён сегментов (и в опубликованном протоколе)."""
+    """Исправление имён сегментов (и в опубликованном протоколе)."""
     with get_session() as s:
         p = s.get(Protocol, pid)
         if p is None:

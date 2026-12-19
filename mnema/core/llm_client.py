@@ -1,4 +1,4 @@
-"""LLM-клиент (FT-17/FT-40): Ollama/OpenAI-совместимый /v1/chat/completions.
+"""LLM-клиент: Ollama/OpenAI-совместимый /v1/chat/completions.
 
 map-reduce при стенограмме > контекста. JSON-схема протокола; запрещение
 выдумывать имена и факты; LLM_MODEL_ALLOWLIST — гейт моделей.

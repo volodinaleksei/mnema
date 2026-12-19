@@ -129,7 +129,7 @@ def test_finalize_rejects_truncated_file(client):
 
 
 def test_audio_source_served_after_finalize(client):
-    """Audio дорожка загруженной встречи доступна как у записанной (FT-41)."""
+    """Audio дорожка загруженной встречи доступна как у записанной."""
     data = _wav_bytes(1.0)
     jid = client.post("/api/uploads", json={"filename": "s.ogg", "topic": "T",
                                             "bytes_total": len(data)}).json()["job_id"]

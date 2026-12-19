@@ -41,7 +41,7 @@ class ProfileIn(BaseModel):
 
 @router.post("/api/voice-profiles")
 def api_create_profile(body: ProfileIn):
-    """FT-29: регистрация голоса (embedding досылается через samples)."""
+    """Регистрация голоса (embedding досылается через samples)."""
     if not body.consent:
         raise HTTPException(400, "GT-31: без согласия профиль не создаётся")
     # employee_name — обязательное поле: пустое после trim отклоняем (как в
@@ -67,7 +67,7 @@ def api_create_profile(body: ProfileIn):
 
 @router.delete("/api/voice-profiles/{vid}")
 def api_delete_profile(vid: int):
-    """FT-31: удаление профиля + эталонов и embedding."""
+    """Удаление профиля + эталонов и embedding."""
     with get_session() as s:
         v = s.get(VoiceProfile, vid)
         if v is None:
@@ -140,7 +140,7 @@ def _unique_sample_path(dest_dir: Path) -> Path:
 
 @router.post("/api/voice-profiles/{vid}/sample")
 async def api_upload_sample(vid: int, file: UploadFile = File(...)):
-    """FT-29a: запись с микрофона (MediaRecorder webm). Embedding считает
+    """Запись с микрофона (MediaRecorder webm). Embedding считает
     WORKER (там pyannote + GPU): в api-без-ASR раньше записывался 32-D
     hash-заглушка, который безвозвратно портил профиль (cosine к 512-D
     эталонам ~0). Если API собран с ASR — считаем inline, иначе в очередь.

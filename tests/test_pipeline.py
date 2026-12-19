@@ -1,4 +1,4 @@
-"""Сквозной тест конвейера (FT-34) на синтезированном аудио без внешней сети.
+"""Сквозной тест конвейера на синтезированном аудио без внешней сети.
 
 Цепочка: raw.webm -> wav/mp3 (ffmpeg) -> VAD (energy fallback) -> diar off ->
 ASR stub (недоступен -> пустой текст) -> сегменты -> review requests (не
@@ -84,7 +84,7 @@ def test_pipeline_full_offline(env):
 
     run_asr_pipeline(job.id)
 
-    # wav/mp3 созданы (FT-6/FT-41)
+    # wav/mp3 созданы
     assert p["wav"].exists() and p["wav"].stat().st_size > 44
     assert p["mp3"].exists()
     # сегменты созданы (VAD нашёл «речь»)

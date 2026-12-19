@@ -1,4 +1,4 @@
-"""Единый механизм ходовых уведомлений (FT-35/FT-36).
+"""Единый механизм ходовых уведомлений.
 
 Канал: SMTP. Очередь писем переживает рестарт (таблица notifications
 в БД — это SSOT; redis используется как триггер воркера).
@@ -61,7 +61,7 @@ def env(name: str, default: str = "") -> str:
 
 
 def parse_notify_events(spec: str | None = None) -> dict[str, str]:
-    """FT-36: 'job_failed=email,protocol_ready=email' -> dict kind->channel."""
+    """'job_failed=email,protocol_ready=email' -> dict kind->channel."""
     raw = (spec if spec is not None else env("NOTIFY_EVENTS",
            "job_failed=email,protocol_ready=email,"
            "awaiting_llm=email,job_export_failed=email,confirm_end=email,"
@@ -128,7 +128,7 @@ def job_failed_subject(topic: str) -> str:
 def build_job_failed_body(*, topic: str, meeting_id: str, job_id: int,
                           attempted_at: dt.datetime | None, fail_reason: str,
                           attempts: int, job_url: str) -> str:
-    """FT-35b. Пароль в письме НЕ указывается. Компактная русская plain-версия."""
+    """Пароль в письме НЕ указывается. Компактная русская plain-версия."""
     ts = fmt_local(attempted_at or dt.datetime.now(dt.timezone.utc),
                    "%d.%m.%Y %H:%M") + " (" + app_tz_label() + ")"
     lines = [
@@ -182,7 +182,7 @@ class NotifyService:
         cooldown_min = int(env("ALERT_COOLDOWN_MIN", "60") or 60)
         job_url = f"{self.base_url}/jobs/{job_id}"
         vnc_url = vnc_svc.email_link(job_id, self.base_url)
-        # FT: нужно вмешательство человека — ссылка на живой экранный слот;
+        # нужно вмешательство человека — ссылка на живой экранный слот;
         # при протухшем входе (сессия встречи уже освобождена) — на setup-экран
         if not vnc_url and fail_reason == "auth_session_missing":
             vnc_url = vnc_svc.setup_email_link(self.base_url)
@@ -217,7 +217,7 @@ class NotifyService:
                 topic=topic, meeting_id=meeting_id, job_id=job_id,
                 attempted_at=attempted_at, fail_reason=fail_reason,
                 attempts=attempts, job_url=job_url)
-            crit = fail_reason == "auth_session_missing"  # FT-35g
+            crit = fail_reason == "auth_session_missing"
             n = Notification(
                 kind="job_failed", dedup_key=dedup,
                 subject=sanitize_subject(job_failed_subject(topic)), body=body,
@@ -371,7 +371,7 @@ class NotifyService:
             logging.getLogger("mnema.notify").exception("async dispatch failed")
 
     def build_digest(self) -> Notification | None:
-        """FT-35v: пачка digest одним письмом; вызывается по ALERT_DIGEST_CRON."""
+        """Пачка digest одним письмом; вызывается по ALERT_DIGEST_CRON."""
         with get_session() as s:
             rows = s.scalars(select(Notification).where(
                 Notification.status == "digest").order_by(Notification.created_ts)).all()

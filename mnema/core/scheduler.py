@@ -1,4 +1,4 @@
-"""Локальное расписание встреч (FT-3a) на APScheduler + import .ics.
+"""Локальное расписание встреч на APScheduler + import .ics.
 
 Планировщик — поток внутри процесса api (6.4). Постановка Job:
 за BOT_PREJOIN_SECONDS до start_at. Без Zoom API.
@@ -270,7 +270,7 @@ def mail_sync_job() -> None:
 
 
 def session_health_job() -> None:
-    """Health-check Zoom-сессии (FT-24): проверка через web-bot queue."""
+    """Health-check Zoom-сессии: проверка через web-bot queue."""
     settings.refresh_if_stale()
     from . import jobs_launch
     jobs_launch.request_session_healthcheck()

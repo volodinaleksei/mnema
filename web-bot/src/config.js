@@ -1,4 +1,4 @@
-// Конфигурация web-bot из env (FT-37/38).
+// Конфигурация web-bot из env.
 export function loadConfig() {
   return {
     redisUrl: process.env.REDIS_URL || "redis://redis:6379/0",
@@ -113,7 +113,7 @@ export function isAnnounceEnabled(env = process.env) {
   return boolFlag(env.ANNOUNCE_ENABLED, true);
 }
 
-// Нормализация ссылки-приглашения (FT-1). Значения URL-энкодятся (аудит
+// Нормализация ссылки-приглашения. Значения URL-энкодятся (аудит
 // 12.2026): pwd/meeting_id со спецсимволами (&, #, =) иначе рвут структуру
 // URL. Стрелочный replacer — чтобы `$&`/`$1` в пароле не раскрывались как
 // группы подмены String.replace.

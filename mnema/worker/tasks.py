@@ -1,7 +1,7 @@
-"""Задачи конвейера (FT-34) для RQ-worker (роли: asr/speaker/structure/archive).
+"""Задачи конвейера для RQ-worker (роли: asr/speaker/structure/archive).
 
 Каждая задача идемпотентна (HT-2): повторный забег пересоздаёт результат с
-нуля. Вне-зависимости (gigastt/ollama) — capability, FT-39.
+нуля. Вне-зависимости (gigastt/ollama) — capability.
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def _job_paths(job_id: int) -> dict[str, Path]:
     return job_paths(job_id)
 
 
-# ---------------------------------------------------------------- ASR (FT-11..15)
+# ----------------------------------------------------------------------------- ASR
 def run_orchestrate(job_id: int) -> None:
     """Точка входа конвейера: prep+VAD, затем параллельные ветки asr/speaker,
     затем join (steno+structure). В direct-режиме (без redis) — последовательно.
@@ -487,7 +487,7 @@ def _ensure_mp3(p: dict, raw: Path) -> None:
 
 
 def _prepare_wav(job_id: int, p: dict) -> None:
-    """Исходник (webm-запись или архивный видео/audio) -> wav/mp3 (FT-6 + FT-41).
+    """Исходник (webm-запись или архивный видео/audio) -> wav/mp3.
 
     wav пишется в .part и перемещается атомарно (os.replace): если
     процесс убили посередине ffmpeg, на месте не остаётся выглядящий
@@ -528,7 +528,7 @@ def _prepare_wav(job_id: int, p: dict) -> None:
             if not p["mp3"].exists():
                 ok = webm_to_mp3(raw, p["mp3"]) or _wav_to_mp3(p)
                 if not ok:
-                    pass  # mp3 enc недоступен — выдаём wav как дистрибутив (FT-41a)
+                    pass  # mp3 enc недоступен — выдаём wav как дистрибутив
         elif raw.suffix.lower() == ".wav":
             # архивный wav любого формата: пересэмплируем в canonical 16k mono
             media_to_wav16k(raw, tmp_wav)
@@ -536,7 +536,7 @@ def _prepare_wav(job_id: int, p: dict) -> None:
             if not p["mp3"].exists():
                 ok = media_to_mp3(raw, p["mp3"]) or _wav_to_mp3(p)
                 if not ok:
-                    # mp3 enc недоступен — выдаём wav как дистрибутив (FT-41a)
+                    # mp3 enc недоступен — выдаём wav как дистрибутив
                     log.warning("mp3 encode failed for %s (archived wav) — "
                                 "serving wav as distribution", raw)
         elif raw.suffix.lower() == ".mp3":
@@ -861,7 +861,7 @@ from ..core.fmt import fmt_ts as _fmt  # noqa: E402  (общий форматт�
 
 
 def _archive_day(date_value: dt.datetime | None) -> str:
-    """Каталог архива по дню локального пояса (FT-20): date из БД — наивный
+    """Каталог архива по дню локального пояса: date из БД — наивный
     UTC, вечерняя встреча (23:xx MSK) иначе попадает в предыдущий день.
     """
     if date_value is None:
@@ -871,7 +871,7 @@ def _archive_day(date_value: dt.datetime | None) -> str:
 
 
 def _run_structure(job_id: int) -> None:
-    """FT-17: LLM protocol. При llm=not_configured/misconfigured -> awaiting_llm."""
+    """LLM protocol. При llm=not_configured/misconfigured -> awaiting_llm."""
     from ..core.capabilities import capability_status
     from ..core.pipeline import transition
     if _structure_stopped(job_id, "до структурирования"):

@@ -1,4 +1,4 @@
-"""Качество голосового конвейера: SNR-гейт FT-29a, coverage-диари, max-cosine,
+"""Качество голосового конвейера: SNR-гейт, coverage-диари, max-cosine,
 отсутствие hash-мусора в живых путях (K1/K2), multi прототипы профиля.
 
 Redis/HF недоступны: pyannote monkeypatch-ится, VAD energy, реальный ffmpeg
@@ -68,7 +68,7 @@ def _hum_flat_wav(path: Path) -> Path:
                    + 50 * math.sin(2 * math.pi * 137 * t))
 
 
-# ---- quality_gate (FT-29a: длина + SNR/уровень) -------------------------------
+# ---- quality_gate (длина + SNR/уровень) --------------------------------------
 def test_quality_gate_rejects_dead_mic(db):
     from mnema.core.speaker import quality_gate
     p = _dead_silent_wav(Path(os.environ["DATA_DIR"]) / "dead.wav")

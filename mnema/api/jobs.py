@@ -151,7 +151,7 @@ def api_join_info(jid: int):
             "duration_max_min": duration_max_min}
 
 
-# внутренние события от web-bot (FT-9 event-log + статусы)
+# внутренние события от web-bot (event-log + статусы)
 class EventIn(BaseModel):
     event: str
     detail: str | None = None
@@ -231,7 +231,7 @@ class FinishedIn(BaseModel):
 
 @router.post("/api/jobs/{jid}/finished")
 def api_job_finished(jid: int, body: FinishedIn):
-    """web-bot сообщает о завершении записи: audio_files + processing (FT-34).
+    """web-bot сообщает о завершении записи: audio_files + processing.
     Идемпотентен: повторный finished (retry по сети, salvage убитого web-bot)
     не даёт 409 — пишем файлы (dedup по kind). Из failed (salvage
     упавшей задачи, данные на диске) возвращаем задачу в processing;

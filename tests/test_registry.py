@@ -94,7 +94,7 @@ def test_capability_state(llm_env_clean):
 
 
 def test_env_example_drift_test():
-    """.env.example в репозитории = генерация реестра (FT-38)."""
+    """.env.example в репозитории = генерация реестра."""
     expected = registry.render_env_example()
     actual = (ROOT / ".env.example").read_text(encoding="utf-8")
     assert actual == expected, (

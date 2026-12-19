@@ -1,7 +1,7 @@
-"""ASR-клиент (FT-12/FT-40). Внешний gigastt через OpenAI-совместимый endpoint.
+"""ASR-клиент. Внешний gigastt через OpenAI-совместимый endpoint.
 
 GET /v1/audio/transcriptions (multipart WAV) -> verbose_json segment.
-Faster-whisper fallback если ASR=not_configured/misconfigured (FT-39).
+Faster-whisper fallback если ASR=not_configured/misconfigured.
 """
 from __future__ import annotations
 

@@ -2,11 +2,11 @@
 создание, роль, блокировка, сброс пароля.
 
 Все ручки — серверные формы с hidden-csrf (как /settings). Смена пароля
-отзывает ВСЕ сессии пользователя (включая текущую админа) — это осознанно:
-сброс после компрометации должен гасить чужие входы. В открытом режиме
-(машинные ключи не заданы) учётки не заводятся: режим доверенной сети и так
-открыт, а полу-поддержка «люди без машинного ключа» сломала бы конвейер и
-deploy-guard — отказ явный, 409."""
+отзывает ВСЕ сессии цели; при сбросе собственного пароля админ тоже
+разлогинивается (осознанно: сброс после компрометации должен гасить чужие
+входы). В открытом режиме (машинные ключи не заданы) учётки не заводятся:
+режим доверенной сети и так открыт, а полу-поддержка «люди без машинного
+ключа» сломала бы конвейер и deploy-guard — отказ явный, 409."""
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
@@ -17,7 +17,8 @@ from sqlalchemy import select
 from ..core import auth_service
 from ..core.db import get_session
 from ..core.models import USER_ROLES, User
-from .common import (SESSION_COOKIE, csrf_ok, csrf_token, templates)
+from .common import (CSRF_COOKIE, SESSION_COOKIE, csrf_ok, csrf_token,
+                     request_scheme, templates)
 
 router = APIRouter()
 
@@ -29,11 +30,16 @@ def _list_users() -> list[User]:
 
 def _render(request: Request, users: list[User],
             errors: list[str] | None = None, status_code: int = 200):
+    token = csrf_token(request)
     resp = templates.TemplateResponse(request, "users.html", {
-        "request": request, "users": users, "csrf": csrf_token(request),
+        "request": request, "users": users, "csrf": token,
         "errors": errors or [],
         "me_id": getattr(request.state, "user_id", None)})
     resp.status_code = status_code
+    # cookie обязателен: hidden-поле и double-submit должны совпадать,
+    # иначе первый POST с холодной страницы отваливался 400 (аудит 12.2026)
+    resp.set_cookie(CSRF_COOKIE, token, httponly=False, samesite="lax",
+                    secure=(request_scheme(request) == "https"))
     return resp
 
 
@@ -133,7 +139,12 @@ async def web_user_password(request: Request, uid: int):
     except ValueError as e:
         return _render(request, await run_in_threadpool(_list_users),
                        errors=[str(e)], status_code=422)
-    # сессии отозваны, включая текущую админа: честно отправляем на вход
-    resp = RedirectResponse("/auth/login", status_code=303)
-    resp.delete_cookie(SESSION_COOKIE)
-    return resp
+    # сессии цели отозваны set_password. Свой сброс честно отправляет на
+    # вход (своя сессия тоже отозвана); чужой — сессия админа жива,
+    # возвращаемся к списку (аудит 12.2026: раньше админа разлогинивало
+    # всегда, оставляя осиротевшую валидную сессию в БД).
+    if _own_id(request, uid):
+        resp = RedirectResponse("/auth/login", status_code=303)
+        resp.delete_cookie(SESSION_COOKIE)
+        return resp
+    return RedirectResponse("/users", status_code=303)

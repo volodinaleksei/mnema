@@ -1387,3 +1387,95 @@ def test_plaintext_imap_with_login_warns(monkeypatch, caplog):
         res = mail_sync.test_connection()
     assert res["ok"] is True
     assert "без шифрования" in caplog.text
+
+
+def test_poll_reschedule_running_create_failure_restores_uid(
+        db, conn, monkeypatch):
+    """Аудит 12.2026: create_job упал ПОСЛЕ успешного cancel — UID возвращён
+    старой встрече, следующее письмо серии самовосстанавливается."""
+    old = _future(hours=0)
+    new = _future(hours=2)
+    monkeypatch.setattr(
+        "mnema.core.jobs_launch.request_stop",
+        lambda jid, reason=None: True)
+    conn.messages[2] = make_email(make_ics(start=old))
+    from mnema.core.mail_sync import poll_once
+    from mnema.core.pipeline import transition
+    poll_once(force=True)
+    old_job = _jobs()[0]
+    transition(old_job.id, "launching")
+    transition(old_job.id, "recording")
+    conn.messages[3] = make_email(
+        make_ics(start=new, summary="Планёрка (перенесена)"),
+        message_id="<m2@example.ru>")
+    calls = {"n": 0}
+    real_create = __import__("mnema.core.mail_sync",
+                             fromlist=["create_job"]).create_job
+
+    def flaky_create(*a, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("db blip")
+        return real_create(*a, **kw)
+
+    monkeypatch.setattr("mnema.core.mail_sync.create_job", flaky_create)
+    result = poll_once(force=True)  # ошибка create — счётчик errors
+    assert result["errors"] >= 1
+    restored = _jobs()[0]
+    assert restored.id == old_job.id
+    assert restored.ics_uid == "uid-1@example.ru", "UID возвращён на место"
+    # следующее письмо серии находит встречу по восстановленному UID
+    conn.messages[4] = make_email(
+        make_ics(start=new, summary="Планёрка (перенесена)"),
+        message_id="<m3@example.ru>")
+    result2 = poll_once(force=True)
+    assert result2["updated"] == 1
+    jobs = _jobs()
+    assert len(jobs) == 2
+    cancelled, fresh = jobs
+    assert cancelled.status == "cancelled"
+    assert fresh.ics_uid == "uid-1@example.ru"
+    assert fresh.status == "scheduled"
+
+
+def test_poll_reschedule_running_cancel_failure_keeps_uid(
+        db, conn, monkeypatch):
+    """Аудит 12.2026: cancel_job упал — UID уже отдан старой встрече,
+    возвращаем на место; дубль на следующем poll не создаётся."""
+    old = _future(hours=0)
+    new = _future(hours=2)
+    conn.messages[2] = make_email(make_ics(start=old))
+    from mnema.core.mail_sync import poll_once
+    from mnema.core.pipeline import transition
+    poll_once(force=True)
+    old_job = _jobs()[0]
+    transition(old_job.id, "launching")
+    transition(old_job.id, "recording")
+    conn.messages[3] = make_email(
+        make_ics(start=new, summary="Планёрка (перенесена)"),
+        message_id="<m2@example.ru>")
+    calls = {"n": 0}
+    real_cancel = __import__("mnema.core.mail_sync",
+                             fromlist=["cancel_job"]).cancel_job
+
+    def flaky_cancel(jid, *a, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("db blip")
+        return real_cancel(jid, *a, **kw)
+
+    monkeypatch.setattr("mnema.core.mail_sync.cancel_job", flaky_cancel)
+    result = poll_once(force=True)
+    assert result["errors"] >= 1
+    restored = _jobs()[0]
+    assert restored.id == old_job.id
+    assert restored.ics_uid == "uid-1@example.ru"
+    assert restored.status == "recording", "cancel не дошёл — запись жива"
+    # следующее письмо серии завершает перенос: старая встреча отменяется
+    conn.messages[4] = make_email(
+        make_ics(start=new, summary="Планёрка (перенесена)"),
+        message_id="<m3@example.ru>")
+    result2 = poll_once(force=True)
+    assert result2["updated"] == 1
+    jobs = _jobs()
+    assert len(jobs) == 2  # дубля нет

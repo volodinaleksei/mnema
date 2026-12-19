@@ -10,6 +10,7 @@ localhost при настроенном SMTP даёт misconfigured (дефол�
 from __future__ import annotations
 
 import datetime as dt
+import threading
 import time
 
 import httpx
@@ -19,6 +20,23 @@ from .registry import state_for
 
 _cooldowns: dict[str, tuple[float, dict]] = {}
 PROBE_COOLDOWN_S = 30
+
+# Аудит 12.2026: export_state ходит stat'ами в EXPORT_DIR (CIFS-маунт) на
+# КАЖДЫЙ вызов capability_status(probe=False) — то есть на каждый /health.
+# Зависший hard-mount SMB вешал бы healthcheck и уронил api в unhealthy при
+# живом API. Кэш 5 с (как у зависимостей /health) + единственный
+# одновременный refresh: зависший refresh не плодит потоки, остальные
+# запросы отдают последнее известное состояние.
+_EXPORT_STATE_TTL_S = 5.0
+_export_state_cache: dict = {"key": None, "ts": 0.0, "state": None}
+_export_state_lock = threading.Lock()
+_export_refresh_lock = threading.Lock()
+
+
+def _reset_export_state_cache() -> None:
+    """Сброс кэша (для тестов)."""
+    with _export_state_lock:
+        _export_state_cache.update(key=None, ts=0.0, state=None)
 
 # P2-2: адреса, которые откроются только на самом сервере.
 _LOCAL_URL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1", "::"}
@@ -66,7 +84,7 @@ def public_links_state(public_url: str | None = None,
     return out
 
 
-def export_state() -> dict:
+def export_state(force: bool = False) -> dict:
     """Состояние выгрузки в SMB-шару и retention-предохранителя (P1-1).
 
     not_configured: EXPORT_DIR не задан — выгрузка выключена, retention
@@ -76,7 +94,36 @@ def export_state() -> dict:
     misconfigured: EXPORT_DIR задан, но каталог недоступен/не writable или
     маркера нет — retention приостановлен (fail-closed), оператор получает
     alert. Именно это состояние не было видно в панели.
-    """
+
+    Результат кэшируется на _EXPORT_STATE_TTL_S (ключ — EXPORT_DIR): fs-stat
+    по живому CIFS занимает мс, по зависшему — вечно; см. комментарий к кэшу
+    выше. force=True — проверить заново."""
+    key = settings.get("EXPORT_DIR", "")
+    now = time.monotonic()
+    with _export_state_lock:
+        if (not force and _export_state_cache["key"] == key
+                and _export_state_cache["state"] is not None
+                and now - _export_state_cache["ts"] < _EXPORT_STATE_TTL_S):
+            return dict(_export_state_cache["state"])
+    if _export_refresh_lock.acquire(blocking=False):
+        try:
+            state = _export_state_uncached()
+            with _export_state_lock:
+                _export_state_cache.update(key=key, ts=time.monotonic(),
+                                           state=state)
+            return dict(state)
+        finally:
+            _export_refresh_lock.release()
+    # refresh уже выполняется (возможно, завис на SMB) — не ждём его и не
+    # плодим зависшие потоки: отдаём последнее известное состояние.
+    with _export_state_lock:
+        if (_export_state_cache["state"] is not None
+                and _export_state_cache["key"] == key):
+            return dict(_export_state_cache["state"])
+    return _export_state_uncached()
+
+
+def _export_state_uncached() -> dict:
     try:
         from .export import (EXPORT_MARKER, export_configured, export_dir,
                              export_target_safe)
@@ -155,5 +202,5 @@ def capability_status(force: bool = False, probe: bool = True) -> dict:
             continue
         out[cap] = base
     out["links"] = public_links_state()
-    out["export"] = export_state()
+    out["export"] = export_state(force=force)
     return out

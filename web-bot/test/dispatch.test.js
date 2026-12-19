@@ -42,6 +42,7 @@ function makeSandbox() {
   const calls = { runTask: [], stop: [], salvage: [], vnc: [], status: [], event: [], finished: [] };
   const recorders = new Map();
   const inFlight = new Set();
+  const pendingStops = new Map();
   // хуки — единственная точка подмены поведения из тестов: глобалы песочницы
   // делегируют сюда, простое присваивание sandbox.X снаружи песочницу не меняет
   const hooks = {
@@ -57,7 +58,8 @@ function makeSandbox() {
     console, Date, JSON, Math, Promise, Set, Map, Error, Number, String,
     isFinite, parseInt, Boolean, Array, Object,
     MAX_CONCURRENT: 2,
-    inFlight, recorders,
+    inFlight, recorders, pendingStops,
+    PENDING_STOP_TTL_MS: 2 * 60 * 60 * 1000,
     draining: false,
     cfg: { dataDir: "/tmp/fake-data" },
     VNC_QUEUE: "mnema:vnc",
@@ -83,7 +85,7 @@ function makeSandbox() {
     postFinished: async (jobId, run) => { calls.finished.push([jobId, run]); },
   };
   vm.createContext(sandbox);
-  const names = ["validJobId", "parseJob", "makePollState", "pollOnce", "classifyFatal"];
+  const names = ["validJobId", "parseJob", "makePollState", "pollOnce", "classifyFatal", "gcPendingStops"];
   for (const n of names) vm.runInContext(extractFn(n), sandbox, { filename: `${n}.js` });
   // настоящий runTask объявляем под другим именем: иначе его function-
   // declaration перетирает заглушку sandbox.runTask, которую вызывает pollOnce
@@ -201,6 +203,24 @@ test("pollOnce: stop для запускающегося рекордера от
   assert.equal(holder.pendingStop, "manual_leave");
 });
 
+test("pollOnce: stop для ещё не взятого job запоминается, а не теряется", async () => {
+  const sb = makeSandbox();
+  const redis = new FakeRedis();
+  redis.queues["mnema:stop"] = [JSON.stringify({ job_id: 12, reason: "cancelled" })];
+  await sb.pollOnce(redis, sb.makePollState());
+  assert.equal(sb.pendingStops.get(12).reason, "cancelled",
+    "stop должен быть отложен для runTask");
+  assert.equal(sb.recorders.get(12), undefined);
+});
+
+test("pollOnce: устаревшие deferred stop вычищаются по TTL", async () => {
+  const sb = makeSandbox();
+  const redis = new FakeRedis();
+  sb.pendingStops.set(13, { reason: "old", ts: Date.now() - 3 * 60 * 60 * 1000 });
+  await sb.pollOnce(redis, sb.makePollState());
+  assert.ok(!sb.pendingStops.has(13), "TTL-запись должна удалиться");
+});
+
 test("pollOnce: salvage передаётся в обработчик", async () => {
   const sb = makeSandbox();
   const redis = new FakeRedis();
@@ -264,6 +284,22 @@ test("runTask: успешная запись -> recording + finished", async () 
   assert.equal(sb.calls.finished.length, 1);
   assert.equal(sb.calls.finished[0][1].webm, "/d/1/raw.webm");
   assert.ok(!sb.recorders.has(1), "holder вычищен в finally");
+});
+
+test("runTask: deferred stop применяется до confirmLaunch -> cancelled", async () => {
+  const sb = makeSandbox();
+  sb.pendingStops.set(7, { reason: "cancelled", ts: Date.now() });
+  let sawCancelled = false;
+  sb.hooks.confirmLaunch = async (opts) => {
+    sawCancelled = opts.isCancelled();
+    return { ok: false, cancelled: true };
+  };
+  await sb.realRunTask({ job_id: 7 }, new FakeRedis());
+  await flush();
+  assert.ok(sawCancelled, "isCancelled должен увидеть отложенный stop");
+  assert.ok(!sb.pendingStops.has(7), "запись отложенного stop снята");
+  const cancelled = sb.calls.status.find((s) => s[1] === "cancelled");
+  assert.ok(cancelled, "job закрыта как cancelled, не failed");
 });
 
 test("runTask: отмена до записи -> cancelled manual_leave", async () => {

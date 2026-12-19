@@ -1148,3 +1148,24 @@ def test_split_audio_disabled_skips_child_exports(env, monkeypatch):
                                 "topic_after": ""}])
     kids = sp.split_job(jid)
     assert kids and calls == [jid]
+
+
+def test_refine_planned_boundary_respects_prev_planned_snapshot(monkeypatch):
+    """Аудит 12.2026: planned-времена снапшотятся ДО цикла уточнения —
+    иначе гард «не пересекаем предыдущую плановую границу» читал уже
+    уточнённое значение соседа и был мёртв: уточнённая граница могла
+    встать раньше плановой позиции предыдущей границы."""
+    from types import SimpleNamespace
+    from mnema.core import split as sp
+
+    snaps = {998.0: 930.0, 1002.0: 995.0}
+    monkeypatch.setattr(sp, "snap_boundary",
+                        lambda segs, t, window_s=120.0: snaps[t])
+    planned = [{"t": 1000.0, "topic": "A"}, {"t": 2000.0, "topic": "B"}]
+    candidates = [{"t": 998.0, "confidence": 0.9},
+                  {"t": 1002.0, "confidence": 0.9}]
+    segs = [SimpleNamespace(t_start=0.0, t_end=3000.0)]
+    out = sp.refine_planned_boundaries(planned, candidates, segs, cutoff=0.5)
+    assert out[0]["t"] == 930.0
+    # граница #1 не может встать на 995 — раньше плановой позиции #0 (1000)
+    assert out[1]["t"] == 2000.0

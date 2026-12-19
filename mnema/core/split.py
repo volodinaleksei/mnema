@@ -643,14 +643,19 @@ def refine_planned_boundaries(planned: list[dict],
         matched[pi] = (c_t, conf)
     duration_s = max((float(getattr(s, "t_end", 0.0)) for s in segs),
                      default=0.0)
+    # плановые времена снапшотим ДО цикла: item["t"] мутируется внутри
+    # (`ordered` и `out` держат одни dict), иначе prev_planned читал
+    # уже уточнённое значение и гард «не пересекаем предыдущую плановую
+    # границу» был мёртвым (аудит 12.2026)
+    planned_ts = [float(b["t"]) for b in ordered]
     out: list[dict] = []
     prev_t = 0.0
     for pi, item in enumerate(ordered):
         if pi in matched:
             c_t, conf = matched[pi]
             new_t = snap_boundary(segs, c_t)
-            prev_planned = (float(ordered[pi - 1]["t"]) if pi > 0 else 0.0)
-            next_planned = (float(ordered[pi + 1]["t"])
+            prev_planned = (planned_ts[pi - 1] if pi > 0 else 0.0)
+            next_planned = (planned_ts[pi + 1]
                             if pi + 1 < len(ordered) else None)
             if pi == 0:
                 ok = new_t >= MIN_TAIL_S

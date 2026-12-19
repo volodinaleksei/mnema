@@ -86,6 +86,11 @@ def test_login_limit_keys_are_independent(client, monkeypatch, clock):
     assert _login(client, "bad").status_code == 401
     assert _login(client, "bad").status_code == 429
     from mnema.api import auth as auth_mod
+    # u-ключ требует в _USERNAME_ATTEMPTS_FACTOR раз больше попыток:
+    # насыщенный ip-счётчик не должен дёшево залочить известную учётку
+    assert auth_mod._login_blocked([f"u:{USER}"]) is None
+    for _ in range(auth_mod._USERNAME_ATTEMPTS_FACTOR * 2):
+        auth_mod._record_login_failure([f"u:{USER}"])
     assert auth_mod._login_blocked([f"u:{USER}"]) is not None
     assert auth_mod._login_blocked(["u:someone-else"]) is None
     assert auth_mod._login_blocked(["ip:203.0.113.9"]) is None
@@ -123,6 +128,7 @@ def test_login_limit_counters_are_isolated_by_key(client, monkeypatch, clock):
     assert _login(client, "bad").status_code == 429
     from mnema.api import auth as auth_mod
     assert auth_mod._login_blocked(["ip:203.0.113.9"]) is None
+    # u-ключ: базовый лимит по имени умножается на фактор против lockout-DoS
     assert auth_mod._login_blocked([f"u:{USER}-other"]) is None
 
 
@@ -166,6 +172,21 @@ def test_login_limiter_prunes_expired_keys(clock, monkeypatch):
     clock["now"] += 61
     assert auth._login_blocked(["ip:10.0.1.0"]) is None
     assert auth._login_failures == {}
+
+
+def test_single_ip_cannot_lock_account(clock, monkeypatch):
+    """Аудит 12.2026 (lockout-DoS): застрявший по IP брутфорсер не доводит
+    u-ключ до порога (фактор×) — известная учётка остаётся доступной."""
+    monkeypatch.setenv("AUTH_LOGIN_MAX_ATTEMPTS", "3")
+    monkeypatch.setenv("AUTH_LOGIN_WINDOW_S", "300")
+    from mnema.api import auth
+    keys = ["ip:10.9.9.9", "u:victim"]
+    for _ in range(50):
+        # поток как в auth_login_post: заблокированная попытка не пишется
+        if auth._login_blocked(keys) is None:
+            auth._record_login_failure(keys)
+    assert auth._login_blocked(["ip:10.9.9.9"]) is not None
+    assert auth._login_blocked(["u:victim"]) is None
 
 
 def test_login_limit_registry_defaults_are_safe():

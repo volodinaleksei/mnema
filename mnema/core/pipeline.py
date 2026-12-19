@@ -389,7 +389,8 @@ def rerun_llm_analysis(job_id: int) -> bool:
 CONVEYOR_QUEUES = ("prep", "asr", "speaker", "structure")
 # func, которые держат job в конвейере (args[0] == job_id)
 CONVEYOR_FUNCS = ("run_orchestrate", "run_asr_text", "run_speaker_id",
-                  "run_join", "run_structure", "run_asr_pipeline")
+                  "run_join", "run_structure", "run_asr_pipeline",
+                  "run_phrase_backfill")
 PROCESSING_ENTRY_EVENTS = ("recording_finished", "upload_finished",
                            "reviews_done", "llm_rerun", "status:processing")
 

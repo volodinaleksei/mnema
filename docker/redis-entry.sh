@@ -20,14 +20,19 @@
 set -e
 if [ -n "$REDIS_PASSWORD" ]; then
     umask 077
+    CONF=/tmp/redis.$$.conf
     {
         echo "requirepass $REDIS_PASSWORD"
         echo "appendonly yes"
         echo "appendfsync always"
         echo "maxmemory 512mb"
         echo "maxmemory-policy noeviction"
-    } > /tmp/redis.conf
-    exec redis-server /tmp/redis.conf
+    } > "$CONF"
+    # Конфиг с паролем не должен жить дольше необходимого: redis читает
+    # конфиг целиком на старте — через 2 с файл можно удалить. Очистку
+    # делает фоновый дочерний процесс, exec сохраняет PID 1/SIGTERM-семантику.
+    ( sleep 2; rm -f "$CONF" ) &
+    exec redis-server "$CONF"
 fi
 exec redis-server --appendonly yes --appendfsync always \
     --maxmemory 512mb --maxmemory-policy noeviction

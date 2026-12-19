@@ -695,15 +695,25 @@ def _reschedule_running_job(job: Job, *, mail: dict, old_status: str,
         if old is not None:
             old.ics_uid = None
             s.commit()
-    cancelled = cancel_job(old_id)
-    if cancelled is None or cancelled.status != "cancelled":
-        # Гонка со сменой статуса: не потеряли UID — возвращаем его старой
-        # встрече, если новая ещё не создана.
+
+    def restore_uid() -> None:
+        # UID уже отдан старой встрече: при любом сбое дальше возвращаем
+        # его на место — иначе серия писем потеряет якорь (дубль/потеря).
         with get_session() as s:
             old = s.get(Job, old_id)
             if old is not None and old.ics_uid is None:
                 old.ics_uid = dedup_uid
                 s.commit()
+
+    try:
+        cancelled = cancel_job(old_id)
+    except Exception:
+        restore_uid()
+        raise
+    if cancelled is None or cancelled.status != "cancelled":
+        # Гонка со сменой статуса: не потеряли UID — возвращаем его старой
+        # встрече, если новая ещё не создана.
+        restore_uid()
         status = "?" if cancelled is None else cancelled.status
         _add_event(old_id, "mail_update_ignored",
                    f"статус {status}; письмо: {mail.get('subject', '')}")
@@ -711,10 +721,16 @@ def _reschedule_running_job(job: Job, *, mail: dict, old_status: str,
     _add_event(old_id, "mail_rescheduled",
                f"перенос встречи в статусе {old_status}: запись остановлена; "
                f"письмо: {mail.get('subject', '')}")
-    created = create_job(meeting_link=meeting_arg, pwd=pwd or old_pwd,
-                         topic=topic or old_topic, start_at=start, end_at=end,
-                         duration_max_min=old_duration,
-                         created_by=MAIL_CREATED_BY, ics_uid=dedup_uid)
+    try:
+        created = create_job(meeting_link=meeting_arg, pwd=pwd or old_pwd,
+                             topic=topic or old_topic, start_at=start,
+                             end_at=end, duration_max_min=old_duration,
+                             created_by=MAIL_CREATED_BY, ics_uid=dedup_uid)
+    except Exception:
+        # cancel уже прошёл: вернуть UID, чтобы следующее письмо серии
+        # нашло старую встречу и путь самовосстановился (см. audit 12.2026)
+        restore_uid()
+        raise
     _add_event(created.id, "mail_imported",
                f"письмо: {mail.get('subject', '')}")
     _add_event(created.id, "mail_rescheduled",

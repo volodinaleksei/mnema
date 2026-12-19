@@ -196,7 +196,13 @@ def csrf_token(request: Request) -> str:
 def csrf_match(request: Request, supplied: str) -> bool:
     import secrets
     cookie = request.cookies.get(CSRF_COOKIE, "")
-    return bool(cookie and supplied and secrets.compare_digest(cookie, supplied))
+    if not cookie or not supplied:
+        return False
+    # сравнение по байтам (как в token_ok): заголовки декодируются latin-1,
+    # не-ASCII в str-сравнении compare_digest давал TypeError -> 500 вместо
+    # fail-closed 403 (аудит 12.2026)
+    return secrets.compare_digest(cookie.encode("utf-8", "replace"),
+                                  supplied.encode("utf-8", "replace"))
 
 
 def csrf_ok(request: Request, form) -> bool:

@@ -193,8 +193,12 @@ fi
 # берём из working tree после \`reset --hard\`. Политика та же: активные или
 # неизвестное — stop; FORCE_DEPLOY раскрыт здесь локально в текст heredoc.
 . "$DEST_DIR/scripts/deploy-guard-lib.sh"
-# P1-4: token берём из серверного .env (untracked), если он там задан
-SRV_TOKEN="\$(grep -E '^API_TOKEN=' .env 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r' || true)"
+# P1-4: token берём из серверного .env (untracked), если он там задан;
+# опциональные кавычки значения снимаем — иначе заголовок уносил
+# "значение" вместе с кавычками и деплой ложноблокировался 401.
+# Одинарные кавычки в sed-выражении — конкатенацией '"'"' (внутри heredoc
+# они литеральны, интерпретирует их уже удалённая оболочка)
+SRV_TOKEN="\$(grep -E '^API_TOKEN=' .env 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r' | sed -e 's/^"//' -e 's/"\$//' -e 's/^'"'"'//' -e 's/'"'"'\$//' || true)"
 SRV_JSON="\$(MNEMA_API_TOKEN="\$SRV_TOKEN" bash "\$DEST_DIR/scripts/fetch-active-jobs.sh" "http://localhost:8000" || true)"
 SRV_LIST=""
 SRV_RC=3

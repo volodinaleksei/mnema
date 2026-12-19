@@ -486,6 +486,19 @@ def test_map_verbose_nan_logprob_no_confidence():
     assert out[0]["confidence"] is None
 
 
+def test_map_verbose_string_logprob_no_crash():
+    """Аудит 12.2026: строковый avg_logprob ("-1.2") проходил валидацию
+    _fnum, но ронял sum() при сборке confidence всего payload."""
+    from mnema.core import asr_client
+    payload = {"language": "ru", "segments": [
+        {"start": 0.0, "end": 5.0, "text": "slovo",
+         "avg_logprob": "-1.2"}]}
+    out = asr_client._map_verbose_to_segments(
+        payload, [{"t_start": 0.0, "t_end": 10.0}])
+    assert out[0]["text"] == "slovo"
+    assert out[0]["confidence"] is not None
+
+
 def test_map_verbose_non_dict_word_no_fallback_loss():
     """Словарь с НЕ-dict элементом раньше ронял весь удалённый результат
     (AttributeError → fallback на локальный whisper, потеря внешней ASR-

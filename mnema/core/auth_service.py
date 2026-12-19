@@ -64,6 +64,11 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, stored: str) -> bool:
+    # кап до scrypt: тело логина ограничено только MAX_REQUEST_MB, а scrypt
+    # на мегабайтном «пароле» — CPU-амплитфикация (аудит 12.2026). Пароли
+    # длиннее PASSWORD_MAX невалидны по построению — False без хэширования.
+    if len(password) > PASSWORD_MAX:
+        return False
     try:
         scheme, n, r, p, salt_b64, hash_b64 = (stored or "").split("$")
         if scheme != "scrypt":
@@ -175,7 +180,9 @@ def authenticate(username: str, password: str) -> User | None:
 
 def session_ttl_days() -> int:
     from .settings import get_int
-    return get_int("USER_SESSION_TTL_DAYS", 30)
+    # кламп снизу: 0/отрицательное значение давало мгновенно истекающие
+    # сессии и max_age=0 cookie (аудит 12.2026)
+    return max(1, get_int("USER_SESSION_TTL_DAYS", 30))
 
 
 def create_session(user_id: int) -> str:
@@ -241,8 +248,11 @@ def revoke_all_sessions(user_id: int) -> int:
         return len(rows)
 
 
-def set_password(user_id: int, new_password: str) -> None:
-    """Установка пароля (смена своя/сброс админом) + отзыв прочих сессий."""
+def set_password(user_id: int, new_password: str) -> int:
+    """Установка пароля (смена своя/сброс админом) + отзыв прочих сессий
+    ОДНОЙ транзакцией: между commit пароля и отзывом сессий crash оставлял
+    бы живые сессии после компрометационного сброса (аудит 12.2026).
+    Возвращает число отозванных сессий."""
     problems = password_problems(new_password)
     if problems:
         raise ValueError("; ".join(problems))
@@ -251,8 +261,14 @@ def set_password(user_id: int, new_password: str) -> None:
         if user is None:
             raise KeyError(f"user {user_id}")
         user.password_hash = hash_password(new_password)
+        rows = s.scalars(select(UserSession).where(
+            UserSession.user_id == user_id,
+            UserSession.revoked_ts.is_(None))).all()
+        now = _utcnow()
+        for sess in rows:
+            sess.revoked_ts = now
         s.commit()
-    revoke_all_sessions(user_id)
+        return len(rows)
 
 
 def set_active(user_id: int, active: bool) -> User | None:
@@ -287,7 +303,9 @@ def bootstrap_admin() -> None:
     пропуск оставил бы систему без админа — старт обязан упасть заметно."""
     configured = machine_configured()
     username = os.environ.get("ADMIN_BOOTSTRAP_USER", "").strip()
-    password = os.environ.get("ADMIN_BOOTSTRAP_PASSWORD", "").strip()
+    # пароль — как есть: ведущие/хвостовые пробелы значимы и не должны
+    # молча отбрасываться (аудит 12.2026)
+    password = os.environ.get("ADMIN_BOOTSTRAP_PASSWORD", "")
     if not configured:
         if username or password:
             log.warning("ADMIN_BOOTSTRAP_* заданы, но ни API_TOKEN, ни "

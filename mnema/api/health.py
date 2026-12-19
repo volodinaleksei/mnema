@@ -40,7 +40,11 @@ def _cached_dependencies() -> tuple[bool, dict | None]:
                           "checked_ts": h.checked_ts}
     try:
         from redis import Redis
-        Redis.from_url(redis_url(), socket_connect_timeout=1).ping()
+        # socket_timeout: redis, принявший TCP но молчащий (полумёртвый),
+        # блокировал ping навсегда — healthcheck копил threadpool-слоты
+        # (аудит 12.2026)
+        Redis.from_url(redis_url(), socket_connect_timeout=1,
+                       socket_timeout=1).ping()
         queue_ok = True
     except Exception:
         queue_ok = False

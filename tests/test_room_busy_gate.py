@@ -316,3 +316,64 @@ def test_double_enqueue_same_job_pushes_once(db, fake_redis):
     pushes = [k for (k, _) in fake_redis.pushes
               if k == jobs_launch.LAUNCH_QUEUE_KEY]
     assert len(pushes) == 1
+
+
+def _mk_cancelled_same_room(db, mid, seconds_ago):
+    """Отменённая встреча комнаты с событием cancelled N секунд назад."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, SessionEvent
+    with get_session() as s:
+        j = Job(topic="old", zoom_meeting_id=mid, status="cancelled")
+        s.add(j)
+        s.flush()
+        s.add(SessionEvent(
+            job_id=j.id, event="cancelled",
+            ts=dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=seconds_ago)))
+        s.commit()
+        return j.id
+
+
+def test_stop_grace_defers_launch_after_recent_cancel(db, fake_redis,
+                                                      monkeypatch):
+    """Аудит 12.2026: cancel запущенной встречи -> web-bot ещё выходит из
+    комнаты (stop не подтверждён). Встреча той же комнаты в окне STOP_GRACE_S
+    откладывается, а не сажает второй Chromium в тот же созвон."""
+    from mnema.core import jobs_launch
+
+    _mk_cancelled_same_room(db, "777", seconds_ago=30)
+    jid = _mk_job("777", "scheduled")
+    run_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)
+    assert jobs_launch.enqueue_launch(jid, run_at) is False
+    pushes = [k for (k, _) in fake_redis.pushes
+              if k == jobs_launch.LAUNCH_QUEUE_KEY]
+    assert pushes == [], "в grace-окне push не делается"
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, PendingCommand
+    with get_session() as s:
+        assert s.get(Job, jid).status == "scheduled"
+
+
+def test_stop_grace_expires_and_launches(db, fake_redis):
+    """Grace истёк (отмена старше STOP_GRACE_S) — запуск проходит штатно."""
+    from mnema.core import jobs_launch
+
+    _mk_cancelled_same_room(db, "888",
+                            seconds_ago=jobs_launch.STOP_GRACE_S + 10)
+    jid = _mk_job("888", "scheduled")
+    run_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)
+    assert jobs_launch.enqueue_launch(jid, run_at) is True
+    pushes = [k for (k, _) in fake_redis.pushes
+              if k == jobs_launch.LAUNCH_QUEUE_KEY]
+    assert len(pushes) == 1
+
+
+def test_stop_grace_ignores_other_rooms_and_old_cancels(db, fake_redis):
+    """Другая комната и старые отмены не блокируют запуск."""
+    from mnema.core import jobs_launch
+
+    _mk_cancelled_same_room(db, "999",
+                            seconds_ago=jobs_launch.STOP_GRACE_S + 5)
+    _mk_cancelled_same_room(db, "777", seconds_ago=5)
+    jid = _mk_job("999", "scheduled")
+    run_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)
+    assert jobs_launch.enqueue_launch(jid, run_at) is True

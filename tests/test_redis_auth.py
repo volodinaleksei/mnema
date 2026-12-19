@@ -8,7 +8,10 @@ def test_redis_password_not_passed_in_argv():
     entry = (ROOT / "docker" / "redis-entry.sh").read_text(encoding="utf-8")
     ping = (ROOT / "docker" / "redis-ping.sh").read_text(encoding="utf-8")
     assert "--requirepass" not in entry
-    assert "redis-server /tmp/redis.conf" in entry
+    # конфиг-файл с паролем уникален на запуск и удаляется после старта
+    # (аудит 12.2026: файл с паролем не должен жить в /tmp вечно)
+    assert "redis-server \"$CONF\"" in entry
+    assert "rm -f \"$CONF\"" in entry
     assert "-a " not in ping
     assert "REDISCLI_AUTH" in ping
 

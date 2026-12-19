@@ -84,8 +84,22 @@ _DEFAULT_MAX_ATTEMPTS = 10
 _DEFAULT_WINDOW_S = 300.0
 _MAX_TRACKED_KEYS = 4096
 
+# Аудит 12.2026: чисто per-username лимит позволял одному актору вечным
+# брутфорсом закрыть вход известной учётке (lockout-DoS). Счётчик по имени
+# требует в _USERNAME_ATTEMPTS_FACTOR раз больше попыток: брутфорс всё ещё
+# троттлится, а дешёвого lockout'а нет — одна IP-метка насыщается раньше и
+# дальнейшие попытки до порога по имени не доходят.
+_USERNAME_ATTEMPTS_FACTOR = 10
+
 _login_failures: dict[str, list[float]] = {}
 _login_lock = threading.Lock()
+
+
+def _key_limit(key: str, limit: int) -> int:
+    """Порог блокировки для ключа: по IP — базовый лимит, по имени — фактор."""
+    if key.startswith("u:"):
+        return max(1, limit * _USERNAME_ATTEMPTS_FACTOR)
+    return limit
 
 
 def _env_number(name: str, default: float) -> float:
@@ -139,7 +153,8 @@ def _login_blocked(keys: list[str]) -> int | None:
                       if t > now - window]
             if stamps:
                 _login_failures[key] = stamps
-            if len(stamps) >= limit:
+            key_limit = _key_limit(key, limit)
+            if len(stamps) >= key_limit:
                 worst = max(worst, math.ceil(stamps[0] + window - now))
         return worst or None
 
@@ -154,9 +169,10 @@ def _record_login_failure(keys: list[str]) -> None:
         for key in keys:
             stamps = [t for t in _login_failures.get(key, ())
                       if t > now - window]
+            key_limit = _key_limit(key, limit)
             # при достижении лимита новые метки не копим: счётчик уже насыщен,
             # а Retry-After считается от самой старой попытки окна
-            if len(stamps) < limit:
+            if len(stamps) < key_limit:
                 stamps.append(now)
             _login_failures[key] = stamps
 
@@ -225,7 +241,9 @@ async def auth_login_post(request: Request):
     password = str(form.get("password") or "")
     keys = [f"ip:{ip}"]
     if username:
-        keys.append(f"u:{username.lower()}")
+        # нормализация та же, что в authenticate: иначе паддинг пробелами
+        # создавал бы отдельные бакеты лимитера (аудит 12.2026)
+        keys.append(f"u:{username.strip().lower()}")
     retry_after = _login_blocked(keys)
     if retry_after is not None:
         resp = HTMLResponse(_RATE_LIMITED_HTML, status_code=429)
@@ -237,7 +255,7 @@ async def auth_login_post(request: Request):
         return _no_store(HTMLResponse(
             _login_html('<p class="err">Неверное имя или пароль</p>'),
             status_code=401))
-    _reset_login_failures(f"ip:{ip}", f"u:{username.lower()}")
+    _reset_login_failures(f"ip:{ip}", f"u:{username.strip().lower()}")
     raw = await _run_auth(auth_service.create_session, user.id)
     resp = RedirectResponse("/", status_code=302)
     resp.delete_cookie("mnema_token")  # старый cookie с токеном больше не нужен
@@ -278,9 +296,20 @@ def auth_profile(request: Request):
         return _no_store(RedirectResponse("/", status_code=302))
     msg = ('<p class="ok">Пароль изменён, сессии пересозданы</p>'
            if request.query_params.get("ok") == "1" else "")
-    return _no_store(HTMLResponse(
-        _profile_html(msg=msg, csrf=csrf_token_value(request)),
-        status_code=200))
+    # hidden-поле и cookie должны совпадать уже на холодной странице: иначе
+    # первый POST /auth/password отваливался 400 (аудит 12.2026)
+    import secrets as _secrets
+    token = request.cookies.get(CSRF_COOKIE) or _secrets.token_urlsafe(32)
+    resp = HTMLResponse(_profile_html(msg=msg, csrf=csrf_token_value_raw(token)),
+                        status_code=200)
+    resp.set_cookie(CSRF_COOKIE, token, httponly=False, samesite="lax",
+                    secure=(request_scheme(request) == "https"))
+    return _no_store(resp)
+
+
+def csrf_token_value_raw(token: str) -> str:
+    import html
+    return html.escape(token, quote=True)
 
 
 def csrf_token_value(request: Request) -> str:
@@ -309,7 +338,7 @@ async def auth_password_post(request: Request):
     ok = await _run_auth(_check_current, int(user_id), current)
     if not ok:
         keys = [f"ip:{_client_ip(request)}",
-                f"u:{str(request.state.actor or '').lower()}"]
+                f"u:{str(request.state.actor or '').strip().lower()}"]
         retry_after = _login_blocked(keys)
         if retry_after is not None:
             resp = HTMLResponse(_RATE_LIMITED_HTML, status_code=429)

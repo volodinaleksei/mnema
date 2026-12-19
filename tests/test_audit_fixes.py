@@ -747,3 +747,46 @@ def test_retention_delete_is_atomic_against_revived_job(db):
     assert _delete_terminal_job(jid, cutoff) is True
     with get_session() as s:
         assert s.get(Job, jid) is None
+
+
+# ------------------------------------------------- аудит 12.2026: /finished на cancelled
+def test_finished_on_cancelled_registers_audio(client):
+    """Аудит 12.2026: отмена во время записи — finished от web-bot регистрирует
+    аудиофайл (UNIQUE (job_id, kind) делает повтор идемпотентным), иначе файл
+    остаётся сиротой без строки audio_files."""
+    from mnema.core.jobs_api import cancel_job
+    from mnema.core.paths import job_dir
+    jid = _mkjob("recording")
+    cancel_job(jid)  # cancelled во время записи
+    jd = job_dir(jid)
+    body = {"webm_path": str(jd / "raw.webm"),
+            "wav_path": str(jd / "meeting.wav"),
+            "mp3_path": str(jd / "meeting.mp3"),
+            "duration_s": 42.0, "sizes": {"wav": 10, "mp3": 5}}
+    r = client.post(f"/api/jobs/{jid}/finished", json=body)
+    assert r.status_code == 200
+    assert r.json().get("already") is True
+    r2 = client.post(f"/api/jobs/{jid}/finished", json=body)  # retry — идемпотент
+    assert r2.status_code == 200
+    from mnema.core.db import get_session
+    from mnema.core.models import AudioFile
+    with get_session() as s:
+        kinds = sorted(a.kind for a in s.scalars(
+            select(AudioFile).where(AudioFile.job_id == jid)).all())
+    assert kinds == ["mp3", "wav", "webm"]
+
+
+def test_finished_on_done_still_noop(client):
+    """done — аудио уже обработано: finished не пишет дубли AudioFile."""
+    from mnema.core.pipeline import transition
+    jid = _mkjob("recording")
+    transition(jid, "processing")
+    transition(jid, "done")
+    r = client.post(f"/api/jobs/{jid}/finished",
+                    json={"webm_path": "/tmp/x/raw.webm", "duration_s": 1.0})
+    assert r.status_code == 200 and r.json().get("already") is True
+    from mnema.core.db import get_session
+    from mnema.core.models import AudioFile
+    with get_session() as s:
+        assert s.scalars(select(AudioFile).where(
+            AudioFile.job_id == jid)).all() == []

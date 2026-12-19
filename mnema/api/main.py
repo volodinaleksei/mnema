@@ -159,8 +159,9 @@ async def http_exception_html_404(request: Request, exc: StarletteHTTPException)
 def _custom_openapi():
     """P1-4: security scheme в OpenAPI — без него Swagger/ReDoc не показывают,
     что при включённой авторизации маршруты требуют ключ (middleware несёт
-    спецификацию). Требование opt-in: доступ закрывается, когда задан API_TOKEN
-    или есть хотя бы один пользователь; изъятия — AUTH_EXEMPT_PREFIXES."""
+    спецификацию). Периметр включён только по env: задан API_TOKEN или
+    INTERNAL_API_TOKEN (учётки пользователей на включение периметра не
+    влияют); изъятия — AUTH_EXEMPT_PREFIXES."""
     if app.openapi_schema:
         return app.openapi_schema
     from fastapi.openapi.utils import get_openapi
@@ -169,8 +170,9 @@ def _custom_openapi():
         "ApiKeyAuth": {
             "type": "apiKey", "in": "header", "name": "X-API-Key",
             "description": "Машинный ключ (значение API_TOKEN сервера). Для "
-                           "людей — вход /auth/login. Opt-in: требуется, "
-                           "только когда авторизация включена; изъятия: "
+                           "людей — вход /auth/login. Opt-in по env: требуется, "
+                           "только когда задан API_TOKEN или "
+                           "INTERNAL_API_TOKEN; изъятия: "
                            "/health, /static/, /auth/, /confirm-end/.",
         },
         "BearerAuth": {
@@ -238,8 +240,11 @@ def _internal_token_ok(request: Request) -> bool:
 # требуем same-origin (браузер шлёт Origin на любом POST) или double-submit
 # cookie mnema_csrf против hidden-поля/заголовка X-CSRF-Token.
 # Клиенты с X-API-Key/Bearer и запросы без cookie сессии проходят без CSRF.
-# Порядок определения: csrf ДО auth-периметра, но состояние личности ей не
-# нужно — гейт по факту cookie-сессии, а не по request.state.
+# Порядок middleware: add_middleware вставляет в НАЧАЛО списка, поэтому
+# последняя добавленная — самая внешняя. Фактический порядок обработки
+# запроса: security_headers -> request_size_guard -> api_token_middleware ->
+# csrf_middleware -> роут. CSRF работает до auth-периметра и состояние
+# личности ей не нужно — гейт по факту cookie-сессии, а не request.state.
 @app.middleware("http")
 async def csrf_middleware(request: Request, call_next):
     method = request.method.upper()

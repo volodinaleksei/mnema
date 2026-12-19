@@ -20,6 +20,12 @@ const log = createLogger("web-bot");
 const cfg = loadConfig();
 
 const recorders = new Map();
+// stop-команды для job, ещё не взятых в работу (backpressure/в очереди redis):
+// запоминаем и применяем в runTask при старте — раньше команда тихо терялась
+// (аудит 12.2026). Записи с TTL, чтобы job, который так и не стартовал, не
+// копил мусор.
+const pendingStops = new Map();
+const PENDING_STOP_TTL_MS = 2 * 60 * 60 * 1000;
 const salvaging = new Set();
 
 // Один необработанный rejection убивал процесс и все живые записи сразу
@@ -233,8 +239,16 @@ async function pollOnce(redis, state) {
       const h = recorders.get(s.job_id);
       if (h?.requestStop) h.requestStop(s.reason);
       else if (h) h.pendingStop = s.reason; // ещё не готов (recorder запускается)
+      else {
+        // job ещё не взят в работу (backpressure/redis) — запоминаем stop,
+        // runTask применит его при старте; молча терять нельзя
+        pendingStops.set(s.job_id, { reason: s.reason || "", ts: Date.now() });
+        log.warn(`stop for not-yet-started job ${s.job_id} — deferred` +
+                 ` (${s.reason || "stop"})`);
+      }
     }
   }
+  gcPendingStops();
   const salv = await redis.rPop("mnema:salvage");
   if (salv) {
     const s = parseJob(salv, redis, "mnema:salvage");
@@ -279,9 +293,25 @@ function intCfg(v, d) {
   return Number.isFinite(n) && n > 0 ? n : d;
 }
 
+function gcPendingStops() {
+  const now = Date.now();
+  for (const [id, e] of pendingStops) {
+    if (now - e.ts > PENDING_STOP_TTL_MS) pendingStops.delete(id);
+  }
+}
+
 async function runTask(task, redis) {
   const { job_id } = task;
   const recordersHolder = { requestStop: null };
+  // отложенный stop (job ещё не была в работе, когда команда пришла):
+  // применяем до confirmLaunch — отмена увидит pendingStop и не войдёт
+  const deferredStop = pendingStops.get(job_id);
+  pendingStops.delete(job_id);
+  if (deferredStop && !recordersHolder.pendingStop) {
+    recordersHolder.pendingStop = deferredStop.reason || "stop";
+    log.warn(`job ${job_id}: deferred stop applied before start` +
+             ` (${recordersHolder.pendingStop})`);
+  }
   recorders.set(job_id, recordersHolder);
   try {
     // P2-7: одной попытки мало. apiPost исчерпал 5 сетевых retry — значит

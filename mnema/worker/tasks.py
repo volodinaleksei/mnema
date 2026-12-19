@@ -57,6 +57,11 @@ def run_orchestrate(job_id: int) -> None:
                              "mnema.worker.tasks.run_phrase_backfill", job_id,
                              depends_on=[ja, js])
             deps = [ja, js] + ([jb] if jb is not None else [])
+            if jb is None:
+                # enqueue сорвался (redis недоступен): job пойдёт по старому
+                # поведению, но факт должен быть виден в журнале (аудит 12.2026)
+                _log_event(job_id, "phrase_backfill_enqueue_failed",
+                           "run_phrase_backfill не поставлен в очередь")
             enqueue_job("structure", "mnema.worker.tasks.run_join", job_id,
                         depends_on=deps)
         else:
@@ -80,10 +85,11 @@ def run_orchestrate(job_id: int) -> None:
 # resort молча пропускался бы по «уже готовому» asr_done. run_prep чистит
 # их до пересоздания сегментов; пользовательские записи журнала не трогаем.
 _STALE_PIPELINE_EVENTS = ("vad_start", "vad_done", "asr_start", "asr_done",
-                          "diar_start", "diar_done", "diar_failed",
-                          "diar_merge", "voiceprint_start", "voiceprint_done",
-                          "phrase_resort_wait", "phrase_resort",
-                          "phrase_backfill_error")
+                          "asr_partial", "diar_start", "diar_done",
+                          "diar_failed", "diar_merge", "voiceprint_start",
+                          "voiceprint_done", "phrase_resort_wait",
+                          "phrase_resort", "phrase_backfill_error",
+                          "phrase_backfill_enqueue_failed")
 
 
 def run_prep(job_id: int) -> list[dict]:
@@ -296,8 +302,8 @@ def run_phrase_backfill(job_id: int) -> None:
     asr_json записан гарантированно. resorts_backfill сам решает, была ли
     гонка (событие phrase_resort_wait от первого прохода), и сам не роняет
     job: resort — улучшение качества поверх уже записанных данных."""
-    settings.refresh_if_stale()
     try:
+        settings.refresh_if_stale()
         from ..core.speaker_match import resort_backfill
         resort_backfill(job_id)
     except Exception as e:  # noqa: BLE001 — backfill не роняет job

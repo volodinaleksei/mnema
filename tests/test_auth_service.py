@@ -100,6 +100,17 @@ def test_password_max_len_and_control_chars(db):
     assert auth_service.password_problems("password\twith-nl") != []
 
 
+def test_verify_rejects_overlong_password_before_scrypt(db):
+    """Аудит 12.2026: CPU-амплитфикация — тело логина ограничено только
+    MAX_REQUEST_MB, а пароль длиннее PASSWORD_MAX невалиден по построению:
+    scrypt не должен выполняться вовсе."""
+    from mnema.core import auth_service
+    h = auth_service.hash_password(PW)
+    assert auth_service.verify_password("x" * 129, h) is False
+    assert auth_service.verify_password("x" * (auth_service.PASSWORD_MAX + 1),
+                                        h) is False
+
+
 # ------------------------------------------------------------------ create_user
 
 def test_create_user_stores_only_hash(db):
@@ -164,12 +175,26 @@ def test_session_resolve_revolve(db):
     assert auth_service.revoke_session(raw) is True  # повторный отзыв — ok
 
 
-def test_session_expired(db, monkeypatch):
+def test_session_expired(db):
     from mnema.core import auth_service
-    monkeypatch.setenv("USER_SESSION_TTL_DAYS", "0")
     u = auth_service.create_user("boss", PW, "admin")
     raw = auth_service.create_session(u.id)
+    # TTL клампится снизу до >=1 дня (аудит 12.2026: TTL=0 давал
+    # мгновенно истекающие сессии), поэтому истечение эмулируем в БД
+    from sqlalchemy import select
+    from mnema.core.db import get_session
+    from mnema.core.models import UserSession
+    with get_session() as s:
+        sess = s.scalars(select(UserSession)).first()
+        sess.expires_ts = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=1)
+        s.commit()
     assert auth_service.resolve_session(raw) is None
+
+
+def test_session_ttl_clamped_to_min_one_day(db, monkeypatch):
+    from mnema.core import auth_service
+    monkeypatch.setenv("USER_SESSION_TTL_DAYS", "0")
+    assert auth_service.session_ttl_days() >= 1
 
 
 def test_session_token_hash_not_plaintext_in_db(db):

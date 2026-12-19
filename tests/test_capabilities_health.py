@@ -118,8 +118,9 @@ def test_dashboard_configured_but_unprobed_is_pending(web, monkeypatch):
 def test_export_state_not_configured(monkeypatch):
     monkeypatch.delenv("EXPORT_DIR", raising=False)
     from mnema.core import settings as st
-    from mnema.core.capabilities import export_state
+    from mnema.core.capabilities import export_state, _reset_export_state_cache
     st.clear_cache()
+    _reset_export_state_cache()
     state = export_state()
     assert state["state"] == "not_configured"
     assert state["path"] is None
@@ -128,8 +129,9 @@ def test_export_state_not_configured(monkeypatch):
 def test_export_state_missing_dir_is_misconfigured(monkeypatch, tmp_path):
     monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "missing-share"))
     from mnema.core import settings as st
-    from mnema.core.capabilities import export_state
+    from mnema.core.capabilities import export_state, _reset_export_state_cache
     st.clear_cache()
+    _reset_export_state_cache()
     state = export_state()
     assert state["state"] == "misconfigured"
     assert "недоступен" in state["detail"]
@@ -142,8 +144,9 @@ def test_export_state_writable_without_marker_is_misconfigured(monkeypatch,
     share.mkdir()
     monkeypatch.setenv("EXPORT_DIR", str(share))
     from mnema.core import settings as st
-    from mnema.core.capabilities import export_state
+    from mnema.core.capabilities import export_state, _reset_export_state_cache
     st.clear_cache()
+    _reset_export_state_cache()
     state = export_state()
     assert state["state"] == "misconfigured"
     assert state["marker"] is False
@@ -156,11 +159,32 @@ def test_export_state_with_marker_is_configured(monkeypatch, tmp_path):
     (share / ".mnema-export").write_text("")
     monkeypatch.setenv("EXPORT_DIR", str(share))
     from mnema.core import settings as st
-    from mnema.core.capabilities import export_state
+    from mnema.core.capabilities import export_state, _reset_export_state_cache
     st.clear_cache()
+    _reset_export_state_cache()
     state = export_state()
     assert state["state"] == "configured"
     assert state["marker"] is True
+
+
+def test_export_state_cached_within_ttl(monkeypatch, tmp_path):
+    """Аудит 12.2026: fs-stat по EXPORT_DIR не должен ходить на каждый
+    /health (зависший CIFS вешал healthcheck) — в пределах TTL отдаётся
+    закэшированное состояние, force=True проверяет заново."""
+    share = tmp_path / "share"
+    share.mkdir()
+    monkeypatch.setenv("EXPORT_DIR", str(share))
+    from mnema.core import settings as st
+    from mnema.core.capabilities import export_state, _reset_export_state_cache
+    st.clear_cache()
+    _reset_export_state_cache()
+    first = export_state()
+    assert first["state"] == "misconfigured"  # маркера ещё нет
+    (share / ".mnema-export").write_text("")
+    cached = export_state()  # в пределах TTL — старое состояние
+    assert cached["state"] == "misconfigured"
+    forced = export_state(force=True)
+    assert forced["state"] == "configured"
 
 
 def test_dashboard_shows_export_safety_row(web, monkeypatch, tmp_path):
@@ -176,6 +200,9 @@ def test_dashboard_shows_export_safety_row(web, monkeypatch, tmp_path):
     assert "retention" in html
 
     (share / ".mnema-export").write_text("")
+    # кэш export_state живёт 5 с (аудит 12.2026): тест эмулирует истечение TTL
+    from mnema.core.capabilities import _reset_export_state_cache
+    _reset_export_state_cache()
     html = web.get("/").text
     assert 'class="badge done" id="cap-export-badge"' in html
 

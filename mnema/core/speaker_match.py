@@ -379,6 +379,14 @@ def resort_backfill(job_id: int) -> None:
                                                 locked_labels)
     log.info("phrase backfill %s: повторный resort после asr_done", job_id)
     _resort_pass(job_id, p["wav"], centroids, locked_labels)
+    # one-shot (аудит 12.2026): wait-событие отработало — убираем, иначе
+    # повторный enqueue backfill повторял resort (лишние embeddings)
+    with get_session() as s:
+        s.query(SessionEvent).filter(
+            SessionEvent.job_id == job_id,
+            SessionEvent.event == "phrase_resort_wait").delete(
+            synchronize_session=False)
+        s.commit()
 
 
 def _bump_auto_confirmed(s, profile) -> None:

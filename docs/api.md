@@ -48,8 +48,9 @@ REST API сервиса `api` (FastAPI). Маршруты разнесены п�
   `Strict-Transport-Security: max-age=15552000; includeSubDomains`, а cookie
   `mnema_session`/`mnema_csrf` получают `Secure`. На http HSTS не выставляется,
   чтобы не сломать локальную разработку.
-- Периметр включён, когда задан `API_TOKEN` **или** заведена хотя бы одна
-  учётная запись; все маршруты (кроме изъятий) требуют ключ/вход; см.
+- Периметр включён ровно когда задан хоть один машинный ключ (`API_TOKEN`
+  или `INTERNAL_API_TOKEN`) — чисто по env, без обращения к БД на горячем
+  пути; все маршруты (кроме изъятий) требуют ключ/вход; см.
   «Авторизация и роли». В Swagger UI (`/docs`) ключ вводится через
   Authorize (ApiKeyAuth / Bearer / cookie).
 
@@ -353,8 +354,11 @@ salvage ubitogo web-bot) не даёт 409 — файлы перезаписыв
 Из статуса `failed` (salvage упавшей задачи — данные на диске) возвращает
 задачу в `processing` с событием `recording_recovered`; из `launching`
 переход в `processing` разрешён как fallback, если web-bot не успел
-подтвердить `recording`. Для `done`/`cancelled`/`awaiting_*` повторный
-`finished` — no-op без записи `audio_files`.
+подтвердить `recording`. Для `done`/`awaiting_*` повторный
+`finished` — no-op без записи `audio_files`. Для `cancelled` (встречу
+отменили во время записи) ответ тоже `already: true`, но файлы на диске
+регистрируются в `audio_files` (идемпотентно по `UNIQUE (job_id, kind)`),
+чтобы запись не оставалась сиротой до retention.
 Ответ: `{"ok": true}`
 
 ### `POST /api/jobs/{jid}/leave`

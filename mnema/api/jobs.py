@@ -245,10 +245,15 @@ def api_job_finished(jid: int, body: FinishedIn):
         already = job.status not in ("recording", "launching", "scheduled",
                                      "failed")
         status_at_read = job.status
-    if already and status_at_read != "processing":
-        # Для done/cancelled/awaiting_* повторный finished — no-op: не пишем
-        # AudioFile и не трогаем пути, запись уже обработана/отменена.
+    if already and status_at_read not in ("processing", "cancelled"):
+        # Для done/awaiting_* повторный finished — no-op: не пишем AudioFile
+        # и не трогаем пути, запись уже обработана.
         return {"ok": True, "already": True}
+    # cancelled: встречу отменили во время записи, но finished от web-bot
+    # уже в пути (или это salvage) — аудио на диске есть. Регистрируем его
+    # (UNIQUE (job_id, kind) делает повтор идемпотентным), иначе файл
+    # остаётся сиротой без строки audio_files до самого retention
+    # (аудит 12.2026). Переходов не делаем: cancelled терминален.
     webm_path = _safe_job_audio_path(body.webm_path, jid)
     wav_path = _safe_job_audio_path(body.wav_path, jid)
     mp3_path = _safe_job_audio_path(body.mp3_path, jid)

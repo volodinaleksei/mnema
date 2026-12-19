@@ -721,6 +721,30 @@ def test_resort_backfill_applies_deferred_resort(db, monkeypatch):
         assert s.scalars(select(SessionEvent).where(
             SessionEvent.job_id == 141,
             SessionEvent.event == "phrase_resort")).first() is not None
+        # one-shot (аудит 12.2026): wait-событие снято — повторный backfill
+        # не повторит resort (лишние embeddings)
+        assert s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == 141,
+            SessionEvent.event == "phrase_resort_wait")).first() is None
+
+
+def test_resort_backfill_is_one_shot(db, monkeypatch):
+    """Аудит 12.2026: повторный backfill после успешного первого — no-op
+    (wait-событие удалено), сегменты не пересоздаются."""
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+    from mnema.worker.tasks import _run_speaker
+    from mnema.core.speaker_match import resort_backfill
+    _resort_env(db, monkeypatch, 144)
+    _unresolved_matching(monkeypatch)
+    _run_speaker(144)
+    with get_session() as s:
+        s.add(SessionEvent(job_id=144, event="asr_done", detail=""))
+        s.commit()
+    resort_backfill(144)
+    n_first = len(_all_segs(144))
+    resort_backfill(144)
+    assert len(_all_segs(144)) == n_first
 
 
 def test_resort_backfill_noop_without_wait_event(db, monkeypatch):

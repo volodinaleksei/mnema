@@ -233,3 +233,28 @@ def test_heredoc_passes_api_token_via_header_file(sandbox):
     _run(sandbox)
     curl_log = sandbox["curl_log"].read_text(encoding="utf-8")
     assert "X-API-Key: testtoken" in curl_log
+
+
+def test_srv_token_strips_optional_quotes(tmp_path):
+    """Аудит 12.2026: API_TOKEN="tok" в серверном .env уносил кавычки в
+    заголовок -> 401 -> ложный блок деплоя. Извлечение снимает кавычки
+    (sed-цепочка исполняется удалённой оболочкой после рендера heredoc)."""
+    import re
+    import subprocess
+    src = (Path(__file__).resolve().parent.parent / "scripts" /
+           "deploy-gpu.sh").read_text(encoding="utf-8")
+    m = re.search(r'SRV_TOKEN=".*\|\| true\)"', src)
+    assert m, "SRV_TOKEN extraction pipeline must stay in deploy-gpu.sh"
+    # рендер heredoc: \$ -> $ (как это делает удалённая оболочка)
+    rendered = m.group(0).replace("\\$", "$")
+    for raw, want in [('API_TOKEN="tok"', "tok"),
+                      ("API_TOKEN='tok'", "tok"),
+                      ("API_TOKEN=tok", "tok"),
+                      ('API_TOKEN=to"k', 'to"k')]:
+        (tmp_path / ".env").write_text(raw + "\n", encoding="utf-8")
+        cmd = rendered.replace(".env ", f"{tmp_path}/.env ")
+        r = subprocess.run(
+            ["bash", "-c", cmd + "; printf '%s' \"$SRV_TOKEN\""],
+            capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        assert r.stdout == want, (raw, r.stdout, r.stderr)

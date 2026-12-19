@@ -49,7 +49,8 @@
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="active" value="{{ 0 if u.is_active else 1 }}">
       <button type="button" class="danger"
-        onclick="if(confirm('{{ 'Разблокировать' if not u.is_active else 'Заблокировать' }} {{ u.username }}?')) this.form.submit()">
+        data-confirm="{{ ('Разблокировать' if not u.is_active else 'Заблокировать') ~ ' ' ~ u.username }}?"
+        onclick="if(confirm(this.dataset.confirm)) this.form.submit()">
         {{ 'Разблокировать' if not u.is_active else 'Заблокировать' }}</button>
     </form>
     <form method="post" action="/users/{{ u.id }}/password" style="display:flex;gap:.4rem;margin-top:.4rem">

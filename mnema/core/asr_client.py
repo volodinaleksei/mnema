@@ -534,7 +534,9 @@ def _map_verbose_to_segments(payload: dict, vad_segments: list[dict]) -> list[di
             parts[idx].append(part)
         lp = r.get("avg_logprob")
         if lp is not None and _fnum(lp) is not None:
-            logprobs[idx].append(lp)
+            # числовое значение, а не сырой lp: строка "-1.2" проходит
+            # валидацию, но роняет sum() на всём payload (аудит 12.2026)
+            logprobs[idx].append(_fnum(lp))
     out: list[dict] = []
     for i, seg in enumerate(vad_segments):
         lp = logprobs[i]

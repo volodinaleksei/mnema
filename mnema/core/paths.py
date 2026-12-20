@@ -40,6 +40,11 @@ def uploads_dir() -> Path:
     return data_dir() / "uploads"
 
 
+def archive_dir() -> Path:
+    """Каталог архива протоколов (ARCHIVE_DIR, compose задаёт /data/archive)."""
+    return Path(os.environ.get("ARCHIVE_DIR", "/data/archive"))
+
+
 def screenshots_dir() -> Path:
     return data_dir() / "failure_screenshots"
 

@@ -57,6 +57,13 @@ def test_derived_dirs(tmp_path, monkeypatch):
     assert paths.jobs_root() == tmp_path / "jobs"
 
 
+def test_archive_dir_default_and_env(monkeypatch, tmp_path):
+    monkeypatch.delenv("ARCHIVE_DIR", raising=False)
+    assert paths.archive_dir() == Path("/data/archive")
+    monkeypatch.setenv("ARCHIVE_DIR", str(tmp_path / "arch"))
+    assert paths.archive_dir() == tmp_path / "arch"
+
+
 # -------------------------------------------------------------------- fmt
 @pytest.mark.parametrize(("sec", "expected"), [
     (0, "00:00:00"), (59, "00:00:59"), (60, "00:01:00"),

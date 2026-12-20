@@ -992,11 +992,12 @@ def _protocol_out_dir(job) -> Path:
     job_id обязателен: две встречи с одинаковой темой в один день иначе
     писали бы protocol.md/docx в один файл и затирали друг друга.
     """
-    archive_dir = Path(os.environ.get("ARCHIVE_DIR", "/data/archive"))
+    from ..core.paths import archive_dir
+    archive_root = archive_dir()
     day = _archive_day(job.ended_ts or job.start_at)
     slug = "".join(c if c.isalnum() else "-" for c in (job.topic or ""))[:40]
     slug = slug or "meeting"
-    return archive_dir / day / f"{slug}-job{job.id}"
+    return archive_root / day / f"{slug}-job{job.id}"
 
 
 def _build_protocol(job_id: int) -> None:

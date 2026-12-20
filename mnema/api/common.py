@@ -278,22 +278,28 @@ def vnc_payload(request: Request, sess: dict | None) -> str | None:
     return vnc_url(request, sess.get("public_port", vnc_svc.public_port_base()))
 
 
-def externalize_vnc_url(vnc_url: str | None, base_url: str) -> str | None:
-    """Переписывает host ссылки noVNC на внешний (из MNEMA_PUBLIC_URL):
-    ссылка в письме открывается оператором не из docker-сети. Схема берётся
-    из внешнего URL (https у публичного хоста не должен отбрасываться),
-    порт noVNC сохраняется. Внутренний host (localhost/api) — не пишем,
-    пусть остаётся как есть."""
-    if not vnc_url:
+def email_vnc_url(base_url: str | None, sess: dict | None) -> str | None:
+    """noVNC-ссылка для ПИСЬМА из живой сессии: host и схема — только из
+    MNEMA_PUBLIC_URL (ns.base_url), никогда из Host-заголовка запроса
+    (аудит 12.2026, раунд 2: в открытом режиме API клиент с подменённым
+    Host мог подставить в письмо ссылку на свой фишинговый noVNC-хост).
+    Внешний URL не настроен (localhost/api/пусто) — ссылка не выдаётся:
+    остальные ссылки письма в этом случае тоже ведут на localhost
+    (capabilities предупреждает о незаданном MNEMA_PUBLIC_URL)."""
+    if not sess or sess.get("status") not in VNC_LIVE_STATUSES:
         return None
-    scheme, _, rest = base_url.partition("//")
-    public_host = rest.split(":", 1)[0].split("/", 1)[0] if rest else base_url
+    scheme, sep, rest = (base_url or "").partition("//")
+    if not sep:
+        # без "//" вся строка — host[:port]/path (scheme-less base)
+        rest = scheme
+        scheme = ""
+    public_host = rest.split(":", 1)[0].split("/", 1)[0] if rest else ""
     if not public_host or public_host in ("localhost", "api"):
-        return vnc_url
+        return None
     out_scheme = scheme.rstrip(":") if scheme else "http"
     if out_scheme not in ("http", "https"):
         out_scheme = "http"
-    port = vnc_url.rsplit(":", 1)[-1].split("/", 1)[0]
+    port = sess.get("public_port") or vnc_svc.public_port_base()
     return f"{out_scheme}://{public_host}:{port}/vnc.html"
 
 

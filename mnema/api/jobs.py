@@ -18,7 +18,7 @@ from ..core.validation import (DEDUP_KEY_MAX, EVENT_DETAIL_MAX, EVENT_NAME_MAX,
                                clip_str)
 from ..core import vnc as vnc_svc
 from .common import actor_name as _actor_name
-from .common import externalize_vnc_url as _externalize_vnc_url
+from .common import email_vnc_url as _email_vnc_url
 from .common import vnc_payload as _vnc_payload
 from .media import safe_job_audio_path as _safe_job_audio_path
 
@@ -376,8 +376,8 @@ def api_alert(body: AlertIn, request: Request):
                 data["job_id"] = j.id
                 data["topic"] = j.topic
         data["job_url"] = f"{ns.base_url}/jobs/{body.job_id}"
-        vnc_url = _externalize_vnc_url(
-            _vnc_payload(request, vnc_svc.get_for_job(body.job_id)), ns.base_url)
+        vnc_url = _email_vnc_url(ns.base_url,
+                                 vnc_svc.get_for_job(body.job_id))
         if vnc_url:
             data["vnc_url"] = vnc_url
     n = ns.enqueue("alert",

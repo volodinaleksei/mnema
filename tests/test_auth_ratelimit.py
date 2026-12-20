@@ -56,10 +56,11 @@ def clock(monkeypatch):
     return state
 
 
-def _login(c, password, username=USER):
+def _login(c, password, username=USER, origin="http://testserver"):
+    headers = {"Origin": origin} if origin else {}
     return c.post("/auth/login", data={"username": username,
                                        "password": password},
-                  follow_redirects=False)
+                  headers=headers, follow_redirects=False)
 
 
 def test_login_limit_blocks_after_max_failures(client, monkeypatch, clock):

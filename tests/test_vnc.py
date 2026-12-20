@@ -352,6 +352,7 @@ def test_api_alert_with_job_id_embeds_job_and_vnc_link(client, monkeypatch):
         "meeting_id": "123456789", "topic": "Капча-тест"}).json()["id"]
     fake = FakeRedis({VNC_HASH: {f"job-{jid}": _entry(job_id=jid, slot=3)}})
     monkeypatch.setattr(vnc_svc, "_client", lambda timeout=1.0: fake)
+    monkeypatch.setenv("MNEMA_PUBLIC_URL", "http://mnema.example.ru:8000")
     r = client.post("/api/alert", json={
         "subject": "reCAPTCHA при входе", "body": "нужен ручной проход",
         "dedup_key": "captcha", "job_id": jid})
@@ -361,7 +362,29 @@ def test_api_alert_with_job_id_embeds_job_and_vnc_link(client, monkeypatch):
         n = s.get(Notification, nid)
         data = json.loads(n.data_json)
     assert data["job_id"] == jid and data["topic"] == "Капча-тест"
-    assert data["vnc_url"].endswith(":8083/vnc.html")
+    assert data["vnc_url"] == "http://mnema.example.ru:8083/vnc.html"
+
+
+def test_api_alert_without_public_url_omits_vnc_link(client, monkeypatch):
+    """Аудит 12.2026 (раунд 2): ссылка noVNC в письме строится только из
+    MNEMA_PUBLIC_URL; незаданный URL — ссылка не выдаётся вовсе (Host
+    запроса больше не источник, иначе открытый режим позволял подставить
+    фишинговый хост подменой Host)."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Notification
+    jid = client.post("/api/jobs", json={
+        "meeting_id": "123456790", "topic": "T"}).json()["id"]
+    fake = FakeRedis({VNC_HASH: {f"job-{jid}": _entry(job_id=jid, slot=3)}})
+    monkeypatch.setattr(vnc_svc, "_client", lambda timeout=1.0: fake)
+    monkeypatch.delenv("MNEMA_PUBLIC_URL", raising=False)
+    r = client.post("/api/alert", json={
+        "subject": "S", "body": "B", "dedup_key": "no-public-url",
+        "job_id": jid})
+    assert r.status_code == 200
+    with get_session() as s:
+        n = s.get(Notification, r.json()["queued"])
+        data = json.loads(n.data_json)
+    assert "vnc_url" not in data
 
 
 def test_api_alert_without_job_id_unchanged(client):
@@ -390,47 +413,57 @@ def test_api_alert_unknown_job_id_no_vnc(client, monkeypatch):
     assert "job_id" not in data and "vnc_url" not in data
 
 
-# ------------------------------------------------- _externalize_vnc_url (helper)
-def test_externalize_vnc_url_rewrites_to_public_host():
-    from mnema.api.main import _externalize_vnc_url
-    got = _externalize_vnc_url("http://172.17.0.3:8083/vnc.html",
-                               "http://mnema.example.ru")
+# ------------------------------------------------- email_vnc_url (helper)
+def test_email_vnc_url_builds_from_public_base():
+    from mnema.api.main import _email_vnc_url
+    got = _email_vnc_url("http://mnema.example.ru",
+                         {"status": "running", "public_port": 8083})
     assert got == "http://mnema.example.ru:8083/vnc.html"
 
 
-def test_externalize_vnc_url_keeps_internal_hosts():
-    from mnema.api.main import _externalize_vnc_url
-    for base in ("http://localhost:8000", "http://api:8000", ""):
-        assert _externalize_vnc_url("http://x:8081/vnc.html", base) == \
-            "http://x:8081/vnc.html"
+def test_email_vnc_url_unconfigured_base_returns_none():
+    """Незаданный MNEMA_PUBLIC_URL (localhost/api/пусто) — ссылки нет:
+    Host-заголовок запроса источником быть не может (phishing)."""
+    from mnema.api.main import _email_vnc_url
+    sess = {"status": "running", "public_port": 8081}
+    for base in ("http://localhost:8000", "http://api:8000", "", None):
+        assert _email_vnc_url(base, sess) is None
 
 
-def test_externalize_vnc_url_none_passthrough():
-    from mnema.api.main import _externalize_vnc_url
-    assert _externalize_vnc_url(None, "http://mnema.example.ru") is None
+def test_email_vnc_url_dead_session_none():
+    from mnema.api.main import _email_vnc_url
+    assert _email_vnc_url("http://mnema.example.ru", None) is None
+    assert _email_vnc_url("http://mnema.example.ru",
+                          {"status": "failed", "public_port": 8081}) is None
 
 
-def test_externalize_vnc_url_keeps_https_scheme():
-    """Аудит 12.2026: публичный HTTPS-хост не должен отбрасывать схему —
-    письмо раньше вело на plaintext http."""
-    from mnema.api.main import _externalize_vnc_url
-    got = _externalize_vnc_url("http://172.17.0.3:8083/vnc.html",
-                               "https://portal.example.ru")
+def test_email_vnc_url_keeps_https_scheme():
+    """Публичный HTTPS-хост не должен отбрасывать схему — письмо раньше
+    вело на plaintext http."""
+    from mnema.api.main import _email_vnc_url
+    got = _email_vnc_url("https://portal.example.ru",
+                         {"status": "running", "public_port": 8083})
     assert got == "https://portal.example.ru:8083/vnc.html"
 
 
-def test_externalize_vnc_url_base_without_scheme():
-    from mnema.api.main import _externalize_vnc_url
-    got = _externalize_vnc_url("http://172.17.0.3:8083/vnc.html",
-                               "portal.example.ru")
+def test_email_vnc_url_base_without_scheme():
+    from mnema.api.main import _email_vnc_url
+    got = _email_vnc_url("portal.example.ru",
+                         {"status": "running", "public_port": 8083})
     assert got == "http://portal.example.ru:8083/vnc.html"
 
 
-def test_externalize_vnc_url_base_with_port():
-    from mnema.api.main import _externalize_vnc_url
-    got = _externalize_vnc_url("http://172.17.0.3:8083/vnc.html",
-                               "https://portal.example.ru:8443")
+def test_email_vnc_url_base_with_port():
+    from mnema.api.main import _email_vnc_url
+    got = _email_vnc_url("https://portal.example.ru:8443",
+                         {"status": "running", "public_port": 8083})
     assert got == "https://portal.example.ru:8083/vnc.html"
+
+
+def test_email_vnc_url_port_defaults_to_base_slot():
+    from mnema.api.main import _email_vnc_url
+    got = _email_vnc_url("http://mnema.example.ru", {"status": "running"})
+    assert got.endswith("/vnc.html") and got.startswith("http://mnema.example.ru:")
 
 
 def test_api_job_vnc_close_unknown_job_404(client):

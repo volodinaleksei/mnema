@@ -79,6 +79,7 @@ def _mkuser(username="boss", role="admin", pw=PW):
 
 def _login(c, username="boss", pw=PW):
     r = c.post("/auth/login", data={"username": username, "password": pw},
+               headers={"Origin": "http://testserver"},
                follow_redirects=False)
     assert r.status_code == 302, r.text
     assert "mnema_session=" in r.headers.get("set-cookie", "")
@@ -371,6 +372,7 @@ def test_bootstrap_creates_admin_at_startup(tmp_path, monkeypatch):
     with TestClient(app) as c:
         assert c.get("/api/jobs").status_code == 401
         r = c.post("/auth/login", data={"username": "root", "password": PW},
+                   headers={"Origin": "http://testserver"},
                    follow_redirects=False)
         assert r.status_code == 302
         assert c.get("/api/jobs").status_code == 200

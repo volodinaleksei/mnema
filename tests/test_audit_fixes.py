@@ -533,15 +533,18 @@ def test_auth_login_sets_session_cookie(client, monkeypatch):
     auth_service.create_user("boss", "correct-passphrase-1", "admin")
     r = client.post("/auth/login",
                     data={"username": "boss", "password": "correct-passphrase-1"},
+                    headers={"Origin": "http://testserver"},
                     follow_redirects=False)
     assert r.status_code == 302
     cookie = r.headers.get("set-cookie", "")
     assert "mnema_session=" in cookie
     assert "sekrit" not in cookie  # сам токен в браузер больше не едет
-    r2 = client.post("/auth/login", data={"username": "boss", "password": "bad"})
+    r2 = client.post("/auth/login", data={"username": "boss", "password": "bad"},
+                     headers={"Origin": "http://testserver"})
     assert r2.status_code == 401
     r3 = client.post("/auth/login", data={"username": "nobody",
-                                          "password": "correct-passphrase-1"})
+                                          "password": "correct-passphrase-1"},
+                     headers={"Origin": "http://testserver"})
     assert r3.status_code == 401
 
 
@@ -564,12 +567,14 @@ def test_auth_cookie_secure_only_on_https(client, monkeypatch):
     auth_service.create_user("boss", "correct-passphrase-1", "admin")
     r_http = client.post("/auth/login",
                          data={"username": "boss", "password": "correct-passphrase-1"},
+                         headers={"Origin": "http://testserver"},
                          follow_redirects=False)
     assert "secure" not in r_http.headers.get("set-cookie", "").lower()
     https_client = TestClient(app, base_url="https://testserver")
     r_https = https_client.post("/auth/login",
                                 data={"username": "boss",
                                       "password": "correct-passphrase-1"},
+                                headers={"Origin": "https://testserver"},
                                 follow_redirects=False)
     assert "secure" in r_https.headers.get("set-cookie", "").lower()
 

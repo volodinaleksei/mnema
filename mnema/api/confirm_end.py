@@ -13,7 +13,7 @@ from ..core.models import ConfirmEndRequest, Job, SessionEvent
 from ..core.notify import NotifyService, safe_screenshot_path
 from ..core.pipeline import confirm_end_is_expired
 from ..core import vnc as vnc_svc
-from .common import externalize_vnc_url as _externalize_vnc_url
+from .common import email_vnc_url as _email_vnc_url
 from .common import templates, vnc_payload as _vnc_payload
 from .media import safe_job_audio_path as _safe_job_audio_path
 
@@ -56,10 +56,10 @@ def api_job_confirm_end(jid: int, body: ConfirmEndIn, request: Request):
         topic, token, rid = job.topic, req.token, req.id
         shot = req.screenshot_path
     ns = NotifyService()
-    vnc = vnc_svc.get_for_job(jid)
     # в письме ссылка должна быть внешней (оператор открывает не из docker-сети):
-    # host берётся из MNEMA_PUBLIC_URL, если он задан
-    vnc_url = _externalize_vnc_url(_vnc_payload(request, vnc), ns.base_url)
+    # host и схема берутся ТОЛЬКО из MNEMA_PUBLIC_URL, никогда из Host
+    # запроса (подменяемого клиентом) — см. common.email_vnc_url
+    vnc_url = _email_vnc_url(ns.base_url, vnc_svc.get_for_job(jid))
     ns.enqueue("confirm_end",
                f"[Mnema] Завершить запись? {topic or 'встреча без темы'}",
                f"Встреча: {topic or '(без темы)'}\n"

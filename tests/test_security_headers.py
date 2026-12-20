@@ -98,7 +98,8 @@ def test_auth_cookie_secure_behind_trusted_proxy(web, monkeypatch):
     monkeypatch.setenv("TRUST_PROXY_HEADERS", "1")
     r = web.post("/auth/login",
                  data={"username": "boss", "password": "correct-horse-battery-sh"},
-                 headers={"X-Forwarded-Proto": "https"},
+                 headers={"X-Forwarded-Proto": "https",
+                          "Origin": "https://testserver"},
                  follow_redirects=False)
     cookie = r.headers.get("set-cookie", "")
     assert r.status_code == 302
@@ -113,6 +114,7 @@ def test_auth_cookie_not_secure_when_forwarded_ignored(web, monkeypatch):
     monkeypatch.delenv("TRUST_PROXY_HEADERS", raising=False)
     r = web.post("/auth/login",
                  data={"username": "boss", "password": "correct-horse-battery-sh"},
-                 headers={"X-Forwarded-Proto": "https"},
+                 headers={"X-Forwarded-Proto": "https",
+                          "Origin": "http://testserver"},
                  follow_redirects=False)
     assert "secure" not in r.headers.get("set-cookie", "").lower()

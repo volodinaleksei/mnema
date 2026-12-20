@@ -33,7 +33,7 @@ from .common import (CSRF_COOKIE, SESSION_COOKIE, csrf_match, header_token,
                      human_duration,  # noqa: F401 — совместимость импортов тестов
                      human_size,  # noqa: F401
                      sidebar_counts as _sidebar_counts,  # noqa: F401
-                     externalize_vnc_url as _externalize_vnc_url,  # noqa: F401
+                     email_vnc_url as _email_vnc_url,  # noqa: F401
                      stats_text, templates, log)
 from .voices import sample_max_bytes  # noqa: F401 — совместимость импортов тестов
 from . import (auth, confirm_end, health, jobs, mail, planer, protocols,

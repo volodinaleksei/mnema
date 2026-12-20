@@ -170,6 +170,53 @@ def test_confirm_end_exempt_from_csrf(web):
     assert r.status_code != 403
 
 
+# --- login-CSRF (аудит 12.2026, раунд 2): /auth/ исключён из CSRF-гейта, ------
+# поэтому POST /auth/login проверяет same-origin на уровне роута.
+
+def _login(web, headers=None, **kw):
+    data = {"username": "boss", "password": USER_PW}
+    data.update(kw)
+    return web.post("/auth/login", data=data, headers=headers or {},
+                    follow_redirects=False)
+
+
+def test_login_cross_origin_rejected(web, monkeypatch):
+    monkeypatch.setenv("API_TOKEN", "sekrit-machine")
+    from mnema.core import auth_service
+    auth_service.create_user("boss", USER_PW, "admin")
+    r = _login(web, headers={"Origin": "http://evil.example"})
+    assert r.status_code == 403
+    assert "mnema_session" not in r.headers.get("set-cookie", "")
+
+
+def test_login_same_origin_allowed(web, monkeypatch):
+    monkeypatch.setenv("API_TOKEN", "sekrit-machine")
+    from mnema.core import auth_service
+    auth_service.create_user("boss", USER_PW, "admin")
+    r = _login(web, headers={"Origin": "http://testserver"})
+    assert r.status_code == 302
+    assert "mnema_session=" in r.headers.get("set-cookie", "")
+
+
+def test_login_without_origin_rejected(web, monkeypatch):
+    """Fail-closed: браузер шлёт Origin на любой form-POST; отсутствие
+    Origin/Referer — не свой клиент."""
+    monkeypatch.setenv("API_TOKEN", "sekrit-machine")
+    from mnema.core import auth_service
+    auth_service.create_user("boss", USER_PW, "admin")
+    r = _login(web)
+    assert r.status_code == 403
+    assert "mnema_session" not in r.headers.get("set-cookie", "")
+
+
+def test_login_open_mode_no_origin_check(web, monkeypatch):
+    """В открытом режиме (ключей нет) POST /auth/login вообще не логинит
+    (302 редирект на панель) — same-origin не должен ломать это поведение."""
+    r = _login(web)
+    assert r.status_code == 302
+    assert "mnema_session" not in r.headers.get("set-cookie", "")
+
+
 def test_pages_use_same_origin_referrer_policy(web):
     # Регрессия: с Referrer-Policy: no-referrer Chromium (проверено 158)
     # сериализует Origin обычного form POST как "null", same_origin() не

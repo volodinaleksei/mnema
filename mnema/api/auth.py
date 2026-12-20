@@ -232,9 +232,16 @@ async def auth_login_post(request: Request):
     Неудачные попытки ограничены (P3-2) по IP и по имени аккаунта: при
     превышении — 429 с Retry-After, без подсказок о причине отказа.
     Успешный вход сбрасывает счётчики.
+
+    Только same-origin (аудит 12.2026): /auth/ исключён из CSRF-гейта, поэтому
+    без этой проверки cross-site форма могла бы залогинить жертву в аккаунт
+    атакующего (login-CSRF). Браузер шлёт Origin на любой form-POST; API-клиенты
+    вход через HTML-форму не используют.
     """
     if not getattr(request.state, "auth_on", False):
         return _no_store(RedirectResponse("/", status_code=302))
+    if not _same_origin(request):
+        return _no_store(HTMLResponse("CSRF: чужой origin", status_code=403))
     ip = _client_ip(request)
     form = await request.form()
     username = str(form.get("username") or "").strip()

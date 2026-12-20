@@ -46,6 +46,11 @@ ANSWERED_BY_MAX = 64
 # пароль встречи (хранится в секрете-файле: без потолка одно поле раздувало
 # app_secrets.json на десятки мегабайт)
 PWD_MAX = 1024
+# участники приглашения (JSON-колонка без VARCHAR-лимита, но потолок нужен:
+# письмо с бесконечным списком ATTENDEE не должно раздувать строку встречи)
+ATTENDEE_NAME_MAX = 255
+ATTENDEE_EMAIL_MAX = 255
+ATTENDEE_MAX = 100
 
 
 def clip_str(value: str | None, max_len: int, *, field: str) -> str | None:

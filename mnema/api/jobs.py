@@ -117,6 +117,7 @@ def api_job(jid: int):
             "ended_ts": job.ended_ts, "note": job.note,
             "parent_job_id": job.parent_job_id, "child_job_ids": list(child_ids),
             "split": job.split_json,
+            "attendees": job.attendees_json,
             "events": [{"ts": e.ts, "event": e.event, "detail": e.detail} for e in events],
             "audio": [{"kind": a.kind, "duration_s": a.duration_s, "bytes": a.bytes} for a in audio],
         }

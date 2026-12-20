@@ -59,6 +59,9 @@ class Job(Base):
                                                       nullable=True, index=True)
     # {boundaries: [{t, confidence, topic_before, topic_after}], model, skipped, ts}
     split_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # участники приглашения ([{"name", "email"}, ...]) из ATTENDEE письма/.ics —
+    # будущая рассылка протоколов
+    attendees_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
     # P3-17: UID события из импортированного .ics — дедуп повторных импортов
     # одного и того же календаря (ICS-UID уникален в пределах календаря)
     ics_uid: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)

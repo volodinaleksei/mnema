@@ -23,6 +23,9 @@
 DESCRIPTION/LOCATION/SUMMARY, затем из тела письма. Если ссылки нет, но
 `LOCATION` совпадает с комнатой из `config/planer_rooms.json`, берётся
 ссылка/пароль пресета (тот же маппинг, что у портала планёрок).
+
+Участники приглашения (ATTENDEE с CUTYPE=INDIVIDUAL: имя + почта) сохраняются
+в `jobs.attendees_json` — задел для будущей рассылки протоколов на адреса.
 """
 from __future__ import annotations
 
@@ -749,7 +752,8 @@ def _event_topic(mail: dict, ev: dict) -> str:
 def _reschedule_running_job(job: Job, *, mail: dict, old_status: str,
                             dedup_uid: str, topic: str,
                             start: dt.datetime, end: dt.datetime | None,
-                            meeting_arg: str, pwd: str | None
+                            meeting_arg: str, pwd: str | None,
+                            attendees: list | None = None
                             ) -> tuple[str, str]:
     """Перенести уже идущую встречу: остановить запись и пересоздать на новое время.
 
@@ -794,7 +798,8 @@ def _reschedule_running_job(job: Job, *, mail: dict, old_status: str,
         created = create_job(meeting_link=meeting_arg, pwd=pwd or old_pwd,
                              topic=topic or old_topic, start_at=start,
                              end_at=end, duration_max_min=old_duration,
-                             created_by=MAIL_CREATED_BY, ics_uid=dedup_uid)
+                             created_by=MAIL_CREATED_BY, ics_uid=dedup_uid,
+                             attendees=attendees)
     except Exception:
         # cancel уже прошёл: вернуть UID, чтобы следующее письмо серии
         # нашло старую встречу и путь самовосстановился (см. audit 12.2026)
@@ -839,6 +844,7 @@ def _adopt_manual_job(job: Job, *, mail: dict, dedup_uid: str,
                       topic: str, start: dt.datetime,
                       end: dt.datetime | None, meeting_arg: str,
                       pwd: str | None,
+                      attendees: list | None = None,
                       old_job_id: int | None = None) -> tuple[str, str]:
     """Привязать ручную scheduled-встречу к почтовому UID и владению mail."""
     old_creator = job.created_by
@@ -846,7 +852,8 @@ def _adopt_manual_job(job: Job, *, mail: dict, dedup_uid: str,
     try:
         update_job(job.id, topic=target_topic, meeting_link=meeting_arg,
                    pwd=pwd or "", start_at=start,
-                   end_at=end if end is not None else _KEEP)
+                   end_at=end if end is not None else _KEEP,
+                   attendees=attendees)
     except (KeyError, ValueError):
         return "skipped", f"#{job.id} уже нельзя изменить"
     with get_session() as s:
@@ -872,7 +879,8 @@ def _reschedule_detached_job(job: Job, *, mail: dict, old_status: str,
                              dedup_uid: str, topic: str,
                              start: dt.datetime, end: dt.datetime | None,
                              link: str | None, mid: str | None,
-                             meeting_arg: str, pwd: str | None
+                             meeting_arg: str, pwd: str | None,
+                             attendees: list | None = None
                              ) -> tuple[str, str]:
     """Перенести завершённую старую встречу на новое время.
 
@@ -905,7 +913,7 @@ def _reschedule_detached_job(job: Job, *, mail: dict, old_status: str,
             adopted = _adopt_manual_job(
                 manual, mail=mail, dedup_uid=dedup_uid, topic=topic,
                 start=start, end=end, meeting_arg=meeting_arg, pwd=keep_pwd,
-                old_job_id=old_id)
+                attendees=attendees, old_job_id=old_id)
             if adopted[0] == "updated":
                 _add_event(old_id, "mail_rescheduled",
                            f"перенос встречи в статусе {old_status}: "
@@ -915,7 +923,8 @@ def _reschedule_detached_job(job: Job, *, mail: dict, old_status: str,
         created = create_job(meeting_link=meeting_arg, pwd=keep_pwd,
                              topic=topic, start_at=start, end_at=end,
                              duration_max_min=old_duration,
-                             created_by=MAIL_CREATED_BY, ics_uid=dedup_uid)
+                             created_by=MAIL_CREATED_BY, ics_uid=dedup_uid,
+                             attendees=attendees)
     except Exception:
         restore_uid()
         raise
@@ -942,6 +951,7 @@ def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
     mid = (ev.get("meeting_id") or "").strip() or None
     pwd = ev.get("pwd")
     location = (ev.get("location") or "").strip()
+    attendees = ev.get("attendees") or []
 
     if method not in ("REQUEST", "CANCEL", "PUBLISH", ""):
         # REPLY — ответ участника (PARTSTAT), а не приглашение: встречу не
@@ -1050,24 +1060,28 @@ def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
                 return _reschedule_running_job(
                     job, mail=mail, old_status=job.status, dedup_uid=dedup_uid,
                     topic=topic, start=start, end=end,
-                    meeting_arg=meeting_arg, pwd=pwd)
+                    meeting_arg=meeting_arg, pwd=pwd, attendees=attendees)
             if job.status in RESCHEDULE_DETACH_STATUSES:
                 if not changed:
                     return "skipped", f"#{job.id} без изменений"
                 return _reschedule_detached_job(
                     job, mail=mail, old_status=job.status, dedup_uid=dedup_uid,
                     topic=topic, start=start, end=end, link=link, mid=mid,
-                    meeting_arg=meeting_arg, pwd=pwd)
+                    meeting_arg=meeting_arg, pwd=pwd, attendees=attendees)
             _add_event(job.id, "mail_update_ignored",
                        f"статус {job.status}; письмо: "
                        f"{mail.get('subject', '')}")
             return "skipped", f"#{job.id} в статусе {job.status}"
-        if not changed:
+        # только смена списка участников — тоже изменение (перезаписываем
+        # attendees_json); для идущей/завершённой встречи это не повод
+        # останавливать запись, поэтому diff участников учитывается лишь здесь
+        if not changed and attendees == (job.attendees_json or []):
             return "skipped", f"#{job.id} без изменений"
         update_job(job.id, topic=topic or job.topic,
                    meeting_link=meeting_arg, pwd=pwd or "",
                    start_at=start,
-                   end_at=end if end is not None else _KEEP)
+                   end_at=end if end is not None else _KEEP,
+                   attendees=attendees)
         _add_event(job.id, "mail_updated",
                    f"письмо: {mail.get('subject', '')}")
         return "updated", f"#{job.id}"
@@ -1077,10 +1091,12 @@ def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
     if manual is not None:
         return _adopt_manual_job(manual, mail=mail, dedup_uid=dedup_uid,
                                  topic=topic, start=start, end=end,
-                                 meeting_arg=meeting_arg, pwd=pwd)
+                                 meeting_arg=meeting_arg, pwd=pwd,
+                                 attendees=attendees)
     created = create_job(meeting_link=meeting_arg, pwd=pwd,
                          topic=topic, start_at=start, end_at=end,
-                         created_by=MAIL_CREATED_BY, ics_uid=dedup_uid)
+                         created_by=MAIL_CREATED_BY, ics_uid=dedup_uid,
+                         attendees=attendees)
     _add_event(created.id, "mail_imported",
                f"письмо: {mail.get('subject', '')}")
     return "imported", f"#{created.id}"

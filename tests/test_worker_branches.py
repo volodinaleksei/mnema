@@ -37,12 +37,17 @@ def teardown_module(module):
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch, tmp_path):
-    # чистые таблицы на каждый тест: движок общий (быстро), данные нет
+    # чистые таблицы на каждый тест: движок общий (быстро), данные нет.
+    # Перепривязка обязательна: autouse-фикстура conftest сбрасывает глобальный
+    # движок после каждого теста, и без неё второй тест этого модуля читал бы
+    # файловую БД (старая схема → 'no such column' при любой новой колонке).
+    set_engine_for_test(ENGINE)
     with ENGINE.begin() as conn:
         for table in reversed(Base.metadata.sorted_tables):
             conn.execute(table.delete())
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     yield
+    set_engine_for_test(None)
 
 
 def _mk_job(status="processing") -> int:

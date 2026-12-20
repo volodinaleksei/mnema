@@ -1080,9 +1080,11 @@ def test_slice_duration_uses_mp3_when_wav_absent(tmp_path, monkeypatch):
     assert _slice_duration(p, ("mp3",)) == 12.5
 
 
-def test_slice_audio_rejects_header_only_wav(tmp_path, monkeypatch):
+def test_slice_audio_rejects_header_only_wav(env, tmp_path, monkeypatch):
     from mnema.core import audio
     from mnema.core.split import _slice_audio
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
     src = tmp_path / "src.wav"
     dst = tmp_path / "dst.wav"
     src.write_bytes(b"RIFF" + b"\0" * 100)
@@ -1094,7 +1096,13 @@ def test_slice_audio_rejects_header_only_wav(tmp_path, monkeypatch):
             w.setframerate(16000)
 
     monkeypatch.setattr(audio, "media_slice", fake_slice)
-    assert _slice_audio(1, src, dst, 0.0, 1.0) is False
+    with get_session() as s:
+        job = Job(topic="T", status="processing",
+                  start_at=dt.datetime(2026, 10, 8, tzinfo=dt.timezone.utc))
+        s.add(job)
+        s.commit()
+        jid = job.id
+    assert _slice_audio(jid, src, dst, 0.0, 1.0) is False
     assert not dst.exists()
 
 

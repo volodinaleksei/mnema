@@ -12,8 +12,34 @@ from .db import get_session
 from .models import Job, Notification, Protocol, ReviewRequest, SessionEvent
 from .paths import job_dir, jobs_root
 from .secrets_store import delete_pwd, store_pwd
-from .validation import JOB_TOPIC_MAX, PWD_MAX, clip_str
+from .validation import (ATTENDEE_EMAIL_MAX, ATTENDEE_MAX, ATTENDEE_NAME_MAX,
+                         JOB_TOPIC_MAX, PWD_MAX, clip_str)
 from .zoom_link import extract_meeting_id, normalize_join_link
+
+
+def _clean_attendees(attendees: list | None) -> list[dict] | None:
+    """Санитизировать список участников перед записью в Job.attendees_json.
+
+    None (источник без ATTENDEE) остаётся None; элементы без валидной почты
+    отбрасываются, строки режутся до лимитов колонок (P2-1 симметрично
+    topic/note), список режется до ATTENDEE_MAX.
+    """
+    if attendees is None:
+        return None
+    out: list[dict] = []
+    for item in attendees:
+        if not isinstance(item, dict):
+            continue
+        email = clip_str((str(item.get("email") or "")).strip().lower(),
+                         ATTENDEE_EMAIL_MAX, field="attendee.email")
+        if not email or not re.fullmatch(r"[^@\s,;]+@[^@\s,;]+", email):
+            continue
+        name = clip_str((str(item.get("name") or "")).strip(),
+                        ATTENDEE_NAME_MAX, field="attendee.name")
+        out.append({"name": name, "email": email})
+        if len(out) >= ATTENDEE_MAX:
+            break
+    return out
 
 
 def _stored_join_link(meeting_link: str | None) -> str | None:
@@ -34,7 +60,8 @@ def create_job(*, meeting_link: str | None = None, meeting_id: str | None = None
                end_at: dt.datetime | None = None,
                duration_max_min: int | None = None,
                created_by: str = "api",
-               ics_uid: str | None = None) -> Job:
+               ics_uid: str | None = None,
+               attendees: list | None = None) -> Job:
     src = meeting_link or (meeting_id or "")
     if not src:
         raise ValueError("Нужен meeting_link или meeting_id")
@@ -73,7 +100,8 @@ def create_job(*, meeting_link: str | None = None, meeting_id: str | None = None
                   topic=topic, start_at=start_at,
                   end_at=end_at,
                   duration_max_min=duration_max_min, status=status,
-                  created_by=created_by, ics_uid=ics_uid)
+                  created_by=created_by, ics_uid=ics_uid,
+                  attendees_json=_clean_attendees(attendees))
         s.add(job)
         s.flush()
         s.add(SessionEvent(job_id=job.id, event="created",
@@ -151,13 +179,16 @@ _KEEP = object()  # marker: поле не присылалось — не тро
 
 def update_job(job_id: int, *, meeting_link: str = "", pwd: str = "",
                topic: str = "", start_at: dt.datetime | None = None,
-               end_at: dt.datetime | None | object = _KEEP) -> Job:
+               end_at: dt.datetime | None | object = _KEEP,
+               attendees: list | None = None) -> Job:
     """Параметры ЕЩЁ НЕ НАЧАТОЙ встречи (status scheduled).
 
     KeyError если встречи нет; ValueError при валидации или попытке
     редактировать запущенную встречу. Наивные start_at/end_at —
     локальное время оператора (как в create_job). Пустая pwd/ссылка —
     без изменения. После смены времени плановый запуск переназначается.
+    attendees=None — список участников не трогаем; список (в т.ч. пустой) —
+    перезаписываем сохранённый.
     """
     topic = clip_str((topic or "").strip(), JOB_TOPIC_MAX, field="job.topic")
     if not topic:
@@ -205,6 +236,8 @@ def update_job(job_id: int, *, meeting_link: str = "", pwd: str = "",
             job.start_at = start_at
         if end_at is not _KEEP:
             job.end_at = end_at  # None = очищено поле, _KEEP = не присылалось
+        if attendees is not None:
+            job.attendees_json = _clean_attendees(attendees)
         s.add(SessionEvent(job_id=job_id, event="updated",
                            detail="параметры встречи изменены"))
         s.commit()

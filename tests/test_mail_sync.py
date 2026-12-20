@@ -98,7 +98,8 @@ def make_ics(*, uid: str = "uid-1@example.ru", summary: str = "Планёрка"
              url: str | None = "https://us06web.zoom.us/j/9662572906",
              location: str = "Room Vip",
              description: str | None = None,
-             include_dtstart: bool = True) -> str:
+             include_dtstart: bool = True,
+             attendees: list[str] | None = None) -> str:
     start = start or _future()
     end = end or (start + dt.timedelta(minutes=30))
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0",
@@ -108,6 +109,7 @@ def make_ics(*, uid: str = "uid-1@example.ru", summary: str = "Планёрка"
         lines += [f"DTSTART:{_ics_dt(start)}", f"DTEND:{_ics_dt(end)}"]
     lines += ["DTSTAMP:20261201T085412Z", "SEQUENCE:0",
               f"LOCATION:{location}"]
+    lines += list(attendees or [])
     if description:
         lines.append(f"DESCRIPTION:{description}")
     if url:
@@ -1592,3 +1594,104 @@ def test_cancel_is_not_blocked_by_topic_filter(db, conn, monkeypatch):
     result = poll_once(force=True)
     assert result["cancelled"] == 1
     assert _jobs()[0].status == "cancelled"
+
+
+# ------------------------------------------------------------------ участники
+
+_IVANOV = ('ATTENDEE;CN="Иванов И.И.";CUTYPE=INDIVIDUAL;PARTSTAT=ACCEPTED'
+           ':mailto:ivanov@example.ru')
+_ROOM = ('ATTENDEE;CN="Zoom Vip";CUTYPE=RESOURCE;PARTSTAT=ACCEPTED'
+         ':mailto:portal_mnema@example.ru')
+
+
+def test_poll_stores_individual_attendees_skipping_rooms(db, conn):
+    start = _future()
+    conn.messages[2] = make_email(
+        make_ics(start=start, attendees=[_IVANOV, _ROOM]))
+    from mnema.core.mail_sync import poll_once
+    result = poll_once(force=True)
+    assert result["imported"] == 1
+    job = _jobs()[0]
+    assert job.attendees_json == [
+        {"name": "Иванов И.И.", "email": "ivanov@example.ru"}]
+
+
+def test_poll_same_letter_twice_does_not_duplicate_attendees(db, conn):
+    start = _future()
+    conn.messages[2] = make_email(
+        make_ics(start=start, attendees=[_IVANOV, _ROOM]))
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    conn.messages[3] = make_email(
+        make_ics(start=start, attendees=[_IVANOV, _ROOM]),
+        message_id="<m2@example.ru>")
+    result = poll_once(force=True)
+    assert result["updated"] == 0
+    assert result["skipped"] == 1
+    job = _jobs()[0]
+    assert job.attendees_json == [
+        {"name": "Иванов И.И.", "email": "ivanov@example.ru"}]
+
+
+def test_poll_attendees_only_change_updates_scheduled(db, conn):
+    start = _future()
+    conn.messages[2] = make_email(make_ics(start=start))
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    job = _jobs()[0]
+    assert job.attendees_json == []
+    conn.messages[3] = make_email(
+        make_ics(start=start, attendees=[_IVANOV]),
+        message_id="<m2@example.ru>")
+    result = poll_once(force=True)
+    assert result["updated"] == 1
+    job = _jobs()[0]
+    assert job.attendees_json == [
+        {"name": "Иванов И.И.", "email": "ivanov@example.ru"}]
+
+
+def test_poll_attendees_change_does_not_reschedule_recording(db, conn):
+    """Смена только участников не должна прерывать живую запись."""
+    start = _future(hours=0)
+    conn.messages[2] = make_email(make_ics(start=start))
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    job = _jobs()[0]
+    _set_status(job.id, "recording")
+    conn.messages[3] = make_email(
+        make_ics(start=start, attendees=[_IVANOV]),
+        message_id="<m2@example.ru>")
+    result = poll_once(force=True)
+    assert result["updated"] == 0
+    assert result["skipped"] == 1
+    live = _jobs()[0]
+    assert live.status == "recording"
+    assert live.attendees_json == []
+
+
+def test_poll_reschedule_running_carries_attendees(db, conn, monkeypatch):
+    """Перенос идущей встречи: новая встреча получает участников письма."""
+    old = _future(hours=0)
+    new = _future(hours=2)
+    stops = []
+    monkeypatch.setattr(
+        "mnema.core.jobs_launch.request_stop",
+        lambda jid, reason=None: stops.append((jid, reason)) or True)
+    conn.messages[2] = make_email(make_ics(start=old))
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    old_id = _jobs()[0].id
+    _set_status(old_id, "recording")
+    conn.messages[3] = make_email(
+        make_ics(start=new, attendees=[_IVANOV]),
+        message_id="<m2@example.ru>")
+    result = poll_once(force=True)
+    assert result["updated"] == 1
+    assert stops
+    jobs = _jobs()
+    assert len(jobs) == 2
+    cancelled, fresh = jobs
+    assert cancelled.status == "cancelled"
+    assert fresh.status == "scheduled"
+    assert fresh.attendees_json == [
+        {"name": "Иванов И.И.", "email": "ivanov@example.ru"}]

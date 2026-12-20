@@ -22,12 +22,50 @@ from .zoom_link import extract_meeting_id
 log = logging.getLogger("mnema.scheduler")
 
 
+def _parse_attendees(comp) -> list[dict]:
+    """ATTENDEE VEVENT'а -> [{"name", "email"}, ...] только живых участников.
+
+    CUTYPE=RESOURCE (комнаты-ресурсы: Zoom Vip, Мурманск, admin@) — не
+    участники, для будущей рассылки протоколов они бесполезны и только
+    замусорили бы список. CUTYPE по RFC отсутствует = INDIVIDUAL. Дедуп по
+    почте (регистронезависимо), порядок — как в письме.
+    """
+    out: list[dict] = []
+    seen: set[str] = set()
+    raw = comp.get("ATTENDEE")
+    for att in (raw if isinstance(raw, list) else [raw]):
+        if att is None:
+            continue
+        try:
+            params = att.params or {}
+            value = str(att)
+        except AttributeError:
+            continue
+        cutype = str(params.get("CUTYPE", "") or "INDIVIDUAL").upper()
+        if cutype != "INDIVIDUAL":
+            continue
+        addr = value.strip()
+        if addr.lower().startswith("mailto:"):
+            addr = addr[len("mailto:"):].strip()
+        addr = addr.lower()
+        if not re.fullmatch(r"[^@\s,;]+@[^@\s,;]+", addr):
+            continue
+        if addr in seen:
+            continue
+        seen.add(addr)
+        name = str(params.get("CN", "") or "").strip()
+        out.append({"name": name, "email": addr})
+    return out
+
+
 def parse_ics(text: str, *, require_link: bool = True,
               fallback_link: str | None = None) -> list[dict]:
-    """Минимальный parser VEVENT (DTSTART/DTEND/SUMMARY/DESCRIPTION/LOCATION/URL/UID).
+    """Минимальный parser VEVENT (DTSTART/DTEND/SUMMARY/DESCRIPTION/LOCATION/URL/UID/ATTENDEE).
 
     Возвращает [{meeting_id, pwd, topic, start_at, end_at, duration_max_min,
-    uid, method, link, location}].
+    uid, method, link, location, attendees}]; attendees —
+    [{"name", "email"}, ...] только живых участников (CUTYPE=RESOURCE —
+    комнаты-ресурсы — пропускаются), дедуп по почте.
     require_link=False — не отбрасывать события без Zoom-ссылки (нужно
     почтовой интеграции: CANCEL приходит без ссылки, а REQUEST может
     разрешиться через LOCATION -> пресет). fallback_link — ссылка из тела
@@ -115,10 +153,12 @@ def parse_ics(text: str, *, require_link: bool = True,
                 r"([A-Za-z0-9._\-]+)", link_src, re.I)
         if p:
             pwd = p.group(1)
+        attendees = _parse_attendees(comp)
         events.append({"meeting_id": mid, "pwd": pwd, "topic": summary,
                        "start_at": start_dt, "end_at": end_dt,
                        "duration_max_min": dur_min, "uid": uid,
-                       "method": ev_method, "link": link, "location": loc})
+                       "method": ev_method, "link": link, "location": loc,
+                       "attendees": attendees})
     if require_link:
         return [e for e in events
                 if e["meeting_id"] and e["start_at"] is not None]
@@ -438,7 +478,8 @@ def import_ics(text: str, events: list[dict] | None = None) -> int:
             job = create_job(meeting_id=ev["meeting_id"], pwd=ev["pwd"],
                              topic=ev["topic"], start_at=start_at,
                              end_at=end_at,
-                             created_by="ics", ics_uid=uid)
+                             created_by="ics", ics_uid=uid,
+                             attendees=ev.get("attendees"))
             if uid:
                 known_uids.add(uid)
             count += 1

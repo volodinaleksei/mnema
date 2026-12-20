@@ -2,7 +2,7 @@
 {% set MONTHS = ['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'] %}
 {% set DOWS = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'] %}
 {% macro sched_date(d) -%}{{ d.day }} {{ MONTHS[d.month - 1] }} {{ d.year }}{%- endmacro %}
-{% block title %}Расписание · Mnema{% endblock %}
+{% block title %}Расписание — Mnema{% endblock %}
 {% block content %}
 <div class="page-head">
   <h2>Расписание</h2>

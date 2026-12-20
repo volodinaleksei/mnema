@@ -155,6 +155,9 @@ audio{width:100%;height:36px}
 
 pre{white-space:pre-wrap}
 .log{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.8rem;max-height:400px;overflow:auto;border-radius:12px}
+/* стенограмма протокола свёрнута (см. protocol_detail.html) */
+details.transcript>summary{cursor:pointer;font-size:1.02rem;font-weight:650;margin-bottom:.2rem}
+details.transcript[open]>summary{margin-bottom:.8rem}
 .muted{color:var(--text-muted);font-size:.85rem}
 .stat-num{font-size:1.5rem;font-weight:700}
 
@@ -216,9 +219,16 @@ input[type="file"]::file-selector-button:hover{border-color:var(--accent);color:
   .table-wrap{max-width:100%}
   input,select,textarea{max-width:100%}
 }
+.when-inline{display:none}
 @media (max-width:640px){
   main{padding:1rem .8rem 2.5rem}
   td.nowrap{white-space:normal}
+  /* узкий экран: колонка «Когда» не влезает — дата становится строкой под темой */
+  .col-when{display:none}
+  .when-inline{display:block;font-size:.78rem;margin-top:.15rem}
+  /* длинные коды (stalled_processing и т.п.) ломали min-content таблицы —
+     без переноса колонка уезжала за край вместо сжатия */
+  .table-wrap td,.table-wrap th{overflow-wrap:anywhere}
 }
 input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor:pointer}
 /* Группировка начала и конца встречи в один контрол диапазона */

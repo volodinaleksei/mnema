@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import badge %}
+{% block title %}Протокол №{{ protocol.id }} — Mnema{% endblock %}
 {% block content %}
 <nav class="crumbs" aria-label="Навигационная цепочка">
   <a href="/protocols">Протоколы</a><span class="sep">/</span>
@@ -56,12 +57,17 @@ function playAt(h, m, s) {
   </div>
 </div>
 <div class="card">
-  <h3>Стенограмма <span class="muted muted-plain">(нажмите на время, чтобы перемотать и прослушать фрагмент)</span></h3>
+  {# Полная стенограмма на сотни сегментов развёрнутой делала страницу
+     нечитаемой (тысячи пикселей скролла): свёрнута, раскрывается по клику #}
+  <details class="transcript">
+  <summary>Стенограмма ({{ segments|length }} сегм.)
+    <span class="muted muted-plain">— нажмите на время, чтобы перемотать и прослушать фрагмент</span></summary>
   {% for s in segments %}
   <p><a href="#" onclick="playAt({{ (s.t_start // 3600)|int }},{{ ((s.t_start % 3600) // 60)|int }},{{ (s.t_start % 60)|int }});return false;">{{ '%02d:%02d:%02d'|format((s.t_start//3600)|int, (s.t_start%3600//60)|int, (s.t_start%60)|int) }}</a>
   <b>{{ s.display_name }}</b>: {{ s.text }}
   {% if s.two_voices %}{{ badge('two_voices') }}{% endif %}{% if s.pending_review %}{{ badge('needs_review') }}{% endif %}</p>
   {% endfor %}
+  </details>
 </div>
 <p>
   Скачать: <a href="/api/protocols/{{ protocol.id }}?format=md">Markdown</a> ·

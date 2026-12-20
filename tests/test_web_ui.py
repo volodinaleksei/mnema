@@ -423,3 +423,100 @@ def test_web_form_sync_work_off_event_loop(web, monkeypatch):
     assert set(on_loop) == expected, f"не все хендлеры дернули свои функции: {set(on_loop)}"
     stuck = [k for k, v in on_loop.items() if v]
     assert not stuck, f"синхронные вызовы на event loop: {stuck}"
+
+
+# ---- аудит веб-интерфейса 12.2026: гонка кнопок, заголовки, стенограмма ----
+
+def test_list_action_buttons_reload_after_response_not_on_click(web):
+    """Кнопки списка встреч: старый hx-on="click: location.reload()" уходил в
+    навигацию, пока POST ещё в полёте, — fetch отменялся и кнопка работала
+    «как повезёт». Теперь перезагрузка — только после ответа, а тело «ok»
+    не подменяет кнопку (hx-swap=none)."""
+    _mk_job(status="scheduled", topic="Кнопка отмены")
+    html = web.get("/jobs").text
+    assert 'hx-on="click: location.reload()"' not in html
+    assert 'hx-on="htmx:afterOnLoad: location.reload()"' in html
+    assert 'hx-swap="none"' in html
+
+
+def test_dashboard_leave_button_has_no_click_race(web):
+    """Тот же паттерн на панели: у кнопки «Выйти» не должно быть навигации
+    по клику до ответа сервера."""
+    _mk_job(status="recording", topic="Идущая")
+    html = web.get("/").text
+    assert 'hx-on="click: location.reload()"' not in html
+    assert 'hx-on="htmx:afterOnLoad: location.reload()"' in html
+
+
+def test_protocol_transcript_collapsed_in_details(web):
+    """Стенограмма из сотен сегментов развёрнутой превращала страницу
+    протокола в нечитаемую стену текста — свёрнута по умолчанию."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, Protocol, Segment
+    with get_session() as s:
+        j = Job(topic="Скрытая стенограмма", status="done")
+        s.add(j)
+        s.flush()
+        p = Protocol(job_id=j.id, json_data={"topic": "Т"})
+        s.add(p)
+        s.add(Segment(job_id=j.id, t_start=1.5, t_end=2.5, text="Скрытый фрагмент"))
+        s.commit()
+        pid = p.id
+    html = web.get(f"/protocols/{pid}").text
+    assert '<details class="transcript">' in html
+    assert "Скрытый фрагмент" in html
+    assert f"<title>Протокол №{pid} — Mnema</title>" in html
+
+
+def test_all_pages_have_page_specific_titles(web):
+    jid = _mk_job(topic="С заголовком")
+    cases = [
+        ("/", "<title>Панель управления — Mnema</title>"),
+        ("/jobs", "<title>Встречи — Mnema</title>"),
+        ("/schedule", "<title>Расписание — Mnema</title>"),
+        ("/protocols", "<title>Протоколы — Mnema</title>"),
+        ("/reviews", "<title>Уточнения — Mnema</title>"),
+        ("/mail", "<title>Почта — Mnema</title>"),
+        ("/voices", "<title>Реестр голосов — Mnema</title>"),
+        ("/jobs/upload", "<title>Загрузка записи — Mnema</title>"),
+    ]
+    for path, expected in cases:
+        html = web.get(path).text
+        assert expected in html, path
+    assert f"<title>Встреча №{jid} — Mnema</title>" in web.get(f"/jobs/{jid}").text
+
+
+def test_schedule_form_start_at_blocks_past(web):
+    """min="0" для datetime-local — невалидное значение, браузер его
+    игнорировал и можно было запланировать встречу в прошлом. Теперь JS
+    выставляет валидный min (текущее время)."""
+    html = web.get("/jobs").text
+    assert 'min="0"' not in html
+    assert "input[name='start_at']" in html  # скрипт, проставляющий min
+
+
+def test_dashboard_failed_date_inlines_on_mobile(web):
+    """На узком экране колонка «Когда» уезжала за горизонтальный скролл без
+    подсказки — теперь скрывается, а дата становится строкой под темой."""
+    _mk_job(status="failed", topic="Сбой с датой")
+    html = web.get("/").text
+    assert '<th class="col-when">Когда (МСК)</th>' in html
+    assert 'class="muted when-inline">сбой: ' in html
+
+
+def test_voices_position_input_not_clipped(web):
+    """Поле должности было слишком узким и обрезало плейсхолдер."""
+    html = web.get("/voices").text
+    assert 'placeholder="Должность (необязательно)" size="30"' in html
+    assert 'placeholder="ФИО" size="22"' in html
+
+
+def test_when_inline_base_rule_precedes_media_override():
+    """Базовое display:none должно стоять до media-переопределения — иначе
+    каскад побеждает и инлайн-дата на мобильном не показывается вовсе."""
+    from pathlib import Path
+    text = Path(__file__).resolve().parents[1].joinpath(
+        "mnema", "api", "templates", "base.html").read_text(encoding="utf-8")
+    base = text.index(".when-inline{display:none}")
+    media = text.index(".when-inline{display:block")
+    assert base < media

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import badge, empty_state %}
+{% block title %}Панель управления — Mnema{% endblock %}
 {% block content %}
 <h2>Панель управления</h2>
 <div class="card">
@@ -103,7 +104,7 @@
           <a href="/jobs/{{ j.id }}#vnc" class="btn" title="Открыть/создать индивидуальный экран встречи">создать</a>
         {% else %}<span class="muted">—</span>{% endif %}</td>
       <td>{% if j.status in ('launching','recording') %}
-        <button hx-post="/jobs/{{ j.id }}/leave" title="Выйти из созвона: запись будет обработана" hx-confirm="Бот выйдет из созвона, запись будет обработана. Завершить встречу?" hx-on="click: location.reload()">Выйти</button>
+        <button hx-post="/jobs/{{ j.id }}/leave" title="Выйти из созвона: запись будет обработана" hx-confirm="Бот выйдет из созвона, запись будет обработана. Завершить встречу?" hx-swap="none" hx-on="htmx:afterOnLoad: location.reload()">Выйти</button>
         {% else %}<span class="muted">—</span>{% endif %}</td></tr>
     {% else %}<tr><td colspan="7">{{ empty_state('Активных записей нет',
       'Здесь появятся встречи, которые бот записывает прямо сейчас.') }}</td></tr>{% endfor %}
@@ -114,14 +115,14 @@
   <h3>Последние сбои</h3>
   <div class="table-wrap">
   <table>
-    <tr><th>№</th><th>Тема</th><th>Причина</th><th>Когда (МСК)</th></tr>
+    <tr><th>№</th><th>Тема</th><th>Причина</th><th class="col-when">Когда (МСК)</th></tr>
     {% for j in recent_failed %}<tr>
       <td><a href="/jobs/{{ j.id }}">{{ j.id }}</a></td>
-      <td>{{ j.topic }}</td>
+      <td>{{ j.topic }}<span class="muted when-inline">сбой: {{ j.ended_ts|msk }}</span></td>
       {% set fcode = j.fail_reason or j.error or '' %}
       <td title="{{ action_ru(fcode) }}">{{ reason_ru(fcode) }}
         {% if fcode and fcode != reason_ru(fcode) %}<span class="muted">({{ fcode }})</span>{% endif %}</td>
-      <td>{{ j.ended_ts|msk }}</td></tr>
+      <td class="col-when">{{ j.ended_ts|msk }}</td></tr>
     {% else %}<tr><td colspan="4">{{ empty_state('Сбоев нет',
       'Последние неудачные встречи появятся здесь.') }}</td></tr>{% endfor %}
   </table>

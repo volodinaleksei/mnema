@@ -1,12 +1,13 @@
 {% extends "base.html" %}
 {% from "_macros.html" import empty_state %}
+{% block title %}Реестр голосов — Mnema{% endblock %}
 {% block content %}
 <div class="page-head"><h2>Реестр голосов</h2></div>
 <div class="card">
   <h3>Регистрация нового голоса</h3>
   <form method="post" action="#" onsubmit="return false;">
-    <input id="emp_name" placeholder="ФИО" required>
-    <input id="emp_position" placeholder="Должность (необязательно)">
+    <input id="emp_name" placeholder="ФИО" size="22" required>
+    <input id="emp_position" placeholder="Должность (необязательно)" size="30">
     <label><input type="checkbox" id="consent"> Согласен на обработку голосовых биометрических данных</label>
     <button class="primary" onclick="createProfile()">Создать профиль</button>
   </form>

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import badge %}
+{% block title %}Встреча №{{ job.id }} — Mnema{% endblock %}
 {% block content %}
 <nav class="crumbs" aria-label="Навигационная цепочка">
   <a href="/jobs">Встречи</a><span class="sep">/</span>
@@ -206,6 +207,14 @@ function deleteMeeting(jid) {
     })
     .catch((e) => toast('Ошибка: ' + e.message, 'error'));
 }
+// Начало встречи в прошлом бессмысленно (launch_missed): пикер не даёт
+// выбрать прошедшие даты.
+(function(){
+  function p(x){ return (x<10?"0":"")+x; }
+  var n=new Date();
+  var v=n.getFullYear()+"-"+p(n.getMonth()+1)+"-"+p(n.getDate())+"T"+p(n.getHours())+":"+p(n.getMinutes());
+  document.querySelectorAll("input[name='start_at']").forEach(function(i){ i.min=v; });
+})();
 </script>
 <script>
 function openJobVnc(jid) {

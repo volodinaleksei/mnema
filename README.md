@@ -49,7 +49,7 @@ api      FastAPI + Jinja2/htmx + APScheduler (планировщик, maintenanc
 worker   RQ: очереди prep / asr / speaker / structure (тот же python-образ)
 web-bot  Node 20 + Playwright + Chromium, запись webm/wav/mp3,
          headful под Xvfb, экраны через noVNC                             :8080-8100
-redis    очередь RQ + локи                                                :6379
+redis    очередь RQ + локи (порт наружу не публикуется, только docker-сеть)
 db       не контейнер: SQLite на volume /data (Alembic; Postgres = смена DATABASE_URL)
 ```
 

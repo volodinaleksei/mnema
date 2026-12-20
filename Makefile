@@ -23,8 +23,10 @@ login:         ## headful перелогин Zoom-сессии (порты 8080-
 	@# поверх живой записи и не падать молча на занятых портах.
 	@./scripts/check-active-jobs.sh || { \
 		echo "ERROR: есть активные записи — сначала docker compose stop web-bot"; exit 1; }
-	@bash -c 'for p in 8080 8081 8090; do if ss -ltn 2>/dev/null | grep -q ":$$p "; then \
-		echo "ERROR: порт $$p занят — make login требует свободные 8080-8100"; exit 1; fi; done'
+	@bash -c 'p=8080; while [ $$p -le 8100 ]; do \
+		if ss -ltn 2>/dev/null | grep -q ":$$p "; then \
+			echo "ERROR: порт $$p занят — make login требует свободные 8080-8100"; exit 1; fi; \
+		p=$$((p+1)); done'
 	HEADFUL=1 docker compose run --rm --service-ports web-bot
 
 migrate:       ## применить alembic-миграции (в контейнере api; на сервере — с тремя -f)

@@ -1,7 +1,7 @@
 # Mnema — описание API
 
 REST API сервиса `api` (FastAPI). Маршруты разнесены по доменным роутерам
-(`mnema/api/{jobs,web_ui,voices,reviews,settings_api,uploads,confirm_end,vnc,protocols,planer,mail,health,auth,users}.py`);
+(`mnema/api/{jobs,web_ui,voices,reviews,settings_api,uploads,confirm_end,vnc,protocols,planer,mail,health,auth,users,ui_ai}.py`);
 сборка app (lifespan, middlewares периметра/CSRF, OpenAPI, статика) — `mnema/api/main.py`.
 
 Запуск: `python -m mnema.api.main` (uvicorn, `0.0.0.0:8000`).
@@ -107,7 +107,8 @@ REST API сервиса `api` (FastAPI). Маршруты разнесены п�
 принимаются). `POST` с полями `username`/`password`: проверка пароля,
 регистрация сессии, `Set-Cookie: mnema_session` (httponly, SameSite=Lax,
 `Secure` на https) и `302` на `/`; ошибка — `401` с формой. В открытом
-режиме (машинных ключей нет) — редирект на `/` без действий.
+режиме (машинных ключей нет) — редирект на `/` без действий. Только
+same-origin: без совпадающего Origin/Referer — `403` (login-CSRF).
 Неудачные попытки ограничены по IP и по имени аккаунта: для IP порог
 `AUTH_LOGIN_MAX_ATTEMPTS` (default `10`), для имени аккаунта — в 10 раз
 больше (защита от lockout-DoS одним IP), окно `AUTH_LOGIN_WINDOW_S` (default
@@ -227,7 +228,7 @@ hidden-полем `csrf`; операторская часть UI (создани
 Ответ: `{"id": 1, "status": "scheduled"}`
 
 Ошибки: `400` — нет ни `meeting_link`, ни `meeting_id`; ссылка не разобрана
-как Zoom; дубликат ics-UID (`detail` — причина).
+как Zoom (`detail` — причина).
 
 Строковые поля обрезаются до длины колонки БД (P2-1): `topic` — 512 символов,
 `note` — 255. Обрезка логируется; на SQLite и PostgreSQL запись не падает.
@@ -532,7 +533,8 @@ web-bot и отменой незавершённых загрузок (как ca
 `cancelled` → `already_cancelled: true`.
 
 Ошибки: `404` — не найдена; `409` — несколько встреч по названию или статус,
-в котором отмена невозможна (`done`/`failed`).
+в котором отмена невозможна (любой вне `scheduled`/`launching`/`recording`/
+`uploading`: `processing`, `awaiting_*`, `done`, `failed`).
 
 ---
 
@@ -1219,7 +1221,10 @@ Zoom-сессии по `X-API-Key`/Bearer/cookie.
 ### `GET /api/capabilities`
 
 Свежие probe LLM/ASR (синхронно, до 2×5 с на каждый) — для ручной проверки
-оператором/мониторингом. `?force=1` — проба без учёта cooldown (30 с).
+оператором/мониторингом. `?force=1` — проба без учёта cooldown (30 с);
+сама force-проба дополнительно троттлится — не чаще одной в 15 с
+(`_CAPS_FORCE_MIN_INTERVAL_S`), более частые force-вызовы получают кэш
+без пробы.
 Ответ — как `capabilities` в `/health`; при недоступности сервиса состояние
 `misconfigured` с деталью ошибки; у выполненной пробы есть `probe.checked_ts`
 (время проверки, ISO). Дополнительно `links` — доступность ссылок в письмах:

@@ -11,7 +11,7 @@ from ..core.db import get_session
 from ..core.jobs_api import cancel_job, create_job
 from ..core.models import AudioFile, Job, SessionEvent
 from ..core.notify import NotifyService, safe_screenshot_path
-from ..core.pipeline import transition
+from ..core.pipeline import TransitionRace, transition
 from ..core.secrets_store import get_pwd
 from ..core.validation import (DEDUP_KEY_MAX, EVENT_DETAIL_MAX, EVENT_NAME_MAX,
                                FAIL_REASON_MAX, JOB_ERROR_MAX, PWD_MAX,
@@ -89,11 +89,14 @@ def api_create_job(body: JobIn, request: Request):
 def api_cancel_job(jid: int):
     try:
         job = cancel_job(jid)
-    except ValueError as e:
+    except (ValueError, TransitionRace) as e:
         # гонка с параллельным переходом (например, встреча успела стать done
         # между чтением и transition): недопустимый переход — 409 как в
-        # /status, а не 500 (аудит 12.2026)
+        # /status, а не 500 (аудит 12.2026); TransitionRace — статус менялся
+        # всё время условного UPDATE; KeyError — встречу удалили
         raise HTTPException(409, str(e)) from e
+    except KeyError:
+        raise HTTPException(404)
     if job is None:
         raise HTTPException(404)
     return {"id": job.id, "status": job.status}

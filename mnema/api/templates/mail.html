@@ -3,7 +3,7 @@
 {% block title %}Почта — Mnema{% endblock %}
 {% block content %}
 <div class="page-head"><h2>Почта: расписание встреч</h2></div>
-{% set is_admin = (request.state.role|default('admin', true)) == 'admin' %}
+{% set is_admin = (request.state.role|default('operator')) == 'admin' %}
 
 {% if mail.filter_errors %}
 <div class="card callout-warn">

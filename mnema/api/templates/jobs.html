@@ -2,7 +2,7 @@
 {% from "_macros.html" import badge, empty_state %}
 {% block title %}Встречи — Mnema{% endblock %}
 {% block content %}
-{% set is_admin = (request.state.role|default('admin', true)) == 'admin' %}
+{% set is_admin = (request.state.role|default('operator')) == 'admin' %}
 <h2>Встречи и расписание</h2>
 {% if error_text %}<div class="card callout-err">{{ error_text }}</div>{% endif %}
 <div class="card">

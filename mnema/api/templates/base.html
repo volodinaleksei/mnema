@@ -532,9 +532,13 @@ window.toast=function(text,kind){
     });
     // htmx считает onload и для 4xx/5xx, а afterOnLoad срабатывает всегда;
     // ошибку показываем toast-ом, перезагрузка — только при успехе.
+    // Фоновый поллинг (на САМОМ элементе-источнике hx-trigger со «every»:
+    // панель, стадии, лог) молчим — тосты каждые 5-10 с закрывали бы экран.
     document.body.addEventListener('htmx:responseError',function(e){
+      var elt=(e.detail&&e.detail.elt)||e.target;
+      if(elt&&elt.matches&&elt.matches('[hx-trigger*="every"]')) return;
       var xhr=e.detail&&e.detail.xhr, msg='Ошибка запроса';
-      if(xhr){
+      if(xhr&&xhr.status){  // status 0 — сетевая ошибка, числового кода нет
         msg='Ошибка '+xhr.status;
         try{
           var d=JSON.parse(xhr.responseText);

@@ -2027,3 +2027,23 @@ def test_audio_files_unique_job_kind(client):
         with pytest.raises(IntegrityError):
             s.commit()
         s.rollback()
+
+
+def test_cancel_maps_transition_race_and_missing(client, monkeypatch):
+    """DELETE /api/jobs/{id}: TransitionRace — 409 (статус менялся всё
+    время условного UPDATE), KeyError — 404 (встречу удалили): гонки,
+    а не 500."""
+    from mnema.api import jobs as jobs_routes
+    from mnema.core.pipeline import TransitionRace
+    jid = client.post("/api/jobs",
+                      json={"meeting_id": "111222408"}).json()["id"]
+
+    def race(_jid):
+        raise TransitionRace("гонка статусов")
+    monkeypatch.setattr(jobs_routes, "cancel_job", race)
+    assert client.delete(f"/api/jobs/{jid}").status_code == 409
+
+    def gone(_jid):
+        raise KeyError(jid)
+    monkeypatch.setattr(jobs_routes, "cancel_job", gone)
+    assert client.delete(f"/api/jobs/{jid}").status_code == 404

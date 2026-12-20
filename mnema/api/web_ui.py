@@ -16,6 +16,7 @@ from ..core.jobs_api import (JobBusy, cancel_job, create_job, delete_job,
 from ..core.models import (AudioFile, Job, Notification, PresetLink, Protocol,
                            ReviewRequest, Segment, SessionEvent, SessionHealth,
                            Upload, VoiceProfile)
+from ..core.pipeline import TransitionRace
 from ..core.presets_api import add_preset, delete_preset, get_preset_join, list_presets
 from ..core.scheduler import import_ics
 from ..core.tz import local_to_utc, to_local
@@ -245,9 +246,13 @@ async def web_job_create(request: Request):
 def web_job_cancel(jid: int):
     try:
         job = cancel_job(jid)
-    except ValueError as e:
-        # гонка со сменой статуса: недопустимый переход — 409, а не 500
+    except (ValueError, TransitionRace) as e:
+        # гонка со сменой статуса: недопустимый переход или статус менялся
+        # всё время условного UPDATE — 409, а не 500
         raise HTTPException(409, str(e)) from e
+    except KeyError:
+        # встречу удалили между чтением статуса и transition
+        raise HTTPException(404)
     if job is None:
         raise HTTPException(404)
     return HTMLResponse("ok")
@@ -263,6 +268,17 @@ async def web_job_rename(jid: int, request: Request):
     if job is None:
         raise HTTPException(404)
     return JSONResponse({"ok": True, "topic": job.topic})
+
+
+def _stored_start_utc(jid: int) -> dt.datetime | None:
+    """Сохранённое начало встречи в UTC (БД отдаёт наивный UTC); None —
+    встречи или начала нет. Синхронный SQLite — зовём через threadpool."""
+    with get_session() as s:
+        job = s.get(Job, jid)
+        if job is None or job.start_at is None:
+            return None
+        start = job.start_at
+    return start if start.tzinfo else start.replace(tzinfo=dt.timezone.utc)
 
 
 @router.post("/jobs/{jid}/update")
@@ -282,6 +298,20 @@ async def web_job_update(jid: int, request: Request):
     link = str(form.get("meeting_link", "")).strip()
     if link and not link_valid(link):
         raise HTTPException(422, "Некорректная ссылка Zoom")
+    if start_at is not None and start_at < dt.datetime.now(dt.timezone.utc):
+        # Серверное зеркало клиентского правила страницы (validateJobEdit):
+        # сохранение исходного (прошедшего) начала встречи разрешено — иначе
+        # зависшая scheduled-встреча становится нередактируемой, — а перенос
+        # на другое прошедшее время запрещён. Форму datetime-local не доверяем:
+        # min/JS обходятся прямым POST. Сравнение с точностью до минуты —
+        # форма шлёт минуты (step=60), клиент сверяет строки той же точности.
+        cur_start = await run_in_threadpool(_stored_start_utc, jid)
+        if cur_start is not None and (
+                cur_start.replace(second=0, microsecond=0)
+                != start_at.replace(second=0, microsecond=0)):
+            raise HTTPException(422,
+                                "Нельзя перенести встречу на прошедшее время")
+        # встречи нет (или без start_at) — решение за update_job: 404/запись
     try:
         job = await run_in_threadpool(
             update_job, jid, meeting_link=link,

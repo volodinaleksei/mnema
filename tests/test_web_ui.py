@@ -561,3 +561,75 @@ def test_mail_page_warns_about_invalid_filter_regexp(web, monkeypatch):
     html = web.get("/mail").text
     assert "Фильтры почты не разобраны" in html
     assert "MAIL_TOPIC_MATCHES" in html
+
+
+def test_response_error_toast_silent_for_polling(web):
+    """Фоновый поллинг (панель/стадии/лог — hx-trigger со «every» на самом
+    элементе-источнике) не показывает тосты: иначе при сбое API тосты каждые
+    5-10 с закрывали бы экран. Сетевая ошибка (status 0) — общее сообщение
+    без числового кода."""
+    html = web.get("/").text
+    assert 'hx-trigger*="every"' in html
+    assert "xhr&&xhr.status" in html
+
+
+def test_job_update_rejects_past_start(web):
+    """Прямой POST обходит min/JS формы: сервер отклоняет перенос встречи
+    на другое прошедшее время (422), даже если поля не трогать UI."""
+    jid = _mk_job(status="scheduled")  # начало = сейчас
+    past_local = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)
+                  + dt.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M")  # UTC->МСК
+    r = web.post(f"/jobs/{jid}/update", follow_redirects=False,
+                 data={"topic": "T", "start_at": past_local})
+    assert r.status_code == 422
+
+
+def test_job_update_allows_resaving_past_start(web):
+    """Зависшая scheduled-встреча с прошедшим началом: правка названия без
+    смены времени проходит (иначе встреча стала бы нередактируемой)."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    jid = _mk_job(status="scheduled")
+    past = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)
+    with get_session() as s:
+        s.get(Job, jid).start_at = past
+        s.commit()
+    past_local = (past + dt.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M")
+    r = web.post(f"/jobs/{jid}/update", follow_redirects=False,
+                 data={"topic": "Novaya", "start_at": past_local})
+    assert r.status_code == 303
+    assert r.headers["location"] == f"/jobs/{jid}"
+
+
+def test_web_cancel_maps_transition_race_and_missing(web, monkeypatch):
+    """TransitionRace (статус менялся всё время условного UPDATE) — 409;
+    KeyError (встречу удалили между чтением и transition) — 404: обе гонки,
+    а не 500."""
+    from mnema.api import web_ui
+    from mnema.core.pipeline import TransitionRace
+    jid = _mk_job(status="scheduled")
+
+    def race(_jid):
+        raise TransitionRace("гонка статусов")
+    monkeypatch.setattr(web_ui, "cancel_job", race)
+    assert web.post(f"/jobs/{jid}/cancel").status_code == 409
+
+    def gone(_jid):
+        raise KeyError(jid)
+    monkeypatch.setattr(web_ui, "cancel_job", gone)
+    assert web.post(f"/jobs/{jid}/cancel").status_code == 404
+
+
+def test_admin_flag_default_is_fail_closed():
+    """Выражение is_admin в шаблонах: без выставленной роли — не админ
+    (middleware ставит роль на всех страницах, но дефолт не должен
+    открывать админ-контролы)."""
+    from types import SimpleNamespace
+    from mnema.api.common import templates
+    t = templates.env.from_string(
+        "{% set is_admin = (request.state.role|default('operator'))"
+        " == 'admin' %}{{ 'admin' if is_admin else 'viewer' }}")
+    assert t.render(request=SimpleNamespace(
+        state=SimpleNamespace())) == "viewer"
+    assert t.render(request=SimpleNamespace(
+        state=SimpleNamespace(role="admin"))) == "admin"

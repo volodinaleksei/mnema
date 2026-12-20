@@ -4,7 +4,7 @@ import datetime as dt
 import pytest
 
 from mnema.core.tz import (app_tz, app_tz_label, fmt_local, local_to_utc,
-                           local_utc_offset, to_local)
+                           local_utc_offset, now_local_input, to_local)
 
 
 @pytest.fixture(autouse=True)
@@ -73,3 +73,33 @@ def test_archive_day_uses_local_date_evening_utc(monkeypatch):
     naive_utc_2100 = dt.datetime(2026, 9, 29, 21, 0)   # = 00:00 MSK 30.09
     assert _archive_day(naive_utc_2100) == "2026-09-30"
     assert _archive_day(None) == "unknown"
+
+
+def test_now_local_input_rounds_up_to_step(monkeypatch):
+    from mnema.core import tz
+    class FakeDT(dt.datetime):
+        @classmethod
+        def now(cls, tzinfo=None):
+            return cls(2026, 12, 2, 14, 58, 30, tzinfo=tzinfo)
+    monkeypatch.setattr(tz.dt, "datetime", FakeDT)
+    assert now_local_input() == "2026-12-02T15:00"
+
+
+def test_now_local_input_exact_step_stays(monkeypatch):
+    from mnema.core import tz
+    class FakeDT(dt.datetime):
+        @classmethod
+        def now(cls, tzinfo=None):
+            return cls(2026, 12, 2, 14, 55, 0, tzinfo=tzinfo)
+    monkeypatch.setattr(tz.dt, "datetime", FakeDT)
+    assert now_local_input() == "2026-12-02T14:55"
+
+
+def test_now_local_input_rolls_to_next_day(monkeypatch):
+    from mnema.core import tz
+    class FakeDT(dt.datetime):
+        @classmethod
+        def now(cls, tzinfo=None):
+            return cls(2026, 12, 2, 23, 59, 30, tzinfo=tzinfo)
+    monkeypatch.setattr(tz.dt, "datetime", FakeDT)
+    assert now_local_input() == "2026-12-03T00:00"

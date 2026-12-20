@@ -2,6 +2,7 @@
 {% from "_macros.html" import badge, empty_state %}
 {% block title %}Встречи — Mnema{% endblock %}
 {% block content %}
+{% set is_admin = (request.state.role|default('admin', true)) == 'admin' %}
 <h2>Встречи и расписание</h2>
 {% if error_text %}<div class="card callout-err">{{ error_text }}</div>{% endif %}
 <div class="card">
@@ -16,10 +17,10 @@
     <div class="dt-range" title="Время московское. Начало пусто — записать сейчас. Окончание: после него начинается проверка тишины">
       <span class="dt-range-icon" aria-hidden="true">🗓</span>
       <label class="dt-range-label" for="id_start_at">Начало</label>
-      <input id="id_start_at" name="start_at" type="datetime-local" step="300">
+      <input id="id_start_at" name="start_at" type="datetime-local" step="60" min="{{ now_local_input() }}">
       <span class="dt-range-arrow" aria-hidden="true">→</span>
       <label class="dt-range-label" for="id_end_at">До</label>
-      <input id="id_end_at" name="end_at" type="datetime-local" step="300">
+      <input id="id_end_at" name="end_at" type="datetime-local" step="60">
     </div>
     <button type="submit" class="primary">Запланировать</button>
   </form>
@@ -58,18 +59,24 @@
     {% if p.pwd_ref %}<span class="muted">пароль сохранён</span>{% endif %}
     {# hx-swap=none: ответ «ok» не подменяет кнопку; reload — после ответа,
        иначе навигация отменяла незавершённый POST и кнопка «срабатывала» редко #}
+    {% if is_admin %}
     <button hx-post="/presets/{{ p.id }}/delete" hx-swap="none"
-            hx-on="htmx:afterOnLoad: location.reload()">Удалить</button>
+            hx-on="htmx:afterOnLoad: if(event.detail.xhr.status < 400) location.reload()">Удалить</button>
+    {% endif %}
   </div>
   {% else %}
   <p class="muted">Предопределённых ссылок пока нет.</p>
   {% endfor %}
+  {% if is_admin %}
   <form method="post" action="/presets/add" class="form-row">
     <input name="title" placeholder="Название (например: Совет директоров)" required>
     <input name="meeting_link" placeholder="Ссылка Zoom (или номер встречи)" size="50" required>
     <input name="pwd" placeholder="Пароль (если в ссылке нет pwd)">
     <button type="submit" class="primary">Добавить ссылку</button>
   </form>
+  {% else %}
+  <p class="muted">Добавление и удаление предопределённых ссылок доступно администратору.</p>
+  {% endif %}
 </div>
 <div class="card">
   <h3>Загрузить архивную запись совещания</h3>
@@ -97,9 +104,9 @@
  <td>{{ badge(j.status) }}</td>
  <td class="actions-cell single-line">{% if j.status in ('scheduled','launching','recording','processing','uploading') %}
     <button hx-post="/jobs/{{ j.id }}/cancel" hx-swap="none"
-            hx-on="htmx:afterOnLoad: location.reload()">Отменить</button>{% endif %}
+            hx-on="htmx:afterOnLoad: if(event.detail.xhr.status < 400) location.reload()">Отменить</button>{% endif %}
  {% if j.status in ('launching','recording') %}
-    <button hx-post="/jobs/{{ j.id }}/leave" title="Выйти из созвона: запись будет обработана" hx-confirm="Бот выйдет из созвона, запись будет обработана. Завершить встречу?" hx-swap="none" hx-on="htmx:afterOnLoad: location.reload()">Выйти</button>{% endif %}</td>
+    <button hx-post="/jobs/{{ j.id }}/leave" title="Выйти из созвона: запись будет обработана" hx-confirm="Бот выйдет из созвона, запись будет обработана. Завершить встречу?" hx-swap="none" hx-on="htmx:afterOnLoad: if(event.detail.xhr.status < 400) location.reload()">Выйти</button>{% endif %}</td>
 </tr>
 {% endfor %}
 </table>
@@ -147,15 +154,5 @@ function validateSchedule(form){
   }
   return true;
 }
-// Начало записи в прошлом бессмысленно (сервер всё равно переведёт такую
-// встречу в failed(launch_missed)): min = текущее время, чтобы пикер не
-// давал выбрать прошедшие даты. Старый атрибутивный min браузер игнорировал
-// как невалидный для datetime-local.
-(function(){
-  function p(x){ return (x<10?"0":"")+x; }
-  var n=new Date();
-  var v=n.getFullYear()+"-"+p(n.getMonth()+1)+"-"+p(n.getDate())+"T"+p(n.getHours())+":"+p(n.getMinutes());
-  document.querySelectorAll("input[name='start_at']").forEach(function(i){ i.min=v; });
-})();
 </script>
 {% endblock %}

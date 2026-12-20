@@ -225,6 +225,27 @@ def test_admin_reaches_admin_surfaces(client):
     assert client.get("/users").status_code == 200
 
 
+def test_operator_ui_hides_admin_only_controls(client):
+    _mkuser("worker", role="operator")
+    _login(client, "worker")
+    mail = client.get("/mail").text
+    assert 'id="mail-test"' not in mail
+    assert 'id="mail-poll"' not in mail
+    assert 'href="/settings"' not in mail
+    jobs = client.get("/jobs").text
+    assert 'action="/presets/add"' not in jobs
+    assert "/presets/" not in jobs
+
+
+def test_admin_ui_shows_mail_and_preset_controls(client):
+    _mkuser()
+    _login(client)
+    mail = client.get("/mail").text
+    assert 'id="mail-test"' in mail and 'id="mail-poll"' in mail
+    jobs = client.get("/jobs").text
+    assert 'action="/presets/add"' in jobs
+
+
 # ------------------------------------------------------------- /users CRUD
 
 def test_admin_creates_user_via_ui(client):

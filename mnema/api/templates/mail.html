@@ -3,12 +3,22 @@
 {% block title %}Почта — Mnema{% endblock %}
 {% block content %}
 <div class="page-head"><h2>Почта: расписание встреч</h2></div>
+{% set is_admin = (request.state.role|default('admin', true)) == 'admin' %}
+
+{% if mail.filter_errors %}
+<div class="card callout-warn">
+  <strong>Фильтры почты не разобраны:</strong>
+  {% for name in mail.filter_errors %}<code>{{ name }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.
+  Новые встречи не импортируются (fail-closed). Исправьте regexp в настройках
+  (или в <code>.env</code>).
+</div>
+{% endif %}
 
 {% if not mail.configured %}
 <div class="card callout-warn">
   <strong>Интеграция выключена.</strong>
-  Включите <code>MAIL_SCAN</code> и задайте учётку на странице
-  <a href="/settings">Настройки</a> (или в <code>.env</code>: <code>MAIL_SCAN=1</code>,
+  Включите <code>MAIL_SCAN</code> и задайте учётку {% if is_admin %}на странице
+  <a href="/settings">Настройки</a>{% else %}в настройках (у администратора){% endif %} (или в <code>.env</code>: <code>MAIL_SCAN=1</code>,
   <code>MAIL_IMAP_USER</code>, <code>MAIL_IMAP_PASSWORD</code>; хост по умолчанию —
   <code>SMTP_HOST</code>, папка — <code>INBOX</code>). Полный список ключей — в
   <code>.env.example</code> и <code>docs/api.md</code>.
@@ -34,8 +44,9 @@
     <tr><th>Помечать прочитанным</th><td>{{ 'да' if mail.mark_seen else 'нет' }}</td></tr>
   </table>
   </div>
-  <p class="muted">Настройки меняются на странице <a href="/settings">Настройки</a>
-    (или в <code>.env</code>, ключи <code>MAIL_*</code>). Здесь показано текущее
+  <p class="muted">{% if is_admin %}Настройки меняются на странице <a href="/settings">Настройки</a>
+    (или в <code>.env</code>, ключи <code>MAIL_*</code>).{% else %}Настройки меняет
+    администратор (ключи <code>MAIL_*</code> в настройках или <code>.env</code>).{% endif %} Здесь показано текущее
     состояние; изменения из UI применяются без рестарта api.</p>
   <p class="muted">Регулярки-фильтры работают как макросы Zabbix: <code>MATCHES</code>
     — «создавать только совпавшее» (пусто — не фильтровать), <code>NOT_MATCHES</code>
@@ -72,12 +83,16 @@
     отменено: {{ r.get('cancelled', 0) }}, пропущено: {{ r.get('skipped', 0) }},
     ошибок: {{ r.get('errors', 0) }}
   </p>
+  {% if is_admin %}
   <div class="form-row">
     <button type="button" id="mail-test" onclick="postMail('/api/mail/test', 'mail-test', 'mail-test-status')">Проверить подключение</button>
     <button type="button" class="primary" id="mail-poll" onclick="postMail('/api/mail/poll', 'mail-poll', 'mail-poll-status')">Проверить почту сейчас</button>
     <span id="mail-test-status" class="muted"></span>
     <span id="mail-poll-status" class="muted"></span>
   </div>
+  {% else %}
+  <p class="muted">Ручная проверка и опрос почты доступны администратору.</p>
+  {% endif %}
   <p class="muted">Ручной опрос не ждёт интервала <code>MAIL_POLL_MIN</code> и обрабатывает только новые письма (по UID).</p>
 </div>
 

@@ -104,7 +104,7 @@
           <a href="/jobs/{{ j.id }}#vnc" class="btn" title="Открыть/создать индивидуальный экран встречи">создать</a>
         {% else %}<span class="muted">—</span>{% endif %}</td>
       <td>{% if j.status in ('launching','recording') %}
-        <button hx-post="/jobs/{{ j.id }}/leave" title="Выйти из созвона: запись будет обработана" hx-confirm="Бот выйдет из созвона, запись будет обработана. Завершить встречу?" hx-swap="none" hx-on="htmx:afterOnLoad: location.reload()">Выйти</button>
+        <button hx-post="/jobs/{{ j.id }}/leave" title="Выйти из созвона: запись будет обработана" hx-confirm="Бот выйдет из созвона, запись будет обработана. Завершить встречу?" hx-swap="none" hx-on="htmx:afterOnLoad: if(event.detail.xhr.status < 400) location.reload()">Выйти</button>
         {% else %}<span class="muted">—</span>{% endif %}</td></tr>
     {% else %}<tr><td colspan="7">{{ empty_state('Активных записей нет',
       'Здесь появятся встречи, которые бот записывает прямо сейчас.') }}</td></tr>{% endfor %}

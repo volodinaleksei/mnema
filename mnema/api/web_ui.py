@@ -243,7 +243,12 @@ async def web_job_create(request: Request):
 
 @router.post("/jobs/{jid}/cancel")
 def web_job_cancel(jid: int):
-    if cancel_job(jid) is None:
+    try:
+        job = cancel_job(jid)
+    except ValueError as e:
+        # гонка со сменой статуса: недопустимый переход — 409, а не 500
+        raise HTTPException(409, str(e)) from e
+    if job is None:
         raise HTTPException(404)
     return HTMLResponse("ok")
 

@@ -212,3 +212,22 @@ def test_settings_bool_toggles_autosave(client):
     assert '<select name="MAIL_SCAN" data-autosave="1">' in html
     assert '<select name="MAIL_IMAP_SECURITY" data-autosave="1">' not in html
     assert "data-autosave" in html and "requestSubmit" in html
+
+
+def test_settings_rejects_invalid_mail_filter_regexp(client):
+    for key in ("MAIL_TOPIC_MATCHES", "MAIL_TOPIC_NOT_MATCHES",
+                "MAIL_ROOM_MATCHES", "MAIL_ROOM_NOT_MATCHES"):
+        r = client.patch("/api/settings", json={"values": {key: "[unclosed"}})
+        assert r.status_code == 422, (key, r.text)
+        assert r.json()["detail"][0]["key"] == key
+    assert "MAIL_TOPIC_MATCHES" not in client.patch(
+        "/api/settings", json={"values": {"MAIL_POLL_MIN": "17"}}).json()["updated"]
+
+
+def test_settings_accepts_valid_mail_filter_regexp(client):
+    r = client.patch("/api/settings", json={"values": {
+        "MAIL_TOPIC_MATCHES": "  Планёрка.*  "}})
+    assert r.status_code == 200, r.text
+    item = _find([i for g in client.get("/api/settings").json()["groups"]
+                  for i in g["keys"]], "MAIL_TOPIC_MATCHES")
+    assert item["value"] == "Планёрка.*"

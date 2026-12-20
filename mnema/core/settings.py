@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import re
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -37,7 +38,7 @@ class Spec:
     """Метаданные ключа, который можно менять из web-UI."""
     name: str
     group: str
-    kind: str = "str"          # str | int | float | bool | enum | cron
+    kind: str = "str"          # str | int | float | bool | enum | cron | regex
     label: str = ""
     help: str = ""
     reload: str = "hot"        # hot | next_job | restart_worker | restart_api
@@ -82,18 +83,18 @@ SPECS: tuple[Spec, ...] = (
     _s("MAIL_IMAP_SENDERS", "mail", label="Фильтр отправителей",
        help="Адреса целиком или домены вида @example.ru через запятую; "
             "пусто — никому не доверять"),
-    _s("MAIL_TOPIC_MATCHES", "mail", label="Темы: создавать (MATCHES)",
+    _s("MAIL_TOPIC_MATCHES", "mail", "regex", label="Темы: создавать (MATCHES)",
        help="Regexp по теме встречи; пусто — не фильтровать. Непусто — "
             "создаём только совпавшее. Фильтры решают только импорт: "
             "обновления уже импортированной встречи они не глушат"),
-    _s("MAIL_TOPIC_NOT_MATCHES", "mail", label="Темы: не создавать "
+    _s("MAIL_TOPIC_NOT_MATCHES", "mail", "regex", label="Темы: не создавать "
        "(NOT_MATCHES)",
        help="Regexp по теме встречи; пусто — ничего не исключать. Совпало — "
             "встреча не создаётся"),
-    _s("MAIL_ROOM_MATCHES", "mail", label="Комнаты: создавать (MATCHES)",
+    _s("MAIL_ROOM_MATCHES", "mail", "regex", label="Комнаты: создавать (MATCHES)",
        help="Regexp по комнате (LOCATION); пусто — не фильтровать. Непусто — "
             "создаём только совпавшее"),
-    _s("MAIL_ROOM_NOT_MATCHES", "mail", label="Комнаты: не создавать "
+    _s("MAIL_ROOM_NOT_MATCHES", "mail", "regex", label="Комнаты: не создавать "
        "(NOT_MATCHES)",
        help="Regexp по комнате (LOCATION); пусто — ничего не исключать. "
             "Совпало — встреча не создаётся"),
@@ -487,6 +488,15 @@ def normalize(spec: Spec, raw: str) -> str:
         except Exception:  # noqa: BLE001
             raise ValueError("некорректный cron (5 полей)") from None
         return cron
+    if spec.kind == "regex":
+        pattern = value.strip()
+        if not pattern:
+            return ""
+        try:
+            re.compile(pattern)
+        except re.error as e:
+            raise ValueError(f"некорректный regexp: {e}") from None
+        return pattern
     raise ValueError(f"неизвестный тип {spec.kind}")
 
 

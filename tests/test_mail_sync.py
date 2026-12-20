@@ -1775,3 +1775,36 @@ def test_partstat_declined_is_stored(db, conn):
     assert _jobs()[0].attendees_json == [
         {"name": "Петров П.П.", "email": "petrov@example.ru",
          "partstat": "DECLINED"}]
+
+
+def test_status_reports_invalid_filter_regexp(monkeypatch):
+    monkeypatch.setenv("MAIL_TOPIC_MATCHES", "[unclosed")
+    monkeypatch.setenv("MAIL_ROOM_NOT_MATCHES", "OK")
+    from mnema.core import mail_sync
+    st = mail_sync.status()
+    assert st["filter_errors"] == ["MAIL_TOPIC_MATCHES"]
+
+
+def test_poll_legacy_attendees_without_partstat_not_false_updated(db, conn):
+    """Старые attendees_json без partstat: идентичное письмо не должно
+    считаться изменением (сравнение в очищенной форме)."""
+    start = _future()
+    att = ('ATTENDEE;CN="Иванов И.И.";CUTYPE=INDIVIDUAL'
+           ':mailto:ivanov@example.ru')
+    conn.messages[2] = make_email(
+        make_ics(start=start, attendees=[att]), message_id="<ml1@x>")
+    from mnema.core.mail_sync import poll_once
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    from sqlalchemy import select
+    poll_once(force=True)
+    with get_session() as s:
+        j = s.scalars(select(Job)).one()
+        j.attendees_json = [{"name": "Иванов И.И.",
+                             "email": "ivanov@example.ru"}]
+        s.commit()
+    conn.messages[3] = make_email(
+        make_ics(start=start, attendees=[att]), message_id="<ml2@x>")
+    result = poll_once(force=True)
+    assert result["updated"] == 0
+    assert result["skipped"] == 1

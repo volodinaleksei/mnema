@@ -626,7 +626,7 @@ def test_jobs_page_renamed_and_start_now_option(client):
     assert "Запланировать задачу" not in r.text
     assert 'name="start_now"' in r.text
     assert 'name="end_at"' in r.text
-    assert 'step="300"' in r.text
+    assert 'step="60"' in r.text
 
 
 def test_web_job_create_start_now_ignores_start_at(client):

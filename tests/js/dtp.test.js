@@ -133,3 +133,12 @@ test('colScrollTop: после клика — минимальный сдвиг,
   // пункт ниже видимой области — подтягиваем к нижней границе
   assert.strictEqual(dtp.colScrollTop(100, 200, 28, 208, 400, false), 120);
 });
+
+test('minBound: min инпута применяется, если нет значения пары', () => {
+  assert.strictEqual(dtp.fmt(dtp.minBound('2026-12-02T15:00', '')),
+    '2026-12-02T15:00');
+  assert.strictEqual(dtp.fmt(dtp.minBound('2026-12-02T15:00',
+    '2026-12-02T14:30')), '2026-12-02T14:30');
+  assert.strictEqual(dtp.minBound('', ''), null);
+  assert.strictEqual(dtp.minBound('мусор', ''), null);
+});

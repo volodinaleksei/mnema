@@ -435,7 +435,8 @@ def test_list_action_buttons_reload_after_response_not_on_click(web):
     _mk_job(status="scheduled", topic="Кнопка отмены")
     html = web.get("/jobs").text
     assert 'hx-on="click: location.reload()"' not in html
-    assert 'hx-on="htmx:afterOnLoad: location.reload()"' in html
+    assert ('hx-on="htmx:afterOnLoad: if(event.detail.xhr.status < 400) '
+            'location.reload()"' in html)
     assert 'hx-swap="none"' in html
 
 
@@ -445,7 +446,8 @@ def test_dashboard_leave_button_has_no_click_race(web):
     _mk_job(status="recording", topic="Идущая")
     html = web.get("/").text
     assert 'hx-on="click: location.reload()"' not in html
-    assert 'hx-on="htmx:afterOnLoad: location.reload()"' in html
+    assert ('hx-on="htmx:afterOnLoad: if(event.detail.xhr.status < 400) '
+            'location.reload()"' in html)
 
 
 def test_protocol_transcript_collapsed_in_details(web):
@@ -487,12 +489,44 @@ def test_all_pages_have_page_specific_titles(web):
 
 
 def test_schedule_form_start_at_blocks_past(web):
-    """min="0" для datetime-local — невалидное значение, браузер его
-    игнорировал и можно было запланировать встречу в прошлом. Теперь JS
-    выставляет валидный min (текущее время)."""
+    """min — валидное локальное (МСК) время, согласованное с шагом input
+    (step=60), а не невалидный min="0" и не минута браузера."""
+    import re
     html = web.get("/jobs").text
     assert 'min="0"' not in html
-    assert "input[name='start_at']" in html  # скрипт, проставляющий min
+    m = re.search(
+        r'id="id_start_at"[^>]*step="60"[^>]*min="(\d{4}-\d\d-\d\dT\d\d:\d\d)"',
+        html)
+    assert m, html
+    assert int(m.group(1)[-2:]) % 5 == 0
+    assert "input[name='start_at']" not in html  # клиентский min по браузеру убран
+
+
+def test_job_detail_edit_start_allows_existing_meeting(web):
+    import re
+    jid = _mk_job(topic="Редактируемая")
+    html = web.get(f"/jobs/{jid}").text
+    m = re.search(r'id="edit_start_at".*?step="60".*?min="([^"]+)"', html, re.S)
+    assert m and m.group(1)
+    assert 'min="0"' not in html
+
+
+def test_htmx_reload_only_on_success(web):
+    _mk_job(status="scheduled", topic="Ошибка отмены")
+    html = web.get("/jobs").text
+    assert 'if(event.detail.xhr.status < 400) location.reload()' in html
+    assert "htmx:responseError" in html  # глобальный toast в base.html
+
+
+def test_web_cancel_maps_transition_race_to_409(web, monkeypatch):
+    from mnema.api import web_ui
+    jid = _mk_job(status="scheduled")
+
+    def race(_jid):
+        raise ValueError("недопустимый переход")
+    monkeypatch.setattr(web_ui, "cancel_job", race)
+    r = web.post(f"/jobs/{jid}/cancel")
+    assert r.status_code == 409
 
 
 def test_dashboard_failed_date_inlines_on_mobile(web):
@@ -520,3 +554,10 @@ def test_when_inline_base_rule_precedes_media_override():
     base = text.index(".when-inline{display:none}")
     media = text.index(".when-inline{display:block")
     assert base < media
+
+
+def test_mail_page_warns_about_invalid_filter_regexp(web, monkeypatch):
+    monkeypatch.setenv("MAIL_TOPIC_MATCHES", "[unclosed")
+    html = web.get("/mail").text
+    assert "Фильтры почты не разобраны" in html
+    assert "MAIL_TOPIC_MATCHES" in html

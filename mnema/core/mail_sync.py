@@ -251,6 +251,19 @@ def _event_allowed(cfg: MailConfig, *, topic: str,
     return True, ""
 
 
+def _filter_errors(cfg: MailConfig) -> list[str]:
+    """Имена непустых фильтров с некомпилируемым regexp (fail-closed)."""
+    out: list[str] = []
+    for name, pattern in (
+            ("MAIL_TOPIC_MATCHES", cfg.topic_matches),
+            ("MAIL_TOPIC_NOT_MATCHES", cfg.topic_not_matches),
+            ("MAIL_ROOM_MATCHES", cfg.room_matches),
+            ("MAIL_ROOM_NOT_MATCHES", cfg.room_not_matches)):
+        if pattern and _compile_filter(pattern) is None:
+            out.append(name)
+    return out
+
+
 def load_config() -> MailConfig:
     security = _security()
     host = (settings.get("MAIL_IMAP_HOST", "").strip()
@@ -383,6 +396,7 @@ def status() -> dict:
         "topic_not_matches": cfg.topic_not_matches,
         "room_matches": cfg.room_matches,
         "room_not_matches": cfg.room_not_matches,
+        "filter_errors": _filter_errors(cfg),
         "poll_min": cfg.poll_min,
         "initial_days": cfg.initial_days,
         "max_per_poll": cfg.max_per_poll,
@@ -1088,8 +1102,9 @@ def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
         # останавливать запись, поэтому diff участников учитывается лишь
         # здесь. Письмо без ATTENDEE (attendees=None) — об участниках нет
         # данных: сохранённый список не затираем и «изменением» не считаем
+        stored_attendees = _clean_attendees(job.attendees_json) or []
         if not changed and (attendees is None
-                            or attendees == (job.attendees_json or [])):
+                            or attendees == stored_attendees):
             return "skipped", f"#{job.id} без изменений"
         update_job(job.id, topic=topic or job.topic,
                    meeting_link=meeting_arg, pwd=pwd or "",

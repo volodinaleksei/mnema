@@ -92,6 +92,12 @@ function colScrollTop(prev, delta, itemH, viewH, maxScroll, center){
   if(t>maxScroll) t=maxScroll;
   return t;
 }
+/* Нижняя граница: значение пары (начало для окончания) важнее min инпута. */
+function minBound(inpMin, pairStartValue){
+  var s=parse(pairStartValue);
+  if(s) return s;
+  return inpMin?parse(inpMin):null;
+}
 /* Дефолт пустого поля: «сейчас» (вверх до 5 мин); для окончания — начало+offset. */
 function defaultFor(inp,now){
   if(isEndInput(inp)){
@@ -223,9 +229,12 @@ function open(inp){
   draft=t?snapMin(clone(t)):defaultFor(inp);
   minT=maxT=null;
   if(isEndInput(inp)){
-    var s=pairStart(inp); if(s) minT=parse(s.value);
-  }else if(isStartInput(inp)){
-    var e=pairEnd(inp); if(e) maxT=parse(e.value);
+    var s=pairStart(inp); minT=minBound(inp.min, s?s.value:'');
+  }else{
+    minT=inp.min?parse(inp.min):null;
+    if(isStartInput(inp)){
+      var e=pairEnd(inp); if(e) maxT=parse(e.value);
+    }
   }
   var n=new Date();
   view=t?{y:t.y,mo:t.mo}:{y:draft.y,mo:draft.mo};
@@ -274,7 +283,7 @@ if(typeof module!=='undefined'&&module.exports){
   module.exports={MONTHS:MONTHS,END_OFFSET_MIN:END_OFFSET_MIN,
     pad:pad,parse:parse,fmt:fmt,clone:clone,snapMin:snapMin,ceilMin:ceilMin,
     addMin:addMin,toDraft:toDraft,mins:mins,cmpDT:cmpDT,sameDay:sameDay,
-    endBump:endBump,dayDisabled:dayDisabled,optDisabled:optDisabled,
+    endBump:endBump,minBound:minBound,dayDisabled:dayDisabled,optDisabled:optDisabled,
     optHourDisabled:optHourDisabled,colScrollTop:colScrollTop};
 }
 })();

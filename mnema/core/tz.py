@@ -47,3 +47,23 @@ def local_utc_offset() -> str:
 def fmt_local(value: dt.datetime | None, fmt: str = "%d.%m.%Y %H:%M") -> str:
     local = to_local(value)
     return local.strftime(fmt) if local else "—"
+
+
+def now_local_input(step_minutes: int = 5) -> str:
+    """Текущее время APP_TZ для input[type=datetime-local], округлённое вверх.
+
+    Возвращает ``YYYY-MM-DDTHH:MM``, кратное ``step_minutes`` (по умолчанию 5):
+    значение пригодно для атрибута min у datetime-local с шагом 60 с (и
+    согласовано с сеткой 5 минут кастомного пикера dtp.js). Округление вверх
+    не даёт выбрать уже прошедшую минуту.
+    """
+    step = max(1, int(step_minutes))
+    raw = dt.datetime.now(app_tz())
+    now = raw.replace(second=0, microsecond=0)
+    # секунды уже прошли: текущая минута тоже в прошлом
+    if raw.second or raw.microsecond:
+        now += dt.timedelta(minutes=1)
+    rem = now.minute % step
+    if rem:
+        now += dt.timedelta(minutes=step - rem)
+    return now.strftime("%Y-%m-%dT%H:%M")

@@ -23,12 +23,14 @@ log = logging.getLogger("mnema.scheduler")
 
 
 def _parse_attendees(comp) -> list[dict]:
-    """ATTENDEE VEVENT'а -> [{"name", "email"}, ...] только живых участников.
+    """ATTENDEE VEVENT'а -> [{"name", "email", "partstat"}, ...] только живых участников.
 
     CUTYPE=RESOURCE (комнаты-ресурсы: Zoom Vip, Мурманск, admin@) — не
     участники, для будущей рассылки протоколов они бесполезны и только
-    замусорили бы список. CUTYPE по RFC отсутствует = INDIVIDUAL. Дедуп по
-    почте (регистронезависимо), порядок — как в письме.
+    замусорили бы список. CUTYPE по RFC отсутствует = INDIVIDUAL. PARTSTAT
+    (статус ответа) сохраняется, при отсутствии — NEEDS-ACTION по RFC 5545:
+    рассылка протокола отказавшемуся — отдельное решение, но выбор требует
+    данных. Дедуп по почте (регистронезависимо), порядок — как в письме.
     """
     out: list[dict] = []
     seen: set[str] = set()
@@ -54,7 +56,8 @@ def _parse_attendees(comp) -> list[dict]:
             continue
         seen.add(addr)
         name = str(params.get("CN", "") or "").strip()
-        out.append({"name": name, "email": addr})
+        partstat = str(params.get("PARTSTAT", "") or "NEEDS-ACTION").strip().upper()
+        out.append({"name": name, "email": addr, "partstat": partstat})
     return out
 
 
@@ -64,8 +67,9 @@ def parse_ics(text: str, *, require_link: bool = True,
 
     Возвращает [{meeting_id, pwd, topic, start_at, end_at, duration_max_min,
     uid, method, link, location, attendees}]; attendees —
-    [{"name", "email"}, ...] только живых участников (CUTYPE=RESOURCE —
-    комнаты-ресурсы — пропускаются), дедуп по почте.
+    [{"name", "email", "partstat"}, ...] только живых участников (CUTYPE=
+    RESOURCE — комнаты-ресурсы — пропускаются), дедуп по почте, partstat —
+    PARTSTAT (по умолчанию NEEDS-ACTION); пустой список — ATTENDEE не было.
     require_link=False — не отбрасывать события без Zoom-ссылки (нужно
     почтовой интеграции: CANCEL приходит без ссылки, а REQUEST может
     разрешиться через LOCATION -> пресет). fallback_link — ссылка из тела
@@ -479,7 +483,7 @@ def import_ics(text: str, events: list[dict] | None = None) -> int:
                              topic=ev["topic"], start_at=start_at,
                              end_at=end_at,
                              created_by="ics", ics_uid=uid,
-                             attendees=ev.get("attendees"))
+                             attendees=ev.get("attendees") or None)
             if uid:
                 known_uids.add(uid)
             count += 1

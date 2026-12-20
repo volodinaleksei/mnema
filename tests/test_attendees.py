@@ -1,8 +1,8 @@
 """Участники приглашения (ICS ATTENDEE): парсинг и хранение в Job.attendees_json.
 
-Задел для будущей рассылки протоколов: имена и почты живых участников
-(CUTYPE=INDIVIDUAL) должны доходить до БД, комнаты-ресурсы — нет.
-Redis в тестах заведомо недоступен (enqueue — no-op).
+Задел для будущей рассылки протоколов: имена, почты и статусы ответа
+(PARTSTAT) живых участников (CUTYPE=INDIVIDUAL) должны доходить до БД,
+комнаты-ресурсы — нет. Redis в тестах заведомо недоступен (enqueue — no-op).
 """
 import datetime as dt
 import os
@@ -77,7 +77,8 @@ def test_parse_ics_extracts_individual_attendee():
         ':mailto:ivanov@example.ru']
     events = parse_ics(_ics(ev))
     assert events[0]["attendees"] == [
-        {"name": "Иванов И.И.", "email": "ivanov@example.ru"}]
+        {"name": "Иванов И.И.", "email": "ivanov@example.ru",
+         "partstat": "ACCEPTED"}]
 
 
 def test_parse_ics_skips_resource_attendees():
@@ -94,7 +95,8 @@ def test_parse_ics_missing_cutype_defaults_individual():
     ev = _base_event() + ["ATTENDEE;CN=Петров:mailto:petrov@example.ru"]
     events = parse_ics(_ics(ev))
     assert events[0]["attendees"] == [
-        {"name": "Петров", "email": "petrov@example.ru"}]
+        {"name": "Петров", "email": "petrov@example.ru",
+         "partstat": "NEEDS-ACTION"}]
 
 
 def test_parse_ics_dedupes_by_email_case_insensitive():
@@ -104,7 +106,8 @@ def test_parse_ics_dedupes_by_email_case_insensitive():
         'ATTENDEE;CN="Иванов И.И.";CUTYPE=INDIVIDUAL:mailto:ivanov@example.ru']
     events = parse_ics(_ics(ev))
     assert events[0]["attendees"] == [
-        {"name": "Иванов И.И.", "email": "ivanov@example.ru"}]
+        {"name": "Иванов И.И.", "email": "ivanov@example.ru",
+         "partstat": "NEEDS-ACTION"}]
 
 
 def test_parse_ics_skips_invalid_address_and_keeps_order():
@@ -114,7 +117,8 @@ def test_parse_ics_skips_invalid_address_and_keeps_order():
         'ATTENDEE;CN="Иванов И.И.";CUTYPE=INDIVIDUAL:mailto:ivanov@example.ru']
     events = parse_ics(_ics(ev))
     assert events[0]["attendees"] == [
-        {"name": "Иванов И.И.", "email": "ivanov@example.ru"}]
+        {"name": "Иванов И.И.", "email": "ivanov@example.ru",
+         "partstat": "NEEDS-ACTION"}]
 
 
 def test_parse_ics_event_without_attendees_has_empty_list():
@@ -130,10 +134,22 @@ def test_create_job_stores_cleaned_attendees(db):
     job = create_job(meeting_link="https://us06web.zoom.us/j/9662572906",
                      topic="Т",
                      attendees=[{"name": "  Иванов И.И.  ",
-                                 "email": "Ivanov@Example.ru"},
+                                 "email": "Ivanov@Example.ru",
+                                 "partstat": "accepted"},
                                 {"name": "мусор", "email": "нет-собаки"}])
     assert job.attendees_json == [
-        {"name": "Иванов И.И.", "email": "ivanov@example.ru"}]
+        {"name": "Иванов И.И.", "email": "ivanov@example.ru",
+         "partstat": "ACCEPTED"}]
+
+
+def test_create_job_attendee_partstat_defaults_needs_action(db):
+    from mnema.core.jobs_api import create_job
+    job = create_job(meeting_link="https://us06web.zoom.us/j/9662572906",
+                     topic="Т",
+                     attendees=[{"name": "Иванов", "email": "ivanov@example.ru"}])
+    assert job.attendees_json == [
+        {"name": "Иванов", "email": "ivanov@example.ru",
+         "partstat": "NEEDS-ACTION"}]
 
 
 def test_create_job_without_attendees_keeps_none(db):
@@ -180,9 +196,24 @@ def test_update_job_replaces_attendees_list(db):
                      attendees=[{"name": "Иванов", "email": "ivanov@example.ru"}])
     updated = update_job(job.id, topic="Т",
                          attendees=[{"name": "Петров",
-                                     "email": "petrov@example.ru"}])
+                                     "email": "petrov@example.ru",
+                                     "partstat": "DECLINED"}])
     assert updated.attendees_json == [
-        {"name": "Петров", "email": "petrov@example.ru"}]
+        {"name": "Петров", "email": "petrov@example.ru",
+         "partstat": "DECLINED"}]
+
+
+def test_clean_attendees_is_idempotent(db):
+    """Очистка повторного прогона не меняет результат: сравнение «изменились
+    ли участники» в почте работает с одинаковыми формами (F2)."""
+    from mnema.core.jobs_api import _clean_attendees
+    raw = [{"name": "  Иванов И.И. ", "email": " Ivanov@Example.ru ",
+            "partstat": "accepted"},
+           {"name": "x" * 400, "email": "long@example.ru"},
+           {"name": "без почты"}]
+    once = _clean_attendees(raw)
+    assert _clean_attendees(once) == once
+    assert len(once[1]["name"]) == 255  # clip до ATTENDEE_NAME_MAX
 
 
 # ------------------------------------------------------------------ import_ics
@@ -200,4 +231,5 @@ def test_import_ics_creates_job_with_attendees(db):
     with get_session() as s:
         job = s.scalars(select(Job)).one()
     assert job.attendees_json == [
-        {"name": "Иванов И.И.", "email": "ivanov@example.ru"}]
+        {"name": "Иванов И.И.", "email": "ivanov@example.ru",
+         "partstat": "NEEDS-ACTION"}]

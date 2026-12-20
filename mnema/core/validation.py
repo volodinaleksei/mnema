@@ -50,6 +50,7 @@ PWD_MAX = 1024
 # письмо с бесконечным списком ATTENDEE не должно раздувать строку встречи)
 ATTENDEE_NAME_MAX = 255
 ATTENDEE_EMAIL_MAX = 255
+ATTENDEE_PARTSTAT_MAX = 64
 ATTENDEE_MAX = 100
 
 

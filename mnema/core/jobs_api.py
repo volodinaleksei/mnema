@@ -13,7 +13,8 @@ from .models import Job, Notification, Protocol, ReviewRequest, SessionEvent
 from .paths import job_dir, jobs_root
 from .secrets_store import delete_pwd, store_pwd
 from .validation import (ATTENDEE_EMAIL_MAX, ATTENDEE_MAX, ATTENDEE_NAME_MAX,
-                         JOB_TOPIC_MAX, PWD_MAX, clip_str)
+                         ATTENDEE_PARTSTAT_MAX, JOB_TOPIC_MAX, PWD_MAX,
+                         clip_str)
 from .zoom_link import extract_meeting_id, normalize_join_link
 
 
@@ -22,7 +23,10 @@ def _clean_attendees(attendees: list | None) -> list[dict] | None:
 
     None (источник без ATTENDEE) остаётся None; элементы без валидной почты
     отбрасываются, строки режутся до лимитов колонок (P2-1 симметрично
-    topic/note), список режется до ATTENDEE_MAX.
+    topic/note), список режется до ATTENDEE_MAX. Идемпотентна: повторная
+    очистка уже чищенного списка даёт тот же список (сравнение «изменились
+    ли участники» обязано сравнивать одинаковые формы). partstat — статус
+    ответа участника (PARTSTAT), при отсутствии NEEDS-ACTION (RFC 5545).
     """
     if attendees is None:
         return None
@@ -36,7 +40,11 @@ def _clean_attendees(attendees: list | None) -> list[dict] | None:
             continue
         name = clip_str((str(item.get("name") or "")).strip(),
                         ATTENDEE_NAME_MAX, field="attendee.name")
-        out.append({"name": name, "email": email})
+        partstat = (clip_str((str(item.get("partstat") or "")).strip().upper(),
+                             ATTENDEE_PARTSTAT_MAX,
+                             field="attendee.partstat")
+                    or "NEEDS-ACTION")
+        out.append({"name": name, "email": email, "partstat": partstat})
         if len(out) >= ATTENDEE_MAX:
             break
     return out

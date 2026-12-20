@@ -24,8 +24,8 @@ DESCRIPTION/LOCATION/SUMMARY, затем из тела письма. Если с
 `LOCATION` совпадает с комнатой из `config/planer_rooms.json`, берётся
 ссылка/пароль пресета (тот же маппинг, что у портала планёрок).
 
-Участники приглашения (ATTENDEE с CUTYPE=INDIVIDUAL: имя + почта) сохраняются
-в `jobs.attendees_json` — задел для будущей рассылки протоколов на адреса.
+Участники приглашения (ATTENDEE с CUTYPE=INDIVIDUAL: имя + почта + PARTSTAT)
+сохраняются в `jobs.attendees_json` — задел для будущей рассылки протоколов.
 """
 from __future__ import annotations
 
@@ -52,7 +52,8 @@ from sqlalchemy import select
 
 from . import settings
 from .db import get_session
-from .jobs_api import _KEEP, cancel_job, create_job, update_job
+from .jobs_api import (_KEEP, _clean_attendees, cancel_job, create_job,
+                       update_job)
 from .models import Job, SessionEvent
 from .scheduler import parse_ics
 from .secrets_store import get_pwd
@@ -760,12 +761,15 @@ def _reschedule_running_job(job: Job, *, mail: dict, old_status: str,
     Старая встреча отменяется через cancel_job (recording/launching получают
     stop-команду), её ics_uid освобождается, и создаётся новая встреча с тем
     же UID — поэтому последующие письма серии (перенос/отмена) снова находят
-    актуальную встречу, а не отменённую.
+    актуальную встречу, а не отменённую. Письмо без ATTENDEE (attendees=None)
+    переносит сохранённый список старой встречи, а не теряет его.
     """
     old_id = job.id
     old_topic = job.topic
     old_pwd = get_pwd(job.pwd_ref) or None
     old_duration = job.duration_max_min
+    if attendees is None:
+        attendees = job.attendees_json
     with get_session() as s:
         old = s.get(Job, old_id)
         if old is not None:
@@ -886,12 +890,15 @@ def _reschedule_detached_job(job: Job, *, mail: dict, old_status: str,
 
     Старая встреча не отменяется (её запись/протокол уже готовы или
     обработка завершилась ошибкой/отменой), но освобождает UID. Дальше
-    привязываемся к совпавшей ручной встрече либо создаём новую.
+    привязываемся к совпавшей ручной встрече либо создаём новую. Письмо без
+    ATTENDEE (attendees=None) переносит сохранённый список, а не теряет его.
     """
     old_id = job.id
     old_mid = job.zoom_meeting_id
     old_pwd = get_pwd(job.pwd_ref) or None
     old_duration = job.duration_max_min
+    if attendees is None:
+        attendees = job.attendees_json
     with get_session() as s:
         old = s.get(Job, old_id)
         if old is not None:
@@ -951,7 +958,10 @@ def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
     mid = (ev.get("meeting_id") or "").strip() or None
     pwd = ev.get("pwd")
     location = (ev.get("location") or "").strip()
-    attendees = ev.get("attendees") or []
+    # Санитизация сразу и один раз: сравнение «изменились ли участники»
+    # обязано работать с той же формой, что сохранена (_clean_attendees
+    # идемпотентна). None — письмо без ATTENDEE: об участниках нет данных.
+    attendees = _clean_attendees(ev.get("attendees")) or None
 
     if method not in ("REQUEST", "CANCEL", "PUBLISH", ""):
         # REPLY — ответ участника (PARTSTAT), а не приглашение: встречу не
@@ -977,15 +987,6 @@ def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
         _add_event(job.id, "mail_cancelled",
                    f"письмо: {mail.get('subject', '')}")
         return "cancelled", f"#{job.id}"
-
-    # Фильтры по теме/комнате (как макросы MATCHES/NOT_MATCHES). Гейт
-    # применяется только к созданию/обновлению (REQUEST/PUBLISH): CANCEL выше
-    # ищет встречу по UID и от фильтра не зависит (иначе ранее созданную
-    # встречу нельзя было бы отменить письмом).
-    gate_topic = _event_topic(mail, ev)
-    allowed, why = _event_allowed(cfg, topic=gate_topic, room=location)
-    if not allowed:
-        return "skipped", why
 
     # REQUEST: комната из LOCATION -> пресет planer_rooms.json. Если в ICS нет
     # ссылки — берём её из пресета; если ссылка есть, но без пароля (так шлёт
@@ -1039,9 +1040,19 @@ def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
     if start < now - dt.timedelta(minutes=cfg.past_grace_min):
         return "skipped", "встреча в прошлом"
     end = _as_utc(ev.get("end_at"))
-    topic = gate_topic
+    topic = _event_topic(mail, ev)
     dedup_uid = uid or _synthetic_uid(mail, ev, start)
     job = _find_by_uid(dedup_uid)
+
+    # Фильтры по теме/комнате (как макросы MATCHES/NOT_MATCHES) решают только
+    # «импортировать ли встречу» — создание и привязку ручной встречи. Встреча,
+    # уже принадлежащая почте (найдена по UID), остаётся управляемой письмом:
+    # усиление фильтра не должно молча выключать её из расписания (CANCEL и
+    # вовсе вне гейта — см. комментарий над методом CANCEL).
+    if job is None:
+        allowed, why = _event_allowed(cfg, topic=topic, room=location)
+        if not allowed:
+            return "skipped", why
 
     meeting_arg = _meeting_arg(link, mid)
     if meeting_arg is None:
@@ -1074,8 +1085,11 @@ def _apply_event(cfg: MailConfig, mail: dict, ev: dict) -> tuple[str, str]:
             return "skipped", f"#{job.id} в статусе {job.status}"
         # только смена списка участников — тоже изменение (перезаписываем
         # attendees_json); для идущей/завершённой встречи это не повод
-        # останавливать запись, поэтому diff участников учитывается лишь здесь
-        if not changed and attendees == (job.attendees_json or []):
+        # останавливать запись, поэтому diff участников учитывается лишь
+        # здесь. Письмо без ATTENDEE (attendees=None) — об участниках нет
+        # данных: сохранённый список не затираем и «изменением» не считаем
+        if not changed and (attendees is None
+                            or attendees == (job.attendees_json or [])):
             return "skipped", f"#{job.id} без изменений"
         update_job(job.id, topic=topic or job.topic,
                    meeting_link=meeting_arg, pwd=pwd or "",

@@ -410,7 +410,9 @@ REGISTRY: tuple[Block, ...] = (
                      "запятую — адреса целиком или домены вида @example.ru"),
         Key("MAIL_TOPIC_MATCHES", DEFAULTED, "",
             readers="api (mail_sync)", when="создавать только встречи, чья тема "
-            "(SUMMARY, а при пустом — тема письма) совпала с regexp",
+            "(SUMMARY, а при пустом — тема письма) совпала с regexp; гейт "
+            "решает только импорт (создание/привязка) — обновления уже "
+            "импортированной по UID встречи фильтры не глушат",
             if_empty="пусто — не фильтровать по теме (все проходящие по "
                      "отправителю письма импортируются)"),
         Key("MAIL_TOPIC_NOT_MATCHES", DEFAULTED, "",
@@ -419,7 +421,8 @@ REGISTRY: tuple[Block, ...] = (
             if_empty="пусто — ничего не исключать по теме"),
         Key("MAIL_ROOM_MATCHES", DEFAULTED, "",
             readers="api (mail_sync)", when="создавать только встречи, чья "
-            "комната (ICS LOCATION) совпала с regexp",
+            "комната (ICS LOCATION) совпала с regexp (гейт — только импорт, "
+            "как у MAIL_TOPIC_MATCHES)",
             if_empty="пусто — не фильтровать по комнате (пустая LOCATION "
                      "тоже проходит)"),
         Key("MAIL_ROOM_NOT_MATCHES", DEFAULTED, "",

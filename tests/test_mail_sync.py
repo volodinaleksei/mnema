@@ -1613,7 +1613,8 @@ def test_poll_stores_individual_attendees_skipping_rooms(db, conn):
     assert result["imported"] == 1
     job = _jobs()[0]
     assert job.attendees_json == [
-        {"name": "Иванов И.И.", "email": "ivanov@example.ru"}]
+        {"name": "Иванов И.И.", "email": "ivanov@example.ru",
+         "partstat": "ACCEPTED"}]
 
 
 def test_poll_same_letter_twice_does_not_duplicate_attendees(db, conn):
@@ -1630,7 +1631,8 @@ def test_poll_same_letter_twice_does_not_duplicate_attendees(db, conn):
     assert result["skipped"] == 1
     job = _jobs()[0]
     assert job.attendees_json == [
-        {"name": "Иванов И.И.", "email": "ivanov@example.ru"}]
+        {"name": "Иванов И.И.", "email": "ivanov@example.ru",
+         "partstat": "ACCEPTED"}]
 
 
 def test_poll_attendees_only_change_updates_scheduled(db, conn):
@@ -1639,7 +1641,7 @@ def test_poll_attendees_only_change_updates_scheduled(db, conn):
     from mnema.core.mail_sync import poll_once
     poll_once(force=True)
     job = _jobs()[0]
-    assert job.attendees_json == []
+    assert job.attendees_json is None
     conn.messages[3] = make_email(
         make_ics(start=start, attendees=[_IVANOV]),
         message_id="<m2@example.ru>")
@@ -1647,7 +1649,8 @@ def test_poll_attendees_only_change_updates_scheduled(db, conn):
     assert result["updated"] == 1
     job = _jobs()[0]
     assert job.attendees_json == [
-        {"name": "Иванов И.И.", "email": "ivanov@example.ru"}]
+        {"name": "Иванов И.И.", "email": "ivanov@example.ru",
+         "partstat": "ACCEPTED"}]
 
 
 def test_poll_attendees_change_does_not_reschedule_recording(db, conn):
@@ -1666,7 +1669,7 @@ def test_poll_attendees_change_does_not_reschedule_recording(db, conn):
     assert result["skipped"] == 1
     live = _jobs()[0]
     assert live.status == "recording"
-    assert live.attendees_json == []
+    assert live.attendees_json is None
 
 
 def test_poll_reschedule_running_carries_attendees(db, conn, monkeypatch):
@@ -1694,4 +1697,81 @@ def test_poll_reschedule_running_carries_attendees(db, conn, monkeypatch):
     assert cancelled.status == "cancelled"
     assert fresh.status == "scheduled"
     assert fresh.attendees_json == [
-        {"name": "Иванов И.И.", "email": "ivanov@example.ru"}]
+        {"name": "Иванов И.И.", "email": "ivanov@example.ru",
+         "partstat": "ACCEPTED"}]
+
+
+def test_poll_letter_without_attendees_keeps_saved(db, conn):
+    """Письмо без ATTENDEE — об участниках нет данных: список не затираем."""
+    start = _future()
+    conn.messages[2] = make_email(
+        make_ics(start=start, attendees=[_IVANOV]), message_id="<m1@x>")
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    assert len(_jobs()) == 1
+    conn.messages[3] = make_email(make_ics(start=start), message_id="<m2@x>")
+    result = poll_once(force=True)
+    assert result["updated"] == 0
+    assert result["skipped"] == 1
+    job = _jobs()[0]
+    assert job.attendees_json == [
+        {"name": "Иванов И.И.", "email": "ivanov@example.ru",
+         "partstat": "ACCEPTED"}]
+
+
+def test_poll_attendee_cap_identical_letter_not_updated(db, conn):
+    """Сырой список длиннее ATTENDEE_MAX: сравнение идёт в очищенной форме,
+    повторное идентичное письмо не должно давать ложный updated (F2)."""
+    from mnema.core.validation import ATTENDEE_MAX
+    start = _future()
+    many = [('ATTENDEE;CN="N%d";CUTYPE=INDIVIDUAL;PARTSTAT=ACCEPTED'
+             ':mailto:u%d@example.ru' % (i, i))
+            for i in range(ATTENDEE_MAX + 2)]
+    conn.messages[2] = make_email(make_ics(uid="uid-cap@example.ru",
+                                           start=start, attendees=many),
+                                  message_id="<mc1@x>")
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    job = _jobs()[0]
+    assert len(job.attendees_json) == ATTENDEE_MAX
+    conn.messages[3] = make_email(make_ics(uid="uid-cap@example.ru",
+                                           start=start, attendees=many),
+                                  message_id="<mc2@x>")
+    result = poll_once(force=True)
+    assert result["updated"] == 0
+    assert result["skipped"] == 1
+    assert len(_jobs()) == 1
+
+
+def test_topic_filter_does_not_block_update_by_uid(db, conn, monkeypatch):
+    """Усиление фильтра не выключает уже импортированную встречу из
+    расписания: REQUEST с тем же UID обновляет её mimo гейта (F1)."""
+    start = _future()
+    moved = _future(days=4)
+    conn.messages[2] = make_email(make_ics(uid="uid-g@example.ru",
+                                           start=start))
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    assert len(_jobs()) == 1
+    # теперь тема письма исключена фильтром — но встреча уже почтовая
+    monkeypatch.setenv("MAIL_TOPIC_NOT_MATCHES", "Планёрка")
+    conn.messages[3] = make_email(make_ics(uid="uid-g@example.ru",
+                                           start=moved),
+                                  message_id="<mg2@x>")
+    result = poll_once(force=True)
+    assert result["updated"] == 1
+    assert _jobs()[0].start_at.replace(
+        tzinfo=dt.timezone.utc) == moved
+
+
+def test_partstat_declined_is_stored(db, conn):
+    start = _future()
+    declined = ('ATTENDEE;CN="Петров П.П.";CUTYPE=INDIVIDUAL;PARTSTAT=DECLINED'
+                ':mailto:petrov@example.ru')
+    conn.messages[2] = make_email(
+        make_ics(start=start, attendees=[declined]), message_id="<mp@x>")
+    from mnema.core.mail_sync import poll_once
+    poll_once(force=True)
+    assert _jobs()[0].attendees_json == [
+        {"name": "Петров П.П.", "email": "petrov@example.ru",
+         "partstat": "DECLINED"}]

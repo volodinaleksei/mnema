@@ -226,6 +226,19 @@ def test_pages_use_same_origin_referrer_policy(web):
     assert r.headers["referrer-policy"] == "same-origin"
 
 
+def test_login_page_uses_same_origin_referrer_policy(web, monkeypatch):
+    # Регрессия: /auth/login выставлял no-referrer, Chromium слал Origin: null
+    # на POST входа -> 403 "CSRF: чужой origin", войти было нельзя.
+    monkeypatch.setenv("API_TOKEN", "sekrit-machine")
+    from mnema.core import auth_service
+    auth_service.create_user("boss", USER_PW, "admin")
+    r = web.get("/auth/login")
+    assert r.status_code == 200
+    assert r.headers["referrer-policy"] == "same-origin"
+    r2 = _login(web, headers={"Origin": "null"})
+    assert r2.status_code == 403
+
+
 def _bare_request(headers: dict, scheme: str = "http"):
     from starlette.requests import Request
     hdrs = [(k.lower().encode(), v.encode()) for k, v in headers.items()]

@@ -429,7 +429,7 @@ async def security_headers(request: Request, call_next):
     создание встречи и остальные формы с `403 CSRF: чужой origin`. При
     `same-origin` браузер шлёт корректный Origin/Referer для своих же страниц,
     но по-прежнему не передаёт referrer на внешние сайты (path и query не
-    утекают кросс-сайтом). /auth/login дополнительно задаёт no-referrer сам.
+    утекают кросс-сайтом). То же и на страницах /auth/* (auth._no_store).
     """
     resp = await call_next(request)
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")

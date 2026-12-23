@@ -205,7 +205,9 @@ def _profile_html(msg: str = "", csrf: str = "") -> str:
 
 def _no_store(resp):
     resp.headers["Cache-Control"] = "no-store"
-    resp.headers["Referrer-Policy"] = "no-referrer"
+    # same-origin, не no-referrer: при no-referrer Chromium шлёт Origin: null
+    # на form POST, и вход падает с 403 «CSRF: чужой origin» (аудит 12.2026)
+    resp.headers["Referrer-Policy"] = "same-origin"
     return resp
 
 

@@ -554,7 +554,9 @@ def test_auth_login_ignores_token_in_query(client, monkeypatch):
     assert r.status_code == 200
     assert "mnema_session" not in r.headers.get("set-cookie", "")
     assert r.headers.get("cache-control") == "no-store"
-    assert r.headers.get("referrer-policy") == "no-referrer"
+    # same-origin: при no-referrer Chromium шлёт Origin: null на form POST,
+    # и вход возвращает 403 CSRF: чужой origin
+    assert r.headers.get("referrer-policy") == "same-origin"
 
 
 def test_auth_cookie_secure_only_on_https(client, monkeypatch):

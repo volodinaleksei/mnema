@@ -42,7 +42,7 @@ REST API сервиса `api` (FastAPI). Маршруты разнесены п�
   Страницы UI отдаются с `Referrer-Policy: same-origin` (не `no-referrer`):
   при `no-referrer` Chromium шлёт `Origin: null` на обычный form POST, и
   формы из браузера получали бы `403 CSRF: чужой origin`. На внешние сайты
-  referrer при этом не передаётся; `/auth/login` дополнительно `no-referrer`.
+  referrer при этом не передаётся; страницы `/auth/*` тоже `same-origin`.
 - Security-заголовки на всех ответах: `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, `Referrer-Policy: same-origin` (CSP не ставится —
   в UI много inline-JS). На HTTPS (или при `TRUST_PROXY_HEADERS=1` и
@@ -115,7 +115,7 @@ same-origin: без совпадающего Origin/Referer — `403` (login-CSR
 `300` секунд); превышение — `429` с `Retry-After`. Имя в лимитере
 нормализуется (`strip().lower()`), как и при входе. Успешный вход сбрасывает
 счётчики. Ответы входа — `Cache-Control: no-store`,
-`Referrer-Policy: no-referrer`.
+`Referrer-Policy: same-origin`.
 
 ### `POST /auth/logout`
 

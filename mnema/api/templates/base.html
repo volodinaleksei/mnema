@@ -295,6 +295,25 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor
 .form-row+.form-row{margin-top:.7rem}
 .preset-row{display:flex;gap:.5rem;align-items:center;margin-bottom:.3rem;flex-wrap:wrap}
 .rec-panel{margin-top:.7rem}
+.voices-table th,.users-table th{white-space:nowrap}
+.voices-table td,.users-table td{vertical-align:middle}
+.users-table td,.users-table th{padding:.55rem .6rem}
+.users-table td:nth-child(5),.users-table td:nth-child(6){white-space:nowrap}
+.voice-reg-form input:not([type="checkbox"]){flex:1 1 12rem;min-width:9rem}
+.voice-reg-form .check-label{display:inline-flex;align-items:center;gap:.4rem;flex:1 1 20rem;min-width:0;font-size:.85rem}
+.voice-reg-form .check-label input{flex:none;margin:0}
+.voice-actions{display:grid;grid-template-columns:auto auto;gap:.35rem;justify-items:start}
+.voice-actions .btn-wide{grid-column:1/-1}
+.voice-actions button{margin:0;white-space:nowrap;padding:.35rem .65rem;font-size:.85rem}
+.user-create-form input[name="username"]{flex:1 1 16rem;min-width:12rem}
+.user-create-form input[name="password"]{flex:1 1 10rem;min-width:8rem}
+.user-role-form{display:flex;gap:.4rem;align-items:center;flex-wrap:nowrap;white-space:nowrap}
+.user-role-form select,.user-role-form button{padding:.35rem .65rem;font-size:.85rem}
+.user-actions{display:flex;flex-direction:column;align-items:flex-start;gap:.4rem;min-width:14.5rem}
+.user-actions form{margin:0}
+.user-pass-form{display:flex;gap:.4rem;align-items:center;width:100%}
+.user-pass-form input{flex:1 1 6rem;min-width:4.5rem;width:6rem;padding:.35rem .45rem;font-size:.85rem}
+.user-pass-form button{flex:none;white-space:nowrap;padding:.35rem .65rem;font-size:.85rem}
 .cluster-pending{border-left:3px solid var(--warn);padding-left:.6rem;margin:.6rem 0}
 .cluster-ok{border-left:3px solid var(--ok);padding-left:.6rem;margin:.6rem 0}
 .err-text{color:var(--err)}

@@ -18,21 +18,23 @@
     Уточнения: ожидают {{ drv.pending }}, тайм-аут {{ drv.timeout }}.
     Диаризация: turns есть у {{ ddr.jobs_with_turns }}/{{ ddr.jobs_total }} встреч,
     сбоев diar_failed: {{ ddr.diar_failed_jobs }}.</p>
-  {% if dp.needs_reembed %}
-  <p><button type="button" onclick="repairProfiles()" title="Пересобрать эталоны всех несовместимых профилей и перематчить уточнения (worker)">Пересобрать несовместимые эталоны ({{ dp.needs_reembed }})</button></p>
-  {% endif %}
-  <p><button type="button" onclick="rematchPending()" title="Заново сопоставить кластеры во встречах с ожидающими уточнениями">Перепроверить очередь уточнений</button></p>
-  <p><button type="button" onclick="showCalibration()" title="Посчитать EER по парам эталонов и рекомендованные пороги (тяжёлый расчёт — по нажатию)">Калибровать пороги по эталонам</button>
-     <span class="muted" id="calib-box" hidden></span></p>
+  <div class="form-row mt-lg">
+    {% if dp.needs_reembed %}
+    <button type="button" onclick="repairProfiles()" title="Пересобрать эталоны всех несовместимых профилей и перематчить уточнения (worker)">Пересобрать несовместимые эталоны ({{ dp.needs_reembed }})</button>
+    {% endif %}
+    <button type="button" onclick="rematchPending()" title="Заново сопоставить кластеры во встречах с ожидающими уточнениями">Перепроверить очередь уточнений</button>
+    <button type="button" onclick="showCalibration()" title="Посчитать EER по парам эталонов и рекомендованные пороги (тяжёлый расчёт — по нажатию)">Калибровать пороги по эталонам</button>
+    <span class="muted" id="calib-box" hidden></span>
+  </div>
 </div>
 {% endif %}
 <div class="card">
   <h3>Регистрация нового голоса</h3>
-  <form method="post" action="#" onsubmit="return false;">
+  <form method="post" action="#" class="form-row voice-reg-form" onsubmit="return false;">
     <input id="emp_name" placeholder="ФИО" size="22" required>
     <input id="emp_position" placeholder="Должность (необязательно)" size="30">
-    <label><input type="checkbox" id="consent"> Согласен на обработку голосовых биометрических данных</label>
-    <button class="primary" onclick="createProfile()">Создать профиль</button>
+    <label class="check-label"><input type="checkbox" id="consent"> Согласен на обработку голосовых биометрических данных</label>
+    <button class="primary" type="button" onclick="createProfile()">Создать профиль</button>
   </form>
   <p class="muted">Голос регистрируется в два шага: ФИО и согласие — затем запись
   15–30 секунд с микрофона. После обработки встреч эталоны также собираются
@@ -47,8 +49,8 @@
 </div>
 {% if profiles %}
 <div class="table-wrap">
-<table>
-<tr><th>№</th><th>ФИО</th><th>Должность</th><th>Эталонов</th><th>Согласие</th><th>Метрики распознавания</th><th></th></tr>
+<table class="voices-table">
+<tr><th>№</th><th>ФИО</th><th>Должность</th><th>Эталонов</th><th>Согласие</th><th>Метрики распознавания</th><th>Действия</th></tr>
 {% for p in profiles %}
 <tr>
  <td>{{ p.id }}</td>
@@ -59,10 +61,12 @@
  <td>{{ 'Есть' if p.consent_ts else 'Нет' }}</td>
  <td class="muted" id="stats_{{ p.id }}">{{ stats_text(p.match_stats) }}</td>
  <td class="actions-cell">
-   <button type="button" onclick="toggleDetails({{ p.id }})">Кластеры и эталоны</button>
-   <button type="button" title="Пересобрать эталон и заново опознать все встречи человека (выполнит worker)"
-           onclick="reverify({{ p.id }})">Перепроверить</button>
-   <button class="danger" onclick="delProfile({{ p.id }})">Удалить</button>
+   <div class="voice-actions">
+     <button type="button" class="btn-wide" onclick="toggleDetails({{ p.id }})">Кластеры и эталоны</button>
+     <button type="button" title="Пересобрать эталон и заново опознать все встречи человека (выполнит worker)"
+             onclick="reverify({{ p.id }})">Перепроверить</button>
+     <button class="danger" onclick="delProfile({{ p.id }})">Удалить</button>
+   </div>
  </td>
 </tr>
 <tr><td colspan="7" class="iframe-row">

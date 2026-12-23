@@ -11,7 +11,7 @@
 
 <div class="card">
   <h3>Создать пользователя</h3>
-  <form method="post" action="/users/create" style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:center">
+  <form method="post" action="/users/create" class="form-row user-create-form">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input name="username" placeholder="Имя входа (латиница, цифры, . - _)" required>
     <select name="role"><option value="operator">оператор</option><option value="admin">администратор</option></select>
@@ -24,7 +24,7 @@
 </div>
 
 <div class="table-wrap">
-<table>
+<table class="users-table">
 <tr><th>№</th><th>Имя входа</th><th>Роль</th><th>Состояние</th>
     <th>Создан</th><th>Последний вход</th><th>Действия</th></tr>
 {% for u in users %}
@@ -32,7 +32,7 @@
   <td>{{ u.id }}</td>
   <td>{{ u.username }}{% if u.id == me_id %} <span class="badge done">вы</span>{% endif %}</td>
   <td>
-    <form method="post" action="/users/{{ u.id }}/role" style="display:flex;gap:.4rem">
+    <form method="post" action="/users/{{ u.id }}/role" class="user-role-form">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <select name="role" {% if u.id == me_id %}disabled title="Нельзя менять собственную роль"{% endif %}>
         <option value="operator" {{ 'selected' if u.role == 'operator' }}>оператор</option>
@@ -45,19 +45,21 @@
   <td>{{ u.created_ts|msk }}</td>
   <td>{{ u.last_login_ts|msk if u.last_login_ts else '—' }}</td>
   <td class="actions-cell">
-    <form method="post" action="/users/{{ u.id }}/active">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <input type="hidden" name="active" value="{{ 0 if u.is_active else 1 }}">
-      <button type="button" class="danger"
-        data-confirm="{{ ('Разблокировать' if not u.is_active else 'Заблокировать') ~ ' ' ~ u.username }}?"
-        onclick="if(confirm(this.dataset.confirm)) this.form.submit()">
-        {{ 'Разблокировать' if not u.is_active else 'Заблокировать' }}</button>
-    </form>
-    <form method="post" action="/users/{{ u.id }}/password" style="display:flex;gap:.4rem;margin-top:.4rem">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <input type="password" name="password" placeholder="Новый пароль" autocomplete="new-password" required>
-      <button type="submit">Сбросить пароль</button>
-    </form>
+    <div class="user-actions">
+      <form method="post" action="/users/{{ u.id }}/active" class="user-block-form">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="active" value="{{ 0 if u.is_active else 1 }}">
+        <button type="button" class="danger"
+          data-confirm="{{ ('Разблокировать' if not u.is_active else 'Заблокировать') ~ ' ' ~ u.username }}?"
+          onclick="if(confirm(this.dataset.confirm)) this.form.submit()">
+          {{ 'Разблокировать' if not u.is_active else 'Заблокировать' }}</button>
+      </form>
+      <form method="post" action="/users/{{ u.id }}/password" class="user-pass-form">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="password" name="password" placeholder="Новый пароль" autocomplete="new-password" required>
+        <button type="submit">Сбросить пароль</button>
+      </form>
+    </div>
   </td>
 </tr>
 {% endfor %}

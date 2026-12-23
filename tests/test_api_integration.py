@@ -245,6 +245,69 @@ def test_finished_relaunches_next_room_busy_job(client, monkeypatch):
     assert len(pushes) == 1
 
 
+def test_failed_join_relaunches_next_room_busy_job(client, monkeypatch):
+    """Неудачный вход (не room_busy) освобождает комнату: соседняя встреча,
+    погашенная room_busy, пока этот launch ждал входа, возвращается в запуск."""
+    now = dt.datetime.now(dt.timezone.utc)
+    first = client.post("/api/jobs", json={
+        "meeting_id": "9814832371",
+        "topic": "Первая",
+        "start_at": (now - dt.timedelta(minutes=30)).isoformat(),
+    }).json()["id"]
+    second = client.post("/api/jobs", json={
+        "meeting_id": "9814832371",
+        "topic": "Вторая",
+        "start_at": (now - dt.timedelta(minutes=1)).isoformat(),
+    }).json()["id"]
+    assert client.post(f"/api/jobs/{first}/status",
+                       json={"status": "launching"}).status_code == 200
+    assert client.post(f"/api/jobs/{second}/status", json={
+        "status": "failed", "fail_reason": "room_busy",
+    }).status_code == 200
+    pushes = []
+    monkeypatch.setattr("mnema.core.jobs_launch._queue_push",
+                        lambda key, payload: pushes.append((key, payload)) or True)
+    assert client.post(f"/api/jobs/{first}/status", json={
+        "status": "failed", "fail_reason": "not_started",
+    }).status_code == 200
+    got = client.get(f"/api/jobs/{second}").json()
+    assert got["status"] == "launching"
+    assert got["fail_reason"] is None
+    assert any(e["event"] == "room_busy_retry" for e in got["events"])
+    assert len(pushes) == 1
+
+
+def test_room_busy_failure_does_not_relaunch(client, monkeypatch):
+    """Сбой с room_busy не перезапускает соседей: комнату занимает другая
+    запись, эта задача комнату не освобождала."""
+    now = dt.datetime.now(dt.timezone.utc)
+    first = client.post("/api/jobs", json={
+        "meeting_id": "9814832372",
+        "topic": "Первая",
+        "start_at": (now - dt.timedelta(minutes=30)).isoformat(),
+    }).json()["id"]
+    second = client.post("/api/jobs", json={
+        "meeting_id": "9814832372",
+        "topic": "Вторая",
+        "start_at": (now - dt.timedelta(minutes=1)).isoformat(),
+    }).json()["id"]
+    assert client.post(f"/api/jobs/{first}/status",
+                       json={"status": "launching"}).status_code == 200
+    assert client.post(f"/api/jobs/{second}/status", json={
+        "status": "failed", "fail_reason": "room_busy",
+    }).status_code == 200
+    pushes = []
+    monkeypatch.setattr("mnema.core.jobs_launch._queue_push",
+                        lambda key, payload: pushes.append((key, payload)) or True)
+    assert client.post(f"/api/jobs/{first}/status", json={
+        "status": "failed", "fail_reason": "room_busy",
+    }).status_code == 200
+    got = client.get(f"/api/jobs/{second}").json()
+    assert got["status"] == "failed"
+    assert got["fail_reason"] == "room_busy"
+    assert pushes == []
+
+
 def test_finished_already_processing_requeues(client, monkeypatch):
     """Повторный finished не должен навсегда оставлять job без задачи."""
     jid = client.post("/api/jobs", json={"meeting_id": "9814832998"}).json()["id"]

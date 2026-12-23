@@ -350,6 +350,35 @@ def test_planned_boundaries_kill_switch(env, monkeypatch):
     assert sp.planned_boundaries(job, segs) == []
 
 
+def test_planned_boundaries_accepts_retried_failed_job(env):
+    """Перезапущенная после освобождения комнаты встреча могла снова упасть
+    с другим fail_reason: её слот покрыт записью родителя — границу и тему
+    из расписания не теряем (событие room_busy_retry)."""
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, Segment, SessionEvent
+
+    parent = _mk_job(topic="Первая", started_ts=START)
+    retried = _mk_job(topic="Вторая", status="failed",
+                      fail_reason="not_started",
+                      start_at=START + dt.timedelta(minutes=30),
+                      end_at=START + dt.timedelta(minutes=60))
+    other = _mk_job(topic="Третья", status="failed",
+                    fail_reason="join_timeout",
+                    start_at=START + dt.timedelta(minutes=90),
+                    end_at=START + dt.timedelta(minutes=120))
+    with get_session() as s:
+        s.add(SessionEvent(job_id=retried, event="room_busy_retry",
+                           detail="комната освободилась после встречи"))
+        s.commit()
+    _mk_segments(parent, count=80, step=120.0, gaps=(1800.0, 5400.0))
+    with get_session() as s:
+        job = s.get(Job, parent)
+        segs = list(s.scalars(select(Segment).where(Segment.job_id == parent)))
+    planned = sp.planned_boundaries(job, segs)
+    assert [b["planned_job_id"] for b in planned] == [retried]
+
+
 def test_should_try_split_allows_plan_without_llm(env, monkeypatch):
     from mnema.core import split as sp
     from mnema.core.db import get_session

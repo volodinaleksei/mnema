@@ -359,6 +359,13 @@ split'у; `ROOM_HOLD_GRACE_MIN=0` выключает удержание.
 нет.
 Ответ: `{"ok": true, "status": "..."}`
 
+При переходе в `failed` с `fail_reason != "room_busy"` (бот дошёл до входа,
+но не попал в сессию — комнату он не занимает) API так же, как `/finished`,
+возвращает в расписание ближайшую погашенную `room_busy` встречу той же
+комнаты в узком окне `now - ROOM_HOLD_GRACE_MIN .. now +
+ROOM_HOLD_LOOKAHEAD_MIN` (событие `room_busy_retry`); ошибки релонча статус
+не меняют.
+
 ### `POST /api/jobs/{jid}/finished`
 
 Сообщение web-bot о завершении записи. Тело:
@@ -377,11 +384,14 @@ split'у; `ROOM_HOLD_GRACE_MIN=0` выключает удержание.
 Регистрирует `audio_files` (dedup по kind), переводит job в `processing` и
 ставит в очередь ASR-оркестрацию. `end_reason` необязателен (web-bot передаёт
 `meeting_ended`, `silent_leave`, `manual_leave`, ... для диагностики).
-После освобождения комнаты API возвращает в расписание ближайшую встречу того
-же `zoom_meeting_id` со статусом `failed(room_busy)` в окне
-`now - ROOM_HOLD_GRACE_MIN .. now + ROOM_HOLD_LOOKAHEAD_MIN`, переводит её
+После освобождения комнаты API возвращает в расписание ближайшую к текущему
+моменту встречу того же `zoom_meeting_id` со статусом `failed(room_busy)`:
+сначала ещё не начавшуюся (`start_at >= now`), иначе последнюю просроченную,
+в окне `start_at записи .. now + ROOM_HOLD_LOOKAHEAD_MIN`, переводит её
 `failed -> scheduled` (событие `room_busy_retry`) и сразу ставит запуск — так
-следующий созвон запускается по расписанию даже после `End meeting for all`.
+следующий созвон запускается по расписанию даже после `End meeting for all`,
+а слот, перекрытый затянувшейся записью, не теряется (окно `now - grace`
+не отсекает такие просроченные слоты).
 Идемпотентен: повторный пост (retry по сети,
 salvage ubitogo web-bot) не даёт 409 — файлы перезаписываются по метаданным,
 ответ `{"ok": true, "already": true}` без повторного transition. Если job уже

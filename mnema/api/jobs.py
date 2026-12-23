@@ -223,6 +223,24 @@ def api_job_status(jid: int, body: StatusIn):
         # важно получить его сразу, пока контекст встречи ещё свежий.
         from ..core.notify import NotifyService
         NotifyService().dispatch_pending_async(limit=5)
+        # Неудачный вход (не room_busy) означает, что бот в сессию не попал и
+        # комнату не занимает. Пока этот launch ждал входа, могла погаситься
+        # room_busy следующая встреча той же комнаты — возвращаем её в запуск
+        # (узкое окно: каскад перезапусков не должен уходить в старые слоты).
+        if (body.fail_reason or "") != "room_busy":
+            try:
+                from ..core.room_hold import relaunch_room_busy_after_finished
+                relaunched = relaunch_room_busy_after_finished(
+                    jid, end_reason=body.fail_reason)
+                if relaunched is not None:
+                    import logging
+                    logging.getLogger(__name__).info(
+                        "failed #%s (%s): relaunched room_busy job #%s",
+                        jid, body.fail_reason, relaunched)
+            except Exception:  # noqa: BLE001 — статус уже записан
+                import logging
+                logging.getLogger(__name__).exception(
+                    "failed #%s: room_busy relaunch failed", jid)
     return {"ok": True, "status": body.status}
 
 
@@ -315,7 +333,7 @@ def api_job_finished(jid: int, body: FinishedIn):
     try:
         from ..core.room_hold import relaunch_room_busy_after_finished
         relaunched = relaunch_room_busy_after_finished(
-            jid, end_reason=body.end_reason)
+            jid, end_reason=body.end_reason, include_stale=True)
         if relaunched is not None:
             import logging
             logging.getLogger(__name__).info(

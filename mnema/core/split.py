@@ -28,7 +28,7 @@ from sqlalchemy import select, update
 from . import settings
 from .db import get_session
 from .fmt import fmt_ts as _fmt  # noqa: E402  (общий форматтер, core/fmt.py)
-from .models import AudioFile, Job, Segment
+from .models import AudioFile, Job, Segment, SessionEvent
 
 
 def split_enabled() -> bool:
@@ -248,12 +248,24 @@ def planned_boundaries(job, segs: list) -> list[dict]:
             Job.start_at >= anchor,
             Job.start_at <= rec_end,
         ).order_by(Job.start_at, Job.id)).all()
+        # Встреча, погашенная room_busy и перезапущенная после освобождения
+        # комнаты (relaunch после /finished или неудачного входа), могла
+        # снова упасть уже с другим fail_reason: её слот всё равно покрыт
+        # записью родителя — повторная неудача перезапуска не должна
+        # терять границу и тему из расписания.
+        retried: set[int] = set()
+        failed_ids = [r.id for r in rows if r.status == "failed"]
+        if failed_ids:
+            retried = set(s.scalars(select(SessionEvent.job_id).where(
+                SessionEvent.event == "room_busy_retry",
+                SessionEvent.job_id.in_(failed_ids))).all())
     candidates: list[dict] = []
     for row in rows:
         if row.status == "scheduled":
             pass
         elif (row.status == "failed"
-              and row.fail_reason in ("room_busy", "launch_missed")):
+              and (row.fail_reason in ("room_busy", "launch_missed")
+                   or row.id in retried)):
             pass
         else:
             continue

@@ -201,3 +201,78 @@ def test_relaunch_disabled_when_grace_zero(env, monkeypatch):
     monkeypatch.setenv("ROOM_HOLD_GRACE_MIN", "0")
     assert relaunch_room_busy_after_finished(
         current, now=START + dt.timedelta(minutes=32)) is None
+
+
+def test_relaunch_prefers_upcoming_over_stale(env, monkeypatch):
+    """Из нескольких погашенных room_busy берём ближайшую к текущему моменту:
+    ещё не начавшаяся (prejoin уже погасили, встреча вот-вот начнётся)
+    важнее просроченной."""
+    from mnema.core import jobs_launch
+    from mnema.core.room_hold import relaunch_room_busy_after_finished
+    pushes = []
+    monkeypatch.setattr(jobs_launch, "_queue_push",
+                        lambda key, payload: pushes.append((key, payload)) or True)
+    now = dt.datetime.now(dt.timezone.utc)
+    current = _mk_job(topic="Текущая", status="processing",
+                      start_at=now - dt.timedelta(hours=2))
+    stale = _mk_job(topic="Просроченная", status="failed",
+                    fail_reason="room_busy",
+                    start_at=now - dt.timedelta(minutes=10))
+    upcoming = _mk_job(topic="Скоро", status="failed",
+                       fail_reason="room_busy",
+                       start_at=now + dt.timedelta(minutes=5))
+    got = relaunch_room_busy_after_finished(current, now=now)
+    assert got == upcoming
+    assert got != stale
+
+
+def test_relaunch_picks_latest_stale_candidate(env, monkeypatch):
+    """Просроченные погашенные встречи: берём последнюю (ближайшую к now) —
+    именно её хост может вот-вот запустить в освободившейся комнате."""
+    from mnema.core import jobs_launch
+    from mnema.core.room_hold import relaunch_room_busy_after_finished
+    pushes = []
+    monkeypatch.setattr(jobs_launch, "_queue_push",
+                        lambda key, payload: pushes.append((key, payload)) or True)
+    now = dt.datetime.now(dt.timezone.utc)
+    current = _mk_job(topic="Текущая", status="processing",
+                      start_at=now - dt.timedelta(hours=2))
+    _mk_job(topic="Старая", status="failed", fail_reason="room_busy",
+            start_at=now - dt.timedelta(minutes=12))
+    latest = _mk_job(topic="Свежая", status="failed", fail_reason="room_busy",
+                     start_at=now - dt.timedelta(minutes=3))
+    got = relaunch_room_busy_after_finished(current, now=now)
+    assert got == latest
+
+
+def test_relaunch_include_stale_covers_slot_overrun(env, monkeypatch):
+    """Затянувшаяся запись перекрыла слот следующей встречи надолго:
+    /finished (include_stale) возвращает её в запуск, хотя окно grace
+    (now - 15 мин) такой слот уже не покрывает."""
+    from mnema.core import jobs_launch
+    from mnema.core.room_hold import relaunch_room_busy_after_finished
+    pushes = []
+    monkeypatch.setattr(jobs_launch, "_queue_push",
+                        lambda key, payload: pushes.append((key, payload)) or True)
+    now = dt.datetime.now(dt.timezone.utc)
+    current = _mk_job(topic="Текущая", status="processing",
+                      start_at=now - dt.timedelta(minutes=70))
+    stale = _mk_job(topic="Перекрытая", status="failed",
+                    fail_reason="room_busy",
+                    start_at=now - dt.timedelta(minutes=40))
+    assert relaunch_room_busy_after_finished(current, now=now) is None
+    assert relaunch_room_busy_after_finished(
+        current, now=now, include_stale=True) == stale
+
+
+def test_relaunch_include_stale_requires_after_anchor(env, monkeypatch):
+    """Встречи, запланированные раньше текущей, не перезапускаются даже
+    с include_stale: это не «следующая встреча комнаты»."""
+    from mnema.core.room_hold import relaunch_room_busy_after_finished
+    now = dt.datetime.now(dt.timezone.utc)
+    current = _mk_job(topic="Текущая", status="processing",
+                      start_at=now - dt.timedelta(minutes=30))
+    _mk_job(topic="До текущей", status="failed", fail_reason="room_busy",
+            start_at=now - dt.timedelta(minutes=40))
+    assert relaunch_room_busy_after_finished(
+        current, now=now, include_stale=True) is None

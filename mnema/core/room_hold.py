@@ -96,15 +96,29 @@ def next_room_meeting(job_id: int, now: dt.datetime | None = None) -> dict | Non
 
 def relaunch_room_busy_after_finished(
         job_id: int, *, now: dt.datetime | None = None,
-        end_reason: str | None = None) -> int | None:
+        end_reason: str | None = None,
+        include_stale: bool = False) -> int | None:
     """Вернуть в расписание следующую встречу, погашенную room_busy.
 
-    Вызывается после /finished, когда запись освободила комнату (в т.ч.
-    ведущий нажал End meeting for all): следующая встреча той же комнаты
-    могла уже получить failed(room_busy) на prejoin, пока бот был в старой.
-    Берём ближайшую такую встречу в окне [now - grace, now + lookahead],
-    переводим failed(room_busy) -> scheduled и сразу ставим запуск
-    (schedule_job_for сам сделает immediate push, т.к. prejoin уже прошёл).
+    Вызывается после освобождения комнаты: /finished (запись завершилась) и
+    /status failed (бот так и не вошёл — сессию он не занимает). Следующая
+    встреча той же комнаты могла быть погашена room_busy, пока шла
+    предыдущая запись или пока этот launch ждал входа.
+
+    Окно кандидатов:
+      - include_stale=False (неудачный вход): [now - grace, now + lookahead]
+        — каскад перезапусков ограничен недавними слотами;
+      - include_stale=True (/finished): (start_at текущего job,
+        now + lookahead] — затянувшаяся запись могла перекрыть слот
+        следующей встречи на минуты и часы, окно now - grace такой слот
+        терял: встреча оставалась failed(room_busy) и не записывалась.
+
+    Из нескольких кандидатов берём ближайший к текущему моменту: сначала
+    ещё не начавшуюся (start_at >= now, ближайшую — её prejoin уже погасили,
+    а встреча вот-вот начнётся), иначе последнюю просроченную — именно её
+    хост может вот-вот запустить в освободившейся комнате. Переводим
+    failed(room_busy) -> scheduled и сразу ставим запуск (schedule_job_for
+    сам сделает immediate push, т.к. prejoin уже прошёл).
     """
     grace_min = room_hold_grace_min()
     if grace_min <= 0:
@@ -118,7 +132,6 @@ def relaunch_room_busy_after_finished(
         mid = (current.zoom_meeting_id or "").strip()
         if not mid:
             return None
-        lower = now - dt.timedelta(minutes=grace_min)
         upper = now + dt.timedelta(minutes=lookahead_min)
         conds = [
             Job.zoom_meeting_id == mid,
@@ -128,17 +141,20 @@ def relaunch_room_busy_after_finished(
             Job.status == "failed",
             Job.fail_reason == "room_busy",
             Job.start_at.is_not(None),
-            Job.start_at >= lower,
             Job.start_at <= upper,
         ]
+        if not include_stale:
+            conds.append(
+                Job.start_at >= now - dt.timedelta(minutes=grace_min))
         anchor = _as_utc(current.start_at)
         if anchor is not None:
             conds.append(Job.start_at > anchor)
-        row = s.scalars(select(Job).where(*conds)
-                        .order_by(Job.start_at, Job.id).limit(1)).first()
-        if row is None:
+        rows = s.scalars(select(Job).where(*conds)
+                         .order_by(Job.start_at, Job.id)).all()
+        if not rows:
             return None
-        cand_id = row.id
+        cand_id = next((r.id for r in rows if _as_utc(r.start_at) >= now),
+                       rows[-1].id)
     from .pipeline import TransitionRace, transition
     try:
         transition(cand_id, "scheduled", event=None)

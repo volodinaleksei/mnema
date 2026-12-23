@@ -1,0 +1,25 @@
+# Шаблон конфигурации CLIProxyAPI для sidecar-сервиса `llm-proxy`
+# (профиль compose `llm-oauth`). Это НЕ готовый config.yaml: при старте
+# scripts/llm-proxy-entrypoint.sh подставляет вместо __LLM_API_KEY__ значение
+# LLM_API_KEY из .env (пусто -> mnema-local) и пишет /tmp/config.yaml.
+# Клиентский ключ действует только внутри docker-сети (порт 8317 опубликован
+# на 127.0.0.1 для отладки).
+config-version: 8
+
+server:
+  host: "0.0.0.0"
+  port: 8317
+
+access:
+  api-keys:
+    - "__LLM_API_KEY__"
+
+oauth:
+  # Токены ChatGPT/Codex сохраняются в volume llm-proxy-auth — переживают
+  # пересоздание контейнера. Логин: -codex-device-login (см. docs/DEV-NOTES.md).
+  auth-dir: "/tmp/.cli-proxy-api"
+
+observability:
+  logs:
+    debug: false
+    request-log: false

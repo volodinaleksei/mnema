@@ -172,6 +172,20 @@ REGISTRY: tuple[Block, ...] = (
         Key("RECORD_CPUS", DEFAULTED, "4",
             readers="docker-compose", when="потолок CPU web-bot-контейнера",
             if_empty="4"),
+        Key("LLM_PROXY_MEM_LIMIT", DEFAULTED, "512m",
+            readers="docker-compose",
+            when="потолок памяти sidecar llm-proxy (профиль llm-oauth)",
+            if_empty="512m (compose `${LLM_PROXY_MEM_LIMIT:-512m}`; 0 снимает лимит)"),
+        Key("LLM_PROXY_CPUS", DEFAULTED, "1",
+            readers="docker-compose", when="потолок CPU sidecar llm-proxy",
+            if_empty="1"),
+        Key("LLM_PROXY_PUBLISH_BIND", DEFAULTED, "127.0.0.1:",
+            readers="docker-compose", when="публикация порта 8317 sidecar llm-proxy",
+            if_empty="127.0.0.1 и когда ключ не задан, и когда значение явно "
+                     "пустое (compose: `${LLM_PROXY_PUBLISH_BIND:-127.0.0.1:}`)",
+            comment="как API_PUBLISH_BIND: 127.0.0.1: — только локально/через "
+                    "ssh-туннель; для внешнего доступа задайте 0.0.0.0: или "
+                    "конкретный IP и обязательно свой LLM_API_KEY"),
         Key("ALEMBIC_UPGRADE_ON_START", DEFAULTED, "0",
             readers="api (main)", when="миграции при старте api",
             if_empty="0 (выключено); docker-compose для api передаёт 1"),

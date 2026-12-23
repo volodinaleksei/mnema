@@ -235,6 +235,38 @@ services:
     logging: *default-logging
     restart: unless-stopped
 
+  llm-proxy:
+    # Опциональный sidecar (профиль llm-oauth): CLIProxyAPI делает OAuth-логин
+    # в ChatGPT/Codex (device code) и отдаёт OpenAI-совместимый
+    # /v1/chat/completions, который понимает mnema/core/llm_client.py.
+    # По умолчанию НЕ стартует: docker compose --profile llm-oauth up -d llm-proxy
+    # Настройка Mnema: LLM_BASE_URL=http://llm-proxy:8317/v1, LLM_API_KEY=<ключ>,
+    # LLM_MODEL=<модель из /v1/models>, см. docs/DEV-NOTES.md.
+    image: eceasy/cli-proxy-api:latest@sha256:cc04dd9b0833ab67d6648d460adf6d8d8258aba7f13f86bf28df6e20bfa81417
+    profiles: ["llm-oauth"]
+    # непривилегированный uid, как у остальных контейнеров (mnema = 10001)
+    user: "10001:10001"
+    entrypoint: ["/bin/sh", "/usr/local/bin/llm-proxy-entrypoint.sh"]
+    environment:
+      - TZ=Europe/Moscow
+      - HOME=/tmp
+      # тот же ключ, что получит api/worker из .env; пусто -> mnema-local
+      - LLM_API_KEY=${LLM_API_KEY:-}
+    volumes:
+      - ./config/llm-proxy.yaml:/CLIProxyAPI/config.template.yaml:ro
+      - ./scripts/llm-proxy-entrypoint.sh:/usr/local/bin/llm-proxy-entrypoint.sh:ro
+      # volume на /tmp (1777 в образе): там и config.yaml, и токены
+      # ChatGPT/Codex (.cli-proxy-api) — не в git и переживают пересоздание
+      - llm-proxy-auth:/tmp
+    ports:
+      # по умолчанию только loopback (отладка/список моделей); для внешнего
+      # доступа — LLM_PROXY_PUBLISH_BIND=0.0.0.0: и свой LLM_API_KEY
+      - "${LLM_PROXY_PUBLISH_BIND:-127.0.0.1:}8317:8317"
+    mem_limit: ${LLM_PROXY_MEM_LIMIT:-512m}
+    cpus: ${LLM_PROXY_CPUS:-1}
+    logging: *default-logging
+    restart: unless-stopped
+
   redis:
     # Пин по digest (аудит 12.2026: тег redis:7 был плавающим — единственное
     # место supply-chain-политики без закрепления). При СМЕНЕ дайджеста
@@ -274,3 +306,4 @@ volumes:
   data:
   redis-data:
   hf-cache:
+  llm-proxy-auth:

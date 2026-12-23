@@ -659,6 +659,41 @@ split по расписанию. Два края, закрытых правко�
 
 ---
 
+## LLM через ChatGPT/Codex OAuth (sidecar `llm-proxy`, 12.2026)
+
+- Зачем: `llm_client.py` умеет только OpenAI-совместимый
+  `/v1/chat/completions`; ChatGPT по OAuth отдаёт недокументированный
+  Responses API (`https://chatgpt.com/backend-api/codex/responses`, SSE,
+  `ChatGPT-Account-Id`, OAuth-клиент Codex CLI). Вместо правки транспорта в
+  коде рядом поднимается опциональный sidecar **CLIProxyAPI**
+  (`eceasy/cli-proxy-api`, digest закреплён в `docker-compose.yml`), который
+  делает OAuth-логин и конвертирует протоколы.
+- В `docker-compose.yml`: сервис `llm-proxy` с `profiles: ["llm-oauth"]`
+  (обычный `up` его не запускает), `user: 10001:10001`, `HOME=/tmp`,
+  порт 8317 на `127.0.0.1` (`LLM_PROXY_PUBLISH_BIND`), ресурсы
+  `LLM_PROXY_MEM_LIMIT`/`LLM_PROXY_CPUS` (ключи в `registry.py`),
+  volume `llm-proxy-auth:/tmp` (там рендерятся `/tmp/config.yaml` и
+  `/tmp/.cli-proxy-api` с токенами). Конфиг-шаблон
+  `config/llm-proxy.yaml` (`auth-dir: /tmp/.cli-proxy-api`,
+  маркер `__LLM_API_KEY__`), рендер — `scripts/llm-proxy-entrypoint.sh`
+  (берёт `LLM_API_KEY` из env, пусто → `mnema-local`, затем `exec "$@"`).
+- Настройка Mnema — только существующие env: `LLM_BASE_URL=http://llm-proxy:8317/v1`,
+  `LLM_API_KEY` (= ключ прокси), `LLM_MODEL` (из `/v1/models` после логина),
+  опционально `LLM_MODEL_ALLOWLIST`. Логин: `docker compose --profile
+  llm-oauth up -d llm-proxy`, затем
+  `docker compose --profile llm-oauth exec llm-proxy /CLIProxyAPI/CLIProxyAPI -config /tmp/config.yaml -codex-device-login`
+  (device code — работает на headless-сервере без проброса 1455).
+  Смена `LLM_API_KEY` требует `--force-recreate llm-proxy` (конфиг из шаблона).
+- Проверка: `curl -H "Authorization: Bearer mnema-local" http://127.0.0.1:8317/v1/models`
+  и `curl -s localhost:8000/api/capabilities`; `_ollama_base()` получит 404
+  на `/api/tags` и корректно выключит Ollama-ветку. На сервере деплой
+  (`deploy-gpu.sh`) пересоздаёт только `api worker web-bot` — `llm-proxy`
+  поднимается/обновляется вручную с `-f docker-compose.yml -f
+  docker-compose.gpu.yml --profile llm-oauth` (и `-f docker-compose.override.yml`,
+  если он есть). Учётки и токены — вне git; риск: эндпоинт неофициальный,
+  подписка ChatGPT не для сторонних приложений; тесты —
+  `tests/test_llm_proxy.py` (+ `test_registry.py` для compose-ключей).
+
 # Правила агента (полный текст из `.kilocode/rules/`)
 
 Источник — `.kilocode/rules/*.md` (каталог в `.gitignore` и автоматически не

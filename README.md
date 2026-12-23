@@ -317,6 +317,33 @@ Capabilities (деградация без внешних сервисов):
   отправляется (fail-closed) — открытый AUTH разрешается явно
   `SMTP_ALLOW_PLAINTEXT=1`.
 
+## LLM через ChatGPT/Codex OAuth (опционально)
+
+Mnema общается с LLM только по OpenAI-совместимому `/v1/chat/completions`
+(`LLM_BASE_URL`). Подписку ChatGPT можно подключить через опциональный
+sidecar `llm-proxy` (профиль compose `llm-oauth`, образ CLIProxyAPI): он
+делает OAuth-логин Codex/ChatGPT, хранит и обновляет токены и переводит
+ChatGPT Responses API в chat completions.
+
+1. В `.env`: `LLM_API_KEY=mnema-local` (или свой ключ) — он же станет
+   клиентским ключом прокси; порт 8317 по умолчанию слушается только на
+   `127.0.0.1`.
+2. `docker compose --profile llm-oauth up -d llm-proxy`
+3. Логин по device-code (печатает URL и код; токены — в volume
+   `llm-proxy-auth`):
+   `docker compose --profile llm-oauth exec llm-proxy /CLIProxyAPI/CLIProxyAPI -config /tmp/config.yaml -codex-device-login`
+4. Список моделей: `curl -H "Authorization: Bearer mnema-local" http://127.0.0.1:8317/v1/models`
+5. В `.env` или `/settings`: `LLM_BASE_URL=http://llm-proxy:8317/v1`,
+   `LLM_MODEL=<модель из списка>`; пересоздать api/worker:
+   `docker compose up -d --force-recreate api worker`.
+6. Проверка: `curl -s localhost:8000/api/capabilities`.
+
+Профиль `llm-oauth` не стартует при обычном `docker compose up -d`; на
+сервере для него используйте те же `-f` и `--profile llm-oauth`. При смене
+`LLM_API_KEY` пересоздайте `llm-proxy` (конфиг рендерится из шаблона при
+старте). Эндпоинт ChatGPT/Codex недокументирован, а подписка не предназначена
+для сторонних приложений: лимиты и блокировки — на стороне OpenAI.
+
 ## Загрузка архивных записей
 
 На вкладке «Встречи» — загрузка видео/аудиофайла прошедшей встречи

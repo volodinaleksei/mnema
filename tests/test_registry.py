@@ -10,9 +10,11 @@ from mnema.core import registry
 ROOT = Path(__file__).resolve().parents[1]
 
 _COMPOSE_INTERP = re.compile(r"^\$\{([A-Z][A-Z0-9_]*):-([^}]*)\}$")
-_MEM_LIMIT_KEYS = ("API_MEM_LIMIT", "WORKER_MEM_LIMIT", "RECORD_MEM_LIMIT")
-_CPU_KEYS = ("API_CPUS", "WORKER_CPUS", "RECORD_CPUS")
-_PUBLISH_BIND_KEYS = ("API_PUBLISH_BIND", "VNC_PUBLISH_BIND")
+_MEM_LIMIT_KEYS = ("API_MEM_LIMIT", "WORKER_MEM_LIMIT", "RECORD_MEM_LIMIT",
+                   "LLM_PROXY_MEM_LIMIT")
+_CPU_KEYS = ("API_CPUS", "WORKER_CPUS", "RECORD_CPUS", "LLM_PROXY_CPUS")
+_PUBLISH_BIND_KEYS = ("API_PUBLISH_BIND", "VNC_PUBLISH_BIND",
+                      "LLM_PROXY_PUBLISH_BIND")
 
 
 def _compose_text() -> str:
@@ -39,7 +41,7 @@ def _compose_resource_defaults() -> dict[str, str]:
 
 def _compose_publish_bind_defaults() -> dict[str, str]:
     return dict(re.findall(
-        r"\$\{(API_PUBLISH_BIND|VNC_PUBLISH_BIND):-([^}]*)\}",
+        r"\$\{((?:API|VNC|LLM_PROXY)_PUBLISH_BIND):-([^}]*)\}",
         _compose_text()))
 
 

@@ -1060,7 +1060,9 @@ jobs_with_turns/diar_failed_jobs), `current_embedding_model`. Также дос�
 
 `calibration` (предложение порогов по эталонам: EER, t_confirm, t_hint) —
 тяжёлый попарный расчёт, поэтому выполняется только по явному запросу
-`?calibration=1`; без него поля `calibration` в ответе нет.
+`?calibration=1`; без него поля `calibration` в ответе нет. Повторные
+`?calibration=1` в окне 15 с троттлятся: вместо пересчёта возвращается
+`{"skipped": "частые запросы калибровки: повторите через 15 с"}`.
 
 ### `POST /api/voice-profiles/repair`
 

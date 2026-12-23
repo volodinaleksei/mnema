@@ -714,10 +714,16 @@ split по расписанию. Два края, закрытых правко�
 - **Калибровка порогов — по требованию.** `collect_diagnostics()` по умолчанию
   без `calibration` (попарный cosine O(n²) — тяжёлый расчёт); страница
   «Реестр голосов» считает её кнопкой через `GET /api/voice-diagnostics?calibration=1`.
-  CLI `python -m mnema.core.voice_diagnostics` считает калибровку всегда.
+  Повторные `?calibration=1` в окне 15 с получают `skipped` вместо пересчёта
+  (троттлинг по образцу `/api/capabilities?force=1`). CLI
+  `python -m mnema.core.voice_diagnostics` считает калибровку всегда.
+- Мелочи раунда: `run_repair_profiles` ставит rematch отложенных уточнений
+  (`_enqueue_rematch_pending`) только когда был хоть один кандидат на ремонт
+  (`ids` непустой) — раньше задача ставилась всегда; хелпер
+  `profile_has_repair_sources` удалён (заменён на `profile_repair_source_keys`).
 - Тесты: `tests/test_voice_improvements.py` (ремонт/дебаунс/снимок источников,
   kill-switch), `tests/test_diarize_fallback.py` (граница 14/15 участников),
-  `tests/test_voices_registry.py` (ленивая калибровка в эндпоинте).
+  `tests/test_voices_registry.py` (ленивая калибровка и её троттлинг в эндпоинте).
 
 # Правила агента (полный текст из `.kilocode/rules/`)
 

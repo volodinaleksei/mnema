@@ -270,12 +270,6 @@ def profile_repair_source_keys(s, v: VoiceProfile) -> list[str]:
     return sorted(keys)
 
 
-def profile_has_repair_sources(s, v: VoiceProfile) -> bool:
-    """Есть ли из чего реально пересобирать эталон (см.
-    profile_repair_source_keys)."""
-    return bool(profile_repair_source_keys(s, v))
-
-
 def request_profile_repair(force: bool = False) -> bool:
     """Maintenance: поставить repair, если есть несовместимые/пустые эталоны.
 

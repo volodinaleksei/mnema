@@ -4,6 +4,8 @@ from __future__ import annotations
 import datetime as dt
 import os
 import secrets
+import threading
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
@@ -42,12 +44,32 @@ def api_profiles():
         return out
 
 
+_VOICE_CALIB_MIN_INTERVAL_S = 15.0
+_voice_calib_lock = threading.Lock()
+_voice_calib_last_ts = [0.0]
+
+
 @router.get("/api/voice-diagnostics")
 def api_voice_diagnostics(calibration: bool = False):
     """Сводка распознавания голосов: профили, сегменты, уточнения,
-    диаризация. Калибровка порогов (тяжёлый расчёт) — только с ?calibration=1."""
+    диаризация. Калибровка порогов (тяжёлый попарный расчёт) — только с
+    ?calibration=1; между расчётами пауза _VOICE_CALIB_MIN_INTERVAL_S (как у
+    /api/capabilities?force=1), частые вызовы получают skipped вместо нового
+    расчёта."""
     from ..core.voice_diagnostics import collect_diagnostics
-    return collect_diagnostics(include_calibration=calibration)
+    throttled = False
+    if calibration:
+        with _voice_calib_lock:
+            now = time.monotonic()
+            if now - _voice_calib_last_ts[0] < _VOICE_CALIB_MIN_INTERVAL_S:
+                throttled = True  # вместо пересчёта — skipped-ответ
+            else:
+                _voice_calib_last_ts[0] = now
+    out = collect_diagnostics(include_calibration=calibration and not throttled)
+    if throttled:
+        out["calibration"] = {"skipped":
+                              "частые запросы калибровки: повторите через 15 с"}
+    return out
 
 
 def _queue_task(func_name: str) -> dict:

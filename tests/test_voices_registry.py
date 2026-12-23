@@ -562,7 +562,13 @@ def test_delete_profile_clears_review_references(client):
 
 
 # ---- P0.3/P0.4: диагностика, ремонт, rematch, гость ---------------------------
+def _reset_calibration_throttle():
+    import mnema.api.voices as vm
+    vm._voice_calib_last_ts[0] = 0.0
+
+
 def test_voice_diagnostics_endpoint(client):
+    _reset_calibration_throttle()
     r = client.get("/api/voice-diagnostics")
     assert r.status_code == 200
     body = r.json()
@@ -574,6 +580,18 @@ def test_voice_diagnostics_endpoint(client):
     assert r2.status_code == 200
     cal = r2.json()["calibration"]
     assert cal["skipped"] and ">=2 профилей" in cal["skipped"]
+
+
+def test_voice_diagnostics_calibration_throttled(client):
+    """Повторный ?calibration=1 в окне 15 с получает skipped без пересчёта."""
+    _reset_calibration_throttle()
+    r1 = client.get("/api/voice-diagnostics?calibration=1")
+    assert r1.status_code == 200
+    r2 = client.get("/api/voice-diagnostics?calibration=1")
+    assert r2.status_code == 200
+    cal2 = r2.json()["calibration"]
+    assert cal2["skipped"] == "частые запросы калибровки: повторите через 15 с"
+    _reset_calibration_throttle()
 
 
 def test_repair_and_rematch_endpoints_queue_tasks(client, monkeypatch):

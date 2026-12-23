@@ -759,16 +759,20 @@ def run_repair_profiles() -> None:
 
     Лечит легаси 32-D/512-D после смены модели эмбеддингов; выполняется в
     worker (нужен pyannote + wav встреч). Ошибка одного профиля не роняет
-    остальные."""
+    остальные. Если после попытки эталон всё ещё несовместим, в match_stats
+    ложится снимок живых источников (repair_failed_keys): авто-repair больше
+    не ставит задачу для профиля, пока источники не изменятся."""
     settings.refresh_if_stale()
     from ..core.speaker import _embedding_backend, profile_needs_reembed
     if _embedding_backend() != "pyannote":
         return
-    from ..core.speaker_backfill import profile_has_repair_sources
+    from ..core.speaker_backfill import profile_repair_source_keys
     with get_session() as s:
-        ids = [v.id for v in s.scalars(select(VoiceProfile)).all()
-               if profile_needs_reembed(v)
-               and profile_has_repair_sources(s, v)]
+        rows = [(v.id, profile_repair_source_keys(s, v))
+                for v in s.scalars(select(VoiceProfile)).all()
+                if profile_needs_reembed(v)]
+    rows = [(pid, keys) for pid, keys in rows if keys]
+    ids = [pid for pid, _keys in rows]
     for pid in ids:
         try:
             run_reverify_profile(pid)
@@ -781,10 +785,14 @@ def run_repair_profiles() -> None:
                     VoiceProfile.id.in_(ids))).all():
                 stats = dict(v.match_stats or {})
                 stats["repair_attempt_ts"] = now
+                if profile_needs_reembed(v):
+                    # пересборка не дала совместимого эталона — фиксируем,
+                    # на каких источниках уже пытались
+                    stats["repair_failed_keys"] = profile_repair_source_keys(s, v)
                 v.match_stats = stats
             s.commit()
-    _enqueue_rematch_pending()
-    log.info("repair profiles: обработано %s/%s", len(ids), len(ids))
+        _enqueue_rematch_pending()
+    log.info("repair profiles: обработано %s", len(ids))
 
 
 def _cluster_source_key(job_id: int, cluster_label: str) -> str:

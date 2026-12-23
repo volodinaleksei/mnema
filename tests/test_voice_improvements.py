@@ -226,7 +226,9 @@ def test_enroll_enqueues_pending_rematch(db, monkeypatch):
 
 
 def test_run_repair_profiles_only_bad(db, monkeypatch):
-    _profile("Bad", embedding=[0.1] * 32)
+    sp = db / "sample_bad.wav"
+    sp.write_bytes(b"x")
+    _profile("Bad", embedding=[0.1] * 32, sample_paths=[str(sp)])
     _profile("Good", embedding=[0.1] * 256,
              match_stats={"embedding_model": "pyannote/wespeaker-voxceleb-resnet34-LM"})
     monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: "pyannote")
@@ -237,6 +239,31 @@ def test_run_repair_profiles_only_bad(db, monkeypatch):
     from mnema.worker.tasks import run_repair_profiles
     run_repair_profiles()
     assert len(done) == 1
+    from mnema.core.db import get_session
+    from mnema.core.models import VoiceProfile
+    with get_session() as s:
+        rows = {v.employee_name: v for v in
+                s.scalars(select(VoiceProfile)).all()}
+        # Bad: попытка не дала совместимого эталона — снимок источников зафиксирован
+        assert rows["Bad"].match_stats["repair_failed_keys"] == [f"path:{sp}"]
+        assert rows["Bad"].match_stats["repair_attempt_ts"]
+        # Good не тронут
+        assert "repair_failed_keys" not in (rows["Good"].match_stats or {})
+
+
+def test_run_repair_profiles_skips_profiles_without_live_sources(db, monkeypatch):
+    # легаси-вектор есть, но ни живых записей, ни подтверждённых кластеров —
+    # пересобирать не из чего: не трогаем (иначе repair зацикливается)
+    _profile("Gone", embedding=[0.1] * 32, sample_paths=["/nonexistent/x.wav"])
+    _profile("Fresh", embedding=[0.1] * 32)
+    monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: "pyannote")
+    done = []
+    monkeypatch.setattr("mnema.worker.tasks.run_reverify_profile",
+                        lambda pid: done.append(pid))
+    monkeypatch.setattr("mnema.worker.tasks._enqueue_rematch_pending", lambda: None)
+    from mnema.worker.tasks import run_repair_profiles
+    run_repair_profiles()
+    assert done == []
 
 
 # ---- P1.8: взвешенный центроид -------------------------------------------------
@@ -318,20 +345,68 @@ def test_enqueue_rematch_pending_respects_kill_switch(db, monkeypatch):
 
 
 def test_request_profile_repair_marks_and_debounces(db, monkeypatch):
-    _profile("Legacy", embedding=[0.1] * 32)
+    sp = db / "s.wav"
+    sp.write_bytes(b"x")
+    pid = _profile("Legacy", embedding=[0.1] * 32, sample_paths=[str(sp)])
     calls = []
     monkeypatch.setattr("mnema.core.queue.enqueue_job",
-                        lambda name, func, *a, **kw: calls.append((name, func, kw)))
+                        lambda name, func, *a, **kw: (calls.append((name, func, kw)) or "rq"))
     monkeypatch.delenv("VOICE_AUTO_REPAIR", raising=False)
     from mnema.core.speaker_backfill import request_profile_repair
     assert request_profile_repair() is True
     assert calls and calls[0][1] == "mnema.worker.tasks.run_repair_profiles"
+    from mnema.core.db import get_session
+    from mnema.core.models import VoiceProfile
+    with get_session() as s:
+        assert s.get(VoiceProfile, pid).match_stats["repair_requested_ts"]
     assert request_profile_repair() is False
     assert len(calls) == 1
 
 
+def test_request_profile_repair_no_mark_when_queue_unavailable(db, monkeypatch):
+    """При недоступной очереди метка не ставится и следующий тик повторит."""
+    sp = db / "s.wav"
+    sp.write_bytes(b"x")
+    pid = _profile("Legacy", embedding=[0.1] * 32, sample_paths=[str(sp)])
+    monkeypatch.setattr("mnema.core.queue.enqueue_job",
+                        lambda *a, **kw: None)
+    monkeypatch.delenv("VOICE_AUTO_REPAIR", raising=False)
+    from mnema.core.speaker_backfill import request_profile_repair
+    assert request_profile_repair() is False
+    from mnema.core.db import get_session
+    from mnema.core.models import VoiceProfile
+    with get_session() as s:
+        assert "repair_requested_ts" not in (s.get(VoiceProfile, pid).match_stats or {})
+    monkeypatch.setattr("mnema.core.queue.enqueue_job",
+                        lambda *a, **kw: "rq")
+    assert request_profile_repair() is True
+
+
+def test_request_profile_repair_stops_without_new_sources(db, monkeypatch):
+    """repair_failed_keys гасит авто-repair, пока живые источники не выросли."""
+    sp = db / "s.wav"
+    sp.write_bytes(b"x")
+    pid = _profile("Legacy", embedding=[0.1] * 32, sample_paths=[str(sp)],
+                   match_stats={"repair_failed_keys": [f"path:{sp}"]})
+    monkeypatch.delenv("VOICE_AUTO_REPAIR", raising=False)
+    monkeypatch.setattr("mnema.core.queue.enqueue_job", lambda *a, **kw: "rq")
+    from mnema.core.speaker_backfill import request_profile_repair
+    assert request_profile_repair() is False
+    sp2 = db / "s2.wav"
+    sp2.write_bytes(b"y")
+    from mnema.core.db import get_session
+    from mnema.core.models import VoiceProfile
+    with get_session() as s:
+        v = s.get(VoiceProfile, pid)
+        v.sample_paths = [str(sp), str(sp2)]
+        s.commit()
+    assert request_profile_repair() is True
+
+
 def test_request_profile_repair_kill_switch(db, monkeypatch):
-    _profile("Legacy", embedding=[0.1] * 32)
+    sp = db / "s.wav"
+    sp.write_bytes(b"x")
+    _profile("Legacy", embedding=[0.1] * 32, sample_paths=[str(sp)])
     calls = []
     monkeypatch.setattr("mnema.core.queue.enqueue_job",
                         lambda *a, **kw: calls.append(a))

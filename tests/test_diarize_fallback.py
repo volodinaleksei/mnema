@@ -246,8 +246,12 @@ def test_speaker_hint_for_attendees(monkeypatch):
     assert dz.speaker_hint_for([{"email": "a@x.ru"}]) is None
     assert dz.speaker_hint_for([
         {"email": "a@x.ru"}, {"email": "b@x.ru"}]) == {"max_speakers": 4}
+    # 14 участников -> потолок 16 ещё честный
+    fourteen = [{"email": f"u{i}@x.ru"} for i in range(14)]
+    assert dz.speaker_hint_for(fourteen) == {"max_speakers": 16}
+    # больше 14 — clamp стал бы ложной верхней границей: без подсказки
     many = [{"email": f"u{i}@x.ru"} for i in range(30)]
-    assert dz.speaker_hint_for(many) == {"max_speakers": 16}
+    assert dz.speaker_hint_for(many) is None
     monkeypatch.setenv("DIAR_ATTENDEES_HINT", "0")
     assert dz.speaker_hint_for([
         {"email": "a@x.ru"}, {"email": "b@x.ru"}]) is None

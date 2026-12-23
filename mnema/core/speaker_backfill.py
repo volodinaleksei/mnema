@@ -242,23 +242,50 @@ def rematch_job(job_id: int) -> None:
     return resume_after_reviews(job_id)
 
 
+def profile_repair_source_keys(s, v: VoiceProfile) -> list[str]:
+    """Ключи ЖИВЫХ источников пересборки эталона: файлы записей с микрофона
+    и job'ы подтверждённых оператором кластеров, чей wav ещё на диске.
+
+    Легаси-вектор — цель ремонта, а не источник: профиль без живых файлов
+    пересобрать невозможно (записи съедены retention), и гонять для него
+    repair вечно — пустой труд."""
+    keys: set[str] = set()
+    for p in (v.sample_paths or []):
+        try:
+            if Path(str(p)).is_file():
+                keys.add(f"path:{p}")
+        except (TypeError, ValueError):
+            continue
+    from .paths import job_paths
+    for job_id in s.scalars(select(ReviewRequest.job_id).where(
+            ReviewRequest.candidate_profile_id == v.id,
+            ReviewRequest.status == "confirmed",
+            ReviewRequest.answered_by != "voiceprint")).all():
+        try:
+            wav = job_paths(int(job_id), ensure=False)["wav"]
+        except (TypeError, ValueError):
+            continue
+        if wav.is_file():
+            keys.add(f"job:{job_id}")
+    return sorted(keys)
+
+
 def profile_has_repair_sources(s, v: VoiceProfile) -> bool:
-    """Есть ли из чего пересобирать эталон: запись, старый вектор или
-    подтверждённый кластер. Пустой только что созданный профиль не повод
-    гонять repair каждые 6 часов."""
-    if v.sample_paths or v.embedding or v.ref_embeddings:
-        return True
-    return s.scalars(select(ReviewRequest.id).where(
-        ReviewRequest.candidate_profile_id == v.id,
-        ReviewRequest.status == "confirmed",
-        ReviewRequest.answered_by != "voiceprint").limit(1)).first() is not None
+    """Есть ли из чего реально пересобирать эталон (см.
+    profile_repair_source_keys)."""
+    return bool(profile_repair_source_keys(s, v))
 
 
 def request_profile_repair(force: bool = False) -> bool:
     """Maintenance: поставить repair, если есть несовместимые/пустые эталоны.
 
     Маркеры в match_stats (repair_requested_ts / repair_attempt_ts) не дают
-    тику каждые 5 минут повторно ставить тяжёлую задачу. Возврат True, если
+    тику каждые 5 минут повторно ставить тяжёлую задачу. repair_failed_keys —
+    снимок живых источников на момент неудачной попытки: пока к нему ничего не
+    добавилось (новой записи/подтверждённого кластера), авто-repair профиль
+    больше не трогает. Дефолт ставит метку repair_requested_ts только после
+    успешной постановки: при недоступном redis следующий тик (5 мин)
+    повторит попытку, а не ждёт VOICE_REPAIR_RETRY_HOURS. Возврат True, если
     задача поставлена."""
     from . import settings
     from .speaker import profile_needs_reembed
@@ -274,9 +301,14 @@ def request_profile_repair(force: bool = False) -> bool:
         for v in s.scalars(select(VoiceProfile)).all():
             if not profile_needs_reembed(v):
                 continue
-            if not profile_has_repair_sources(s, v):
+            current = profile_repair_source_keys(s, v)
+            if not current:
                 continue
             stats = dict(v.match_stats or {})
+            failed = stats.get("repair_failed_keys")
+            if isinstance(failed, list) \
+                    and set(current) <= {str(x) for x in failed}:
+                continue  # источников не прибавилось с неудачной попытки
             stamps = [stats.get(k) for k in ("repair_requested_ts",
                                              "repair_attempt_ts")]
             fresh = False
@@ -294,18 +326,26 @@ def request_profile_repair(force: bool = False) -> bool:
                     continue
             if fresh:
                 continue
-            stats["repair_requested_ts"] = now.isoformat()
-            v.match_stats = stats
             due.append(v.id)
-        s.commit()
     if not due:
         return False
     from .queue import enqueue_job
     try:
-        enqueue_job("speaker", "mnema.worker.tasks.run_repair_profiles",
-                    dedupe=True, dedupe_started=True)
+        rq = enqueue_job("speaker", "mnema.worker.tasks.run_repair_profiles",
+                         dedupe=True, dedupe_started=True)
     except Exception:  # noqa: BLE001 — maintenance не падает из-за redis
         return False
+    if rq is None:
+        return False
+    with get_session() as s:
+        for pid in due:
+            v = s.get(VoiceProfile, pid)
+            if v is None:
+                continue
+            stats = dict(v.match_stats or {})
+            stats["repair_requested_ts"] = now.isoformat()
+            v.match_stats = stats
+        s.commit()
     return True
 
 

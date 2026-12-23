@@ -207,8 +207,9 @@ SPECS: tuple[Spec, ...] = (
     _s("DIAR_MODEL", "speaker", label="Модель диаризации", reload="restart_worker",
        help="Пусто — авто (community-1 на pyannote 4.x, 3.1 на 3.x)"),
     _s("DIAR_ATTENDEES_HINT", "speaker", "bool",
-       label="Ограничивать число спикеров по участникам",
-       help="Передавать max_speakers из attendees_json (+2 запас)"),
+       label="Подсказка числа спикеров по участникам",
+       help="Передавать max_speakers из attendees_json (+2 запас); "
+            "для комнат больше 14 участников не передаётся"),
     _s("DIAR_FP16", "speaker", "bool", label="FP16-диаризация на GPU",
        reload="restart_worker"),
     _s("DIAR_BATCH_SIZE", "speaker", "int", label="Batch диаризации",
@@ -248,7 +249,8 @@ SPECS: tuple[Spec, ...] = (
        label="Лимит встреч за rematch", minimum=1),
     _s("VOICE_AUTO_REPAIR", "speaker", "bool",
        label="Авто-пересборка несовместимых эталонов",
-       help="Maintenance сам ставит repair профилей с легаси/чужой моделью"),
+       help="Maintenance сам ставит repair профилей с легаси/чужой моделью; "
+            "профили без живых источников (записи удалены) не повторяются"),
     _s("VOICE_REPAIR_RETRY_HOURS", "speaker", "float",
        label="Пауза между авто-ремонтами, ч", minimum=0),
     _s("EMBED_MIN_S", "speaker", "float", label="Мин длительность эмбеддинга, с",

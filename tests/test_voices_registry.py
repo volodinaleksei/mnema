@@ -568,6 +568,12 @@ def test_voice_diagnostics_endpoint(client):
     body = r.json()
     assert "profiles" in body and "segments" in body and "reviews" in body
     assert body["profiles"]["total"] == 0
+    # калибровка — тяжёлый расчёт: по умолчанию её нет
+    assert "calibration" not in body
+    r2 = client.get("/api/voice-diagnostics?calibration=1")
+    assert r2.status_code == 200
+    cal = r2.json()["calibration"]
+    assert cal["skipped"] and ">=2 профилей" in cal["skipped"]
 
 
 def test_repair_and_rematch_endpoints_queue_tasks(client, monkeypatch):

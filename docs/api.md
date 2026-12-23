@@ -1055,15 +1055,21 @@ embedding_model, dims, compatible_vectors, needs_reembed}]`.
 Сводка распознавания голосов: `profiles` (total/compatible/needs_reembed/
 empty/dims/models/items), `segments` (total/by_source/unresolved_pct),
 `reviews` (by_status/pending/timeout), `diarization` (jobs_total/
-jobs_with_turns/diar_failed_jobs), `calibration` (предложение порогов по
-эталонам: EER, t_confirm, t_hint; если эталонов достаточно) и
-`current_embedding_model`. Также доступно `python -m mnema.core.voice_diagnostics`.
+jobs_with_turns/diar_failed_jobs), `current_embedding_model`. Также доступно
+`python -m mnema.core.voice_diagnostics` (там калибровка считается всегда).
+
+`calibration` (предложение порогов по эталонам: EER, t_confirm, t_hint) —
+тяжёлый попарный расчёт, поэтому выполняется только по явному запросу
+`?calibration=1`; без него поля `calibration` в ответе нет.
 
 ### `POST /api/voice-profiles/repair`
 
-Пересобрать эталоны всех несовместимых/пустых профилей (worker:
-`run_repair_profiles`, реэмбеддинг из записей/подтверждённых кластеров +
-rematch). Ответ: `{"ok": true, "queued": bool}`
+Пересобрать эталоны несовместимых профилей (worker: `run_repair_profiles`,
+реэмбеддинг из живых записей/подтверждённых кластеров + rematch). Профиль без
+живых источников (файлы записей удалены retention) не чинится и авто-режимом
+не повторяется; после неудачной попытки снимок источников фиксируется в
+`match_stats.repair_failed_keys` — повтор только при появлении нового
+источника. Ответ: `{"ok": true, "queued": bool}`
 
 ### `POST /api/voice-profiles/rematch-pending`
 

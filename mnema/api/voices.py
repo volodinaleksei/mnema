@@ -43,10 +43,11 @@ def api_profiles():
 
 
 @router.get("/api/voice-diagnostics")
-def api_voice_diagnostics():
-    """Сводка распознавания голосов: профили, сегменты, уточнения, диаризация."""
+def api_voice_diagnostics(calibration: bool = False):
+    """Сводка распознавания голосов: профили, сегменты, уточнения,
+    диаризация. Калибровка порогов (тяжёлый расчёт) — только с ?calibration=1."""
     from ..core.voice_diagnostics import collect_diagnostics
-    return collect_diagnostics()
+    return collect_diagnostics(include_calibration=calibration)
 
 
 def _queue_task(func_name: str) -> dict:

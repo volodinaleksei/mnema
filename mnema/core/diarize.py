@@ -151,9 +151,11 @@ def _auth_kwargs(token: str) -> dict:
 def speaker_hint_for(attendees: list | None) -> dict | None:
     """Подсказка pyannote по составу участников (attendees_json).
 
-    max_speakers = N_участников + 2 (запас на гостей/неучтённые входы), не
-    больше 16. Срабатывает от 2 участников: одинокий organizer в письме не
-    должен обрезать число реальных голосов."""
+    max_speakers = N_участников + 2 (запас на гостей/неучтённые входы).
+    Срабатывает от 2 участников: одинокий organizer в письме не должен
+    обрезать число реальных голосов. Больше 14 участников не подсказываем
+    вовсе: потолок 16 стал бы ложной верхней границей и VBx схлопывал бы
+    реальных говорящих — без hint кластеризация честнее."""
     try:
         if not settings.get_bool("DIAR_ATTENDEES_HINT", True):
             return None
@@ -174,7 +176,9 @@ def speaker_hint_for(attendees: list | None) -> dict | None:
             keys.add(key)
     if len(keys) < 2:
         return None
-    max_speakers = min(16, len(keys) + 2)
+    max_speakers = len(keys) + 2
+    if max_speakers > 16:
+        return None
     return {"max_speakers": max_speakers}
 
 

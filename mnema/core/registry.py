@@ -510,8 +510,9 @@ REGISTRY: tuple[Block, ...] = (
             comment="community-1 (VBx, overlap, exclusive) точнее 3.1 на "
                     "собраниях; для отката задайте pyannote/speaker-diarization-3.1"),
         Key("DIAR_ATTENDEES_HINT", DEFAULTED, "1",
-            readers="worker:speaker", when="верхняя граница числа спикеров из "
-            "attendees_json (+2 запас)",
+            readers="worker:speaker", when="подсказка числа спикеров из "
+            "attendees_json (max_speakers = участников + 2; для >14 участников "
+            "не передаётся)",
             if_empty="вкл (0 — не передавать max_speakers в pyannote)"),
         Key("EMBEDDING_MODEL", DEFAULTED,
             "pyannote/wespeaker-voxceleb-resnet34-LM",
@@ -604,7 +605,8 @@ REGISTRY: tuple[Block, ...] = (
             if_empty="20"),
         Key("VOICE_AUTO_REPAIR", DEFAULTED, "1",
             readers="api (maintenance)", when="авто-пересборка несовместимых "
-            "эталонов профилей (после смены модели/легаси)",
+            "эталонов профилей (после смены модели/легаси); профиль без живых "
+            "источников (записи удалены retention) не гоняется вечно",
             if_empty="вкл (0 — только кнопка/CLI)"),
         Key("VOICE_REPAIR_RETRY_HOURS", DEFAULTED, "6",
             readers="api (maintenance)", when="пауза между попытками авто-ремонта",

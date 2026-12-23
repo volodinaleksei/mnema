@@ -18,16 +18,12 @@
     Уточнения: ожидают {{ drv.pending }}, тайм-аут {{ drv.timeout }}.
     Диаризация: turns есть у {{ ddr.jobs_with_turns }}/{{ ddr.jobs_total }} встреч,
     сбоев diar_failed: {{ ddr.diar_failed_jobs }}.</p>
-  {% if diag.calibration and diag.calibration.eer is defined and diag.calibration.eer is not none %}
-  <p class="muted">Калибровка по эталонам (пар своих/чужих: {{ diag.calibration.same_pairs }}/{{ diag.calibration.diff_pairs }}):
-    EER {{ diag.calibration.eer }} при пороге {{ diag.calibration.eer_threshold }},
-    рекомендация SPEAKER_T_CONFIRM≈{{ diag.calibration.t_confirm }},
-    SPEAKER_T_HINT≈{{ diag.calibration.t_hint }}.</p>
-  {% endif %}
   {% if dp.needs_reembed %}
   <p><button type="button" onclick="repairProfiles()" title="Пересобрать эталоны всех несовместимых профилей и перематчить уточнения (worker)">Пересобрать несовместимые эталоны ({{ dp.needs_reembed }})</button></p>
   {% endif %}
   <p><button type="button" onclick="rematchPending()" title="Заново сопоставить кластеры во встречах с ожидающими уточнениями">Перепроверить очередь уточнений</button></p>
+  <p><button type="button" onclick="showCalibration()" title="Посчитать EER по парам эталонов и рекомендованные пороги (тяжёлый расчёт — по нажатию)">Калибровать пороги по эталонам</button>
+     <span class="muted" id="calib-box" hidden></span></p>
 </div>
 {% endif %}
 <div class="card">
@@ -192,6 +188,22 @@ async function rematchPending(){
   const r = await fetch('/api/voice-profiles/rematch-pending', {method:'POST'});
   const j = await r.json();
   toast(j.queued ? 'Перепроверка уточнений поставлена в очередь' : 'Очередь недоступна — повторите позже', j.queued ? 'ok' : 'warn');
+}
+async function showCalibration(){
+  const el = document.getElementById('calib-box');
+  el.hidden = false; el.textContent = 'Считаю…';
+  try {
+    const r = await fetch('/api/voice-diagnostics?calibration=1');
+    const j = await r.json();
+    const c = j.calibration || {};
+    if (c.error) el.textContent = 'Калибровка не удалась: ' + c.error;
+    else if (c.skipped) el.textContent = 'Калибровка недоступна: ' + c.skipped;
+    else if (c.eer === null || c.eer === undefined) el.textContent = 'Калибровка: эталонов для расчёта пока достаточно нет';
+    else el.textContent = 'Калибровка по эталонам (пар своих/чужих: ' + c.same_pairs + '/' + c.diff_pairs + '): '
+      + 'EER ' + c.eer + ' при пороге ' + c.eer_threshold + ', рекомендация SPEAKER_T_CONFIRM≈' + c.t_confirm + ', SPEAKER_T_HINT≈' + c.t_hint;
+  } catch (e) {
+    el.textContent = 'Не удалось получить калибровку';
+  }
 }
 async function reverify(id){
   if(!confirm('Перепроверить распознавание для этого человека?\n\nWorker заново соберёт эталон из подтверждённых кластеров и записей и прогонит узнавание по всем его встречам. Новые несовпадения попадут в очередь уточнений.')) return;

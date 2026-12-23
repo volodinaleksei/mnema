@@ -40,7 +40,10 @@ def profile_summary(v) -> dict:
     }
 
 
-def collect_diagnostics(include_calibration: bool = True) -> dict:
+def collect_diagnostics(include_calibration: bool = False) -> dict:
+    """Сводка распознавания голосов. Калибровка (попарные cosine всех
+    эталонов, O(n²)) — только по явному запросу: она тяжёлая и в страницах
+    не нужна на каждой загрузке."""
     with get_session() as s:
         profiles = list(s.scalars(select(VoiceProfile)).all())
         p_summaries = [profile_summary(v) for v in profiles]
@@ -119,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Voice recognition diagnostics")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
-    res = collect_diagnostics()
+    res = collect_diagnostics(include_calibration=True)
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0

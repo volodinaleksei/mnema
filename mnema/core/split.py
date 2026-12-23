@@ -64,6 +64,11 @@ MIN_BOUNDARY_GAP_S = 60.0
 # Окно, в котором уточнённая LLM граница сопоставляется плановому start_at:
 # переработка/ранний конец сдвигают фактическую границу, но не на часы.
 PLANNED_MATCH_WINDOW_S = 1800.0
+# Статусы перезапущенной встречи, пока её релонч ещё не завершился: слот мог
+# быть поглощён записью родителя, и /finished уже перевёл job в launching до
+# того, как split родителя успел отработать. Границу не теряем.
+_RETRY_ACTIVE_STATUSES = ("launching", "recording", "processing",
+                          "awaiting_llm", "awaiting_review")
 
 
 class SplitApplyError(Exception):
@@ -250,18 +255,21 @@ def planned_boundaries(job, segs: list) -> list[dict]:
         ).order_by(Job.start_at, Job.id)).all()
         # Встреча, погашенная room_busy и перезапущенная после освобождения
         # комнаты (relaunch после /finished или неудачного входа), могла
-        # снова упасть уже с другим fail_reason: её слот всё равно покрыт
-        # записью родителя — повторная неудача перезапуска не должна
-        # терять границу и тему из расписания.
+        # снова упасть уже с другим fail_reason или ещё идти в запуске к
+        # моменту split: её слот всё равно покрыт записью родителя — статус
+        # повторного запуска не должен терять границу и тему из расписания.
         retried: set[int] = set()
-        failed_ids = [r.id for r in rows if r.status == "failed"]
-        if failed_ids:
+        row_ids = [r.id for r in rows]
+        if row_ids:
             retried = set(s.scalars(select(SessionEvent.job_id).where(
                 SessionEvent.event == "room_busy_retry",
-                SessionEvent.job_id.in_(failed_ids))).all())
+                SessionEvent.job_id.in_(row_ids))).all())
     candidates: list[dict] = []
     for row in rows:
         if row.status == "scheduled":
+            pass
+        elif (row.id in retried
+              and row.status in _RETRY_ACTIVE_STATUSES):
             pass
         elif (row.status == "failed"
               and (row.fail_reason in ("room_busy", "launch_missed")

@@ -65,7 +65,14 @@ def transition(job_id: int, new_status: str, *, error: str | None = None,
                fail_reason: str | None = None, event: str | None = None,
                notify: bool = True,
                screenshot_path: str | None = None,
-               attempts: int | None = None) -> Job:
+               attempts: int | None = None,
+               expected_from: str | None = None) -> Job:
+    """Перевести job в new_status по матрице ALLOWED_TRANSITIONS.
+
+    expected_from ограничивает исходный статус: если параллельный writer уже
+    увёл job в другой статус (например, failed -> launching), переход
+    прерывается TransitionRace вместо повторного применения по матрице.
+    """
     from sqlalchemy import update
     # TOCTOU-гонку (check-then-act в одной транзакции виден snapshot, но
     # второй коммит перетрёт первый) закрываем условным UPDATE ... WHERE
@@ -77,6 +84,10 @@ def transition(job_id: int, new_status: str, *, error: str | None = None,
             if job is None:
                 raise KeyError(job_id)
             cur = job.status
+            if expected_from is not None and cur != expected_from:
+                raise TransitionRace(
+                    f"job {job_id}: ожидался статус {expected_from}, "
+                    f"текущий {cur}")
             _check_transition(cur, new_status, attempt)
             sets: dict = {"status": new_status}
             if error:

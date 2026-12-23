@@ -276,3 +276,69 @@ def test_relaunch_include_stale_requires_after_anchor(env, monkeypatch):
             start_at=now - dt.timedelta(minutes=40))
     assert relaunch_room_busy_after_finished(
         current, now=now, include_stale=True) is None
+
+
+def test_relaunch_include_stale_skips_slot_beyond_launch_max_late(env, monkeypatch):
+    """Слот старше LAUNCH_MAX_LATE_MIN не релончим: schedule_job_for перевёл бы
+    его в failed(launch_missed) с лишним письмом — оставляем room_busy split'у."""
+    from mnema.core import jobs_launch
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, SessionEvent
+    from mnema.core.room_hold import relaunch_room_busy_after_finished
+    from sqlalchemy import select
+
+    monkeypatch.delenv("LAUNCH_MAX_LATE_MIN", raising=False)
+    pushes = []
+    monkeypatch.setattr(jobs_launch, "_queue_push",
+                        lambda key, payload: pushes.append((key, payload)) or True)
+    now = dt.datetime.now(dt.timezone.utc)
+    current = _mk_job(topic="Текущая", status="processing",
+                      start_at=now - dt.timedelta(minutes=120))
+    stale = _mk_job(topic="Просроченная", status="failed",
+                    fail_reason="room_busy",
+                    start_at=now - dt.timedelta(minutes=90))
+    got = relaunch_room_busy_after_finished(
+        current, now=now, include_stale=True)
+    assert got is None
+    assert pushes == []
+    with get_session() as s:
+        job = s.get(Job, stale)
+        assert job.status == "failed"
+        assert job.fail_reason == "room_busy"
+        evs = list(s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == stale)).all())
+    assert not any(e.event == "room_busy_retry" for e in evs)
+
+
+def test_relaunch_include_stale_allows_slot_within_launch_max_late(env, monkeypatch):
+    from mnema.core import jobs_launch
+    from mnema.core.room_hold import relaunch_room_busy_after_finished
+
+    monkeypatch.setenv("LAUNCH_MAX_LATE_MIN", "120")
+    pushes = []
+    monkeypatch.setattr(jobs_launch, "_queue_push",
+                        lambda key, payload: pushes.append((key, payload)) or True)
+    now = dt.datetime.now(dt.timezone.utc)
+    current = _mk_job(topic="Текущая", status="processing",
+                      start_at=now - dt.timedelta(minutes=180))
+    stale = _mk_job(topic="Перекрытая", status="failed",
+                    fail_reason="room_busy",
+                    start_at=now - dt.timedelta(minutes=90))
+    got = relaunch_room_busy_after_finished(
+        current, now=now, include_stale=True)
+    assert got == stale
+    assert len(pushes) == 1
+
+
+def test_transition_expected_from_refuses_demoting_launching(env):
+    """expected_from закрывает гонку релонча: job, уже ушедший в launching,
+    нельзя повторно перевести в scheduled общим матричным переходом."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    from mnema.core.pipeline import TransitionRace, transition
+
+    jid = _mk_job(topic="Уже запущена", status="launching")
+    with pytest.raises(TransitionRace):
+        transition(jid, "scheduled", notify=False, expected_from="failed")
+    with get_session() as s:
+        assert s.get(Job, jid).status == "launching"

@@ -379,6 +379,89 @@ def test_planned_boundaries_accepts_retried_failed_job(env):
     assert [b["planned_job_id"] for b in planned] == [retried]
 
 
+@pytest.mark.parametrize("status", ["launching", "recording", "processing"])
+def test_planned_boundaries_accepts_retried_active_job(env, status):
+    """Ретрансляция /finished успевает перевести перезапущенную встречу в
+    launching/recording до того, как split родителя отработал: её граница и
+    тема всё равно должны остаться в плане."""
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, Segment, SessionEvent
+
+    parent = _mk_job(topic="Первая", started_ts=START)
+    retried = _mk_job(topic="Вторая", status=status,
+                      start_at=START + dt.timedelta(minutes=30),
+                      end_at=START + dt.timedelta(minutes=60))
+    with get_session() as s:
+        s.add(SessionEvent(job_id=retried, event="room_busy_retry",
+                           detail="комната освободилась после встречи"))
+        s.commit()
+    _mk_segments(parent, count=80, step=120.0, gaps=(1800.0,))
+    with get_session() as s:
+        job = s.get(Job, parent)
+        segs = list(s.scalars(select(Segment).where(Segment.job_id == parent)))
+    planned = sp.planned_boundaries(job, segs)
+    assert [b["planned_job_id"] for b in planned] == [retried]
+
+
+def test_planned_boundaries_excludes_retried_done_job(env):
+    """Перезапуск успел записать встречу отдельно (done) — его не подменяем
+    границей родителя, чтобы не создать дубль."""
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, Segment, SessionEvent
+
+    parent = _mk_job(topic="Первая", started_ts=START)
+    retried = _mk_job(topic="Вторая", status="done",
+                      start_at=START + dt.timedelta(minutes=30),
+                      end_at=START + dt.timedelta(minutes=60))
+    with get_session() as s:
+        s.add(SessionEvent(job_id=retried, event="room_busy_retry",
+                           detail="комната освободилась после встречи"))
+        s.commit()
+    _mk_segments(parent, count=80, step=120.0, gaps=(1800.0,))
+    with get_session() as s:
+        job = s.get(Job, parent)
+        segs = list(s.scalars(select(Segment).where(Segment.job_id == parent)))
+    assert sp.planned_boundaries(job, segs) == []
+
+
+def test_split_job_keeps_boundary_for_retried_launching_job(env, monkeypatch):
+    """Ретрансляция /finished уже перевела B в launching, но split A не должен
+    терять её границу и тему; сам B остаётся независимым запуском."""
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, SessionEvent
+
+    _stub_no_llm(monkeypatch)
+    import mnema.core.export as export
+    monkeypatch.setattr(export, "export_recording", lambda job_id: True)
+
+    parent = _mk_job(topic="Первая", started_ts=START)
+    retried = _mk_job(topic="Вторая", status="launching",
+                      start_at=START + dt.timedelta(minutes=30),
+                      end_at=START + dt.timedelta(minutes=60))
+    with get_session() as s:
+        s.add(SessionEvent(job_id=retried, event="room_busy_retry",
+                           detail="комната освободилась после встречи"))
+        s.commit()
+    _mk_segments(parent, count=60, step=120.0, gaps=(1800.0,))
+
+    kids = sp.split_job(parent)
+
+    assert len(kids) == 1 and kids[0] != retried
+    with get_session() as s:
+        p = s.get(Job, parent)
+        c = s.get(Job, kids[0])
+        b = s.get(Job, retried)
+        assert p.split_json["mode"] == "schedule"
+        assert p.split_json["boundaries"][0]["topic_after"] == "Вторая"
+        assert p.split_json["boundaries"][0]["planned_job_id"] == retried
+        assert c.parent_job_id == parent and c.source == "split"
+        assert c.topic == "Вторая"
+        assert b.status == "launching" and b.parent_job_id is None
+
+
 def test_should_try_split_allows_plan_without_llm(env, monkeypatch):
     from mnema.core import split as sp
     from mnema.core.db import get_session

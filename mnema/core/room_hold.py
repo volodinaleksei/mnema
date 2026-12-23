@@ -116,9 +116,13 @@ def relaunch_room_busy_after_finished(
     Из нескольких кандидатов берём ближайший к текущему моменту: сначала
     ещё не начавшуюся (start_at >= now, ближайшую — её prejoin уже погасили,
     а встреча вот-вот начнётся), иначе последнюю просроченную — именно её
-    хост может вот-вот запустить в освободившейся комнате. Переводим
-    failed(room_busy) -> scheduled и сразу ставим запуск (schedule_job_for
-    сам сделает immediate push, т.к. prejoin уже прошёл).
+    хост может вот-вот запустить в освободившейся комнате. Если start_at
+    кандидата старше LAUNCH_MAX_LATE_MIN, запуск не ставим: возвращаем None
+    и оставляем failed(room_busy) split'у родительской записи, без лишнего
+    письма launch_missed. Переводим failed(room_busy) -> scheduled (только из
+    failed: expected_from защищает от гонки с уже начавшимся запуском) и
+    сразу ставим запуск (schedule_job_for сам сделает immediate push, т.к.
+    prejoin уже прошёл).
     """
     grace_min = room_hold_grace_min()
     if grace_min <= 0:
@@ -153,14 +157,21 @@ def relaunch_room_busy_after_finished(
                          .order_by(Job.start_at, Job.id)).all()
         if not rows:
             return None
-        cand_id = next((r.id for r in rows if _as_utc(r.start_at) >= now),
-                       rows[-1].id)
+        chosen = next((r for r in rows if _as_utc(r.start_at) >= now),
+                      rows[-1])
+        cand_id = chosen.id
+        cand_start = chosen.start_at
+    from .scheduler import schedule_job_for, start_too_late
+    if start_too_late(cand_start, now=now):
+        return None
     from .pipeline import TransitionRace, transition
     try:
-        transition(cand_id, "scheduled", event=None)
+        transition(cand_id, "scheduled", event=None,
+                   expected_from="failed")
     except (TransitionRace, ValueError):
         return None
     reason = (end_reason or "finished")[:64]
+    scheduled = False
     with get_session() as s:
         job = s.get(Job, cand_id)
         if job is not None and job.status == "scheduled":
@@ -173,6 +184,8 @@ def relaunch_room_busy_after_finished(
                 detail=f"комната освободилась после встречи #{job_id} "
                        f"({reason}) — возврат в расписание"))
             s.commit()
-    from .scheduler import schedule_job_for
+            scheduled = True
+    if not scheduled:
+        return None
     schedule_job_for(cand_id)
     return cand_id

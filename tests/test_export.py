@@ -241,6 +241,81 @@ def test_export_protocol_files_written_and_overwritten(env, monkeypatch,
                                                "Soveshchaniye - протокол.md"]
 
 
+def test_export_protocol_files_includes_stenogram(env, monkeypatch, tmp_path):
+    """В ту же папку выгружается стенограмма: '<stem> - стенограмма.md'."""
+    from mnema.core import export
+    from mnema.worker.tasks import _job_paths
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
+    (tmp_path / "share").mkdir()
+    jid = _mkjob(topic="Dokumenty", ended_ts=DAY_UTC)
+    _mk_audio(jid)
+    steno = _job_paths(jid)["steno"]
+    steno.write_text("# Стенограмма\nИван: привет\n", encoding="utf-8")
+    _mk_protocol(jid, tmp_path)
+    assert export.export_protocol_files(jid) is True
+    d = tmp_path / "share" / "30.09.26"
+    out_steno = d / "Dokumenty - стенограмма.md"
+    assert out_steno.is_file()
+    assert out_steno.read_text(encoding="utf-8") == steno.read_text(encoding="utf-8")
+    ej = _job_export(jid)
+    assert ej["steno_md"] == str(out_steno)
+    assert ej["protocol_md"] == str(d / "Dokumenty - протокол.md")
+    assert ej["protocol_docx"] == str(d / "Dokumenty - протокол.docx")
+
+
+def test_export_protocol_files_stenogram_without_protocol(env, monkeypatch,
+                                                           tmp_path):
+    """Стенограмма выгружается и до появления протокола (awaiting_review/llm)."""
+    from mnema.core import export
+    from mnema.worker.tasks import _job_paths
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
+    (tmp_path / "share").mkdir()
+    jid = _mkjob(topic="Bez protokola", ended_ts=DAY_UTC)
+    steno = _job_paths(jid)["steno"]
+    steno.write_text("# Только стенограмма\n", encoding="utf-8")
+    assert export.export_protocol_files(jid) is True
+    out = tmp_path / "share" / "30.09.26" / "Bez protokola - стенограмма.md"
+    ej = _job_export(jid)
+    assert out.is_file()
+    assert ej["steno_md"] == str(out)
+    assert not ej.get("protocol_md")
+
+
+def test_write_steno_mirrors_stenogram_to_share(env, monkeypatch, tmp_path):
+    """Запись/обновление steno.md в worker сразу зеркалируется в шару."""
+    from mnema.worker.tasks import _job_paths, _write_steno
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
+    (tmp_path / "share").mkdir()
+    jid = _mkjob(topic="Vivod steno", ended_ts=DAY_UTC)
+    p = _job_paths(jid)
+    _write_steno(jid, p)
+    out = tmp_path / "share" / "30.09.26" / "Vivod steno - стенограмма.md"
+    assert out.is_file()
+    assert out.read_text(encoding="utf-8") == p["steno"].read_text(encoding="utf-8")
+    assert _job_export(jid)["steno_md"] == str(out)
+
+
+def test_retry_exports_missing_stenogram_and_resets_attempts(env, monkeypatch,
+                                                             tmp_path):
+    """Старый job: аудио выгружено, стенограммы нет -> maintenance досылает."""
+    from mnema.core import export
+    from mnema.worker.tasks import _job_paths
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
+    (tmp_path / "share").mkdir()
+    jid = _mkjob(topic="Retry steno", ended_ts=DAY_UTC, status="done",
+                 export_json={"attempts": 2})
+    _mk_audio(jid)
+    steno = _job_paths(jid)["steno"]
+    steno.write_text("# Стенограмма после аудио\n", encoding="utf-8")
+    assert export.export_recording(jid) is True
+    assert _job_export(jid)["attempts"] == 2  # стенограмма ещё не выгружена
+    assert export.retry_pending_exports() == 1
+    ej = _job_export(jid)
+    assert ej["attempts"] == 0
+    assert (tmp_path / "share" / "30.09.26"
+            / "Retry steno - стенограмма.md").is_file()
+
+
 def test_refresh_protocol_calls_export(env, monkeypatch, tmp_path):
     """refresh_protocol (переписывает md/docx) за собой шлёт в зеркало."""
     from mnema.core import export

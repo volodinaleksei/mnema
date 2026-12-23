@@ -4,7 +4,8 @@
 конвейер (ошибка -> SessionEvent export_error, job не падает). Транспорт —
 обычная файловая запись в CIFS-маунт; SMB-библиотек нет.
 
-Структура: <EXPORT_DIR>/дд.мм.гг/<Топик>.mp3 (+ <Топик> - протокол.md/.docx).
+Структура: <EXPORT_DIR>/дд.мм.гг/<Топик>.mp3
+(+ <Топик> - стенограмма.md, <Топик> - протокол.md/.docx).
 Выгрузка включена только если EXPORT_DIR задан и каталог доступен на запись.
 """
 from __future__ import annotations
@@ -32,6 +33,7 @@ EXPORT_RETRY_STATUSES = ("processing", "awaiting_llm", "awaiting_review", "done"
 MAX_ATTEMPTS = 6
 RETRY_BATCH = 5
 _PROTOCOL_SUFFIXES = {".md": " - протокол.md", ".docx": " - протокол.docx"}
+_STENO_SUFFIX = " - стенограмма.md"
 # Маркер настоящей цели выгрузки: создаётся только при успешной записи в
 # смонтированную шару. Если EXPORT_DIR задан, а каталог перестал быть
 # CIFS-маунтом (точка монтирования — обычный локальный каталог), маркера в нём
@@ -166,7 +168,8 @@ def _occupied_audio_stems(day_dir: Path, own_paths: set[str]) -> set[str]:
     for f in day_dir.iterdir():
         if not f.is_file():
             continue
-        if " - протокол" in f.name or f.name.startswith("."):
+        if (" - протокол" in f.name or " - стенограмма" in f.name
+                or f.name.startswith(".")):
             continue
         if str(f) in own_paths:
             continue
@@ -403,10 +406,42 @@ def export_recording(job_id: int) -> bool:
         return False
 
 
+def _steno_source(job_id: int, proto: Protocol | None) -> Path | None:
+    """Файл стенограммы job'а: путь из protocol.steno_md_path либо
+    стандартный data/jobs/<id>/steno.md (стенограмма пишется до протокола
+    и без Protocol-строки в awaiting_review/awaiting_llm)."""
+    candidates: list[Path] = []
+    if proto is not None and proto.steno_md_path:
+        candidates.append(Path(proto.steno_md_path))
+    from .paths import job_paths
+    candidates.append(job_paths(job_id, ensure=False)["steno"])
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
+def _document_sources(proto: Protocol | None, steno: Path | None
+                      ) -> dict[str, tuple[str, Path]]:
+    """key export_json -> (суффикс имени, исходник) для стенограммы и
+    протокола (md/docx), которые реально существуют на диске."""
+    sources: dict[str, tuple[str, Path]] = {}
+    if proto is not None:
+        for ext, key, src in ((".md", "protocol_md", proto.md_path),
+                              (".docx", "protocol_docx", proto.docx_path)):
+            if src and Path(src).is_file():
+                sources[key] = (_PROTOCOL_SUFFIXES[ext], Path(src))
+    if steno is not None:
+        sources["steno_md"] = (_STENO_SUFFIX, steno)
+    return sources
+
+
 def export_protocol_files(job_id: int) -> bool:
-    """Копии protocol.md/docx в ту же папку как '<stem> - протокол.md/.docx'
-    (stem из export_json, он же — у аудио). Повтор/refresh — перезапись того
-    же пути. Никак не бросает наружу."""
+    """Копии стенограммы и протокола в ту же папку: '<stem> - стенограмма.md',
+    '<stem> - протокол.md/.docx' (stem из export_json, он же — у аудио).
+    Повтор/refresh — перезапись того же пути. Протокола может ещё не быть
+    (awaiting_review/awaiting_llm) — тогда выгружается только стенограмма.
+    Никак не бросает наружу."""
     try:
         if not export_configured():
             return False
@@ -414,31 +449,29 @@ def export_protocol_files(job_id: int) -> bool:
             job = s.get(Job, job_id)
             proto = s.scalars(select(Protocol).where(
                 Protocol.job_id == job_id)).first()
-        if job is None or proto is None:
+        if job is None:
             return False
-        sources = {".md": proto.md_path, ".docx": proto.docx_path}
-        have = {ext: p for ext, p in sources.items()
-                if p and Path(p).is_file()}
-        if not have:
+        steno = _steno_source(job_id, proto)
+        sources = _document_sources(proto, steno)
+        if not sources:
             return False
-        # протоколы всегда идут в папку дня аудио; если аудио ещё не выгружено —
+        # документы всегда идут в папку дня аудио; если аудио ещё не выгружено —
         # заводим stem/dir сами по той же дате
         ej = job.export_json or {}
         audio = str(ej.get("audio") or "")
         day_dir = Path(audio).parent if audio else export_day_dir(_day_dt(job))
         stem = _ensure_day_and_stem(job, day_dir)
         exported: list[str] = []
-        for ext, src_path in have.items():
-            key = "protocol_md" if ext == ".md" else "protocol_docx"
-            dst = day_dir / f"{stem}{_PROTOCOL_SUFFIXES[ext]}"
+        for key, (suffix, src_path) in sources.items():
+            dst = day_dir / f"{stem}{suffix}"
             if not dst.exists():
                 # редкая гонка: stem могли занять позже — перепроверка
                 fresh = unique_stem(_reload(job_id), day_dir, stem)
                 if fresh != stem:
                     stem = fresh
                     _update_export_json(job_id, stem=stem)
-                    dst = day_dir / f"{stem}{_PROTOCOL_SUFFIXES[ext]}"
-            _atomic_copy(Path(src_path), dst, job_id)
+                    dst = day_dir / f"{stem}{suffix}"
+            _atomic_copy(src_path, dst, job_id)
             _update_export_json(job_id, **{key: str(dst)})
             exported.append(str(dst))
         if exported:
@@ -493,13 +526,15 @@ def _needs_audio(job: Job) -> bool:
 
 
 def _needs_protocols(job: Job, proto: Protocol | None) -> bool:
-    if proto is None:
-        return False
+    """Нужна ли (пере)выгрузка документов: протокол md/docx и стенограмма."""
     ej = job.export_json or {}
-    for ext, key, src in ((".md", "protocol_md", proto.md_path),
-                          (".docx", "protocol_docx", proto.docx_path)):
-        if src and Path(src).is_file() and not ej.get(key):
-            return True
+    if proto is not None:
+        for key, src in (("protocol_md", proto.md_path),
+                         ("protocol_docx", proto.docx_path)):
+            if src and Path(src).is_file() and not ej.get(key):
+                return True
+    if _steno_source(job.id, proto) is not None and not ej.get("steno_md"):
+        return True
     return False
 
 
@@ -516,10 +551,10 @@ def export_complete_for_retention(job: Job, proto: Protocol | None) -> bool:
       при EXPORT_SPLIT_AUDIO=0), и файл по export_json.audio должен лежать на
       цели; если источника уже нет и копии нет — сохранять нечего;
     - протокол: для существующих md/docx-файлов нужны реальные ключи
-      export_json protocol_md/protocol_docx и существующие файлы на шаре.
-      Стенограмма отдельным файлом не выгружается (export_protocol_files
-      копирует только md/docx), поэтому её ключ не требуется — иначе retention
-      не удалял бы ничего никогда.
+      export_json protocol_md/protocol_docx и существующие файлы на шаре;
+    - стенограмма: для существующего steno.md (у выгружаемых статусов
+      EXPORT_RETRY_STATUSES) нужен ключ export_json steno_md и существующий
+      файл на шаре (выгружается отдельным '<stem> - стенограмма.md').
 
     Любая неподтверждённая часть -> False."""
     ej = job.export_json or {}
@@ -535,6 +570,15 @@ def export_complete_for_retention(job: Job, proto: Protocol | None) -> bool:
             if not (src and Path(src).is_file()):
                 continue
             exported = str(ej.get(key) or "")
+            if not exported or not Path(exported).is_file():
+                return False
+    # Стенограмма обязательна для выгружаемых статусов (done и обработка
+    # в ходу): у failed/cancelled протокола/стенограммы может не быть, и
+    # требование вечного ретрая заблокировало бы retention навсегда.
+    if job.status in EXPORT_RETRY_STATUSES:
+        steno = _steno_source(job.id, proto)
+        if steno is not None:
+            exported = str(ej.get("steno_md") or "")
             if not exported or not Path(exported).is_file():
                 return False
     return True

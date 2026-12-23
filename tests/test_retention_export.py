@@ -150,6 +150,74 @@ def test_retention_keeps_job_when_protocol_not_exported(
     assert _job_exists(jid)
 
 
+def test_retention_keeps_job_when_stenogram_not_exported(
+        env, monkeypatch, tmp_path):
+    """Стенограмма есть на диске, но не выгружена -> исходники не удаляем."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    from mnema.core.paths import job_paths
+    from mnema.core.pipeline import retention_purge
+
+    share = _share(tmp_path)
+    monkeypatch.setenv("EXPORT_DIR", str(share))
+    jid = _old_job()
+    _mk_audio(jid)
+    steno = job_paths(jid)["steno"]
+    steno.write_text("# Стенограмма", encoding="utf-8")
+    exported_audio = share / "30.09.26" / "Planerka.mp3"
+    exported_audio.parent.mkdir()
+    exported_audio.write_bytes(b"ID3audio")
+    with get_session() as s:
+        s.get(Job, jid).export_json = {"audio": str(exported_audio)}
+        s.commit()
+    assert retention_purge() == 0
+    assert _job_exists(jid)
+
+
+def test_retention_deletes_job_when_stenogram_and_all_exported(
+        env, monkeypatch, tmp_path):
+    """Аудио, стенограмма и протокол на подтверждённой цели -> удаляем."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, Protocol
+    from mnema.core.paths import job_paths
+    from mnema.core.pipeline import retention_purge
+
+    share = _share(tmp_path)
+    monkeypatch.setenv("EXPORT_DIR", str(share))
+    jid = _old_job()
+    src_audio = _mk_audio(jid)
+    data = job_paths(jid)
+    steno = data["steno"]
+    steno.write_text("# Стенограмма", encoding="utf-8")
+    md = data["steno"].with_name("protocol.md")
+    docx = data["steno"].with_name("protocol.docx")
+    md.write_text("# Протокол")
+    docx.write_bytes(b"PKdocx")
+    day = share / "30.09.26"
+    day.mkdir()
+    exported_audio = day / "Planerka.mp3"
+    exported_audio.write_bytes(b"ID3audio")
+    exported_steno = day / "Planerka - стенограмма.md"
+    exported_steno.write_text("# Стенограмма", encoding="utf-8")
+    exported_md = day / "Planerka - протокол.md"
+    exported_md.write_text("# Протокол")
+    exported_docx = day / "Planerka - протокол.docx"
+    exported_docx.write_bytes(b"PKdocx")
+    with get_session() as s:
+        s.add(Protocol(job_id=jid, md_path=str(md), docx_path=str(docx),
+                       steno_md_path=str(steno)))
+        s.get(Job, jid).export_json = {
+            "audio": str(exported_audio),
+            "steno_md": str(exported_steno),
+            "protocol_md": str(exported_md),
+            "protocol_docx": str(exported_docx),
+        }
+        s.commit()
+    assert retention_purge() == 1
+    assert not _job_exists(jid)
+    assert not src_audio.exists()
+
+
 def test_export_target_safe_semantics(env, monkeypatch, tmp_path):
     """Не задан -> безопасно (удалять можно); нет каталога/маркера -> нет."""
     from mnema.core import export

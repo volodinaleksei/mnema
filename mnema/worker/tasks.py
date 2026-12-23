@@ -854,6 +854,8 @@ def _write_steno(job_id: int, p: dict) -> Path:
         s.add(SessionEvent(job_id=job_id, event="steno_done",
                            detail=str(p["steno"])))
         s.commit()
+    from ..core import export
+    export.export_protocol_files(job_id)  # зеркало samba: стенограмма (+ протокол)
     return p["steno"]
 
 

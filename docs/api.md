@@ -171,7 +171,7 @@ hidden-полем `csrf`; операторская часть UI (создани
 | `awaiting_llm` | `processing`, `done`, `failed` |
 | `awaiting_review` | `done`, `processing`, `failed` |
 | `done` | `processing` (rerun LLM) |
-| `failed` | `processing`, `uploading` |
+| `failed` | `processing`, `uploading`, `scheduled` (авто-перезапуск `room_busy` после `/finished`) |
 | `cancelled` | — (терминальный) |
 
 Недопустимый переход возвращает `409`.
@@ -302,13 +302,21 @@ web-bot, для `uploading` незавершённые загрузки пере
 ### `GET /api/jobs/{jid}/join-info`
 
 Служебный эндпоинт для web-bot: возвращает `{meeting_id, pwd, join_link,
-start_at, end_at, duration_max_min}`; пароль берётся из secrets store. Если у
-встречи нет своего пароля,
+start_at, end_at, duration_max_min, next_room_start_at}`; пароль берётся из
+secrets store. Если у встречи нет своего пароля,
 эндпоинт подбирает сохранённый пресет по самой встрече — совпадение ссылки или
 `meeting_id`, а для PMN-ссылок `/my/<name>` числовой id получается через
 редирект Zoom `/my/<name> → /j/<id>` (с кэшем) — и возвращает ссылку пресета
 вместе с её паролем. Сам job при этом не изменяется. При заданном `API_TOKEN`
 требует ключ (`X-API-Key`, web-bot его передаёт); без ключа — `401`.
+
+`next_room_start_at` — плановое `start_at` ближайшей ожидаемой встречи того же
+`zoom_meeting_id` (статус `scheduled` или `failed` с `room_busy`/`launch_missed`,
+не раньше `now - ROOM_HOLD_GRACE_MIN` и позже текущего `start_at`), либо `null`.
+web-bot использует это поле перед автовыходом по тишине: если следующая встреча
+начинается в пределах `ROOM_HOLD_LOOKAHEAD_MIN`, он остаётся в комнате до
+`start_at + ROOM_HOLD_GRACE_MIN`, чтобы записать её в ту же сессию и отдать
+split'у; `ROOM_HOLD_GRACE_MIN=0` выключает удержание.
 
 `duration_max_min` — явный жёсткий лимит длительности записи: web-bot
 останавливается не позже `start_at + duration_max_min` минут (если задан
@@ -361,12 +369,20 @@ start_at, end_at, duration_max_min}`; пароль берётся из secrets s
   "wav_path": "/data/.../audio.wav",
   "mp3_path": "/data/.../audio.mp3",
   "duration_s": 1234.5,
-  "sizes": {"wav": 123, "mp3": 456}
+  "sizes": {"wav": 123, "mp3": 456},
+  "end_reason": "meeting_ended"
 }
 ```
 
 Регистрирует `audio_files` (dedup по kind), переводит job в `processing` и
-ставит в очередь ASR-оркестрацию. Идемпотентен: повторный пост (retry по сети,
+ставит в очередь ASR-оркестрацию. `end_reason` необязателен (web-bot передаёт
+`meeting_ended`, `silent_leave`, `manual_leave`, ... для диагностики).
+После освобождения комнаты API возвращает в расписание ближайшую встречу того
+же `zoom_meeting_id` со статусом `failed(room_busy)` в окне
+`now - ROOM_HOLD_GRACE_MIN .. now + ROOM_HOLD_LOOKAHEAD_MIN`, переводит её
+`failed -> scheduled` (событие `room_busy_retry`) и сразу ставит запуск — так
+следующий созвон запускается по расписанию даже после `End meeting for all`.
+Идемпотентен: повторный пост (retry по сети,
 salvage ubitogo web-bot) не даёт 409 — файлы перезаписываются по метаданным,
 ответ `{"ok": true, "already": true}` без повторного transition. Если job уже
 `processing`, повтор ставит `run_orchestrate` только когда задачи этого job нет

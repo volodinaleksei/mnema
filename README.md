@@ -146,7 +146,8 @@ one-shot снимает wait‑событие, при ошибке/отсутс�
 Состояния Job: `scheduled → launching → recording → processing →
 [awaiting_review?] → [awaiting_llm?] → done | failed`. Для архивных загрузок:
 `scheduled → uploading → processing → …`. Из `failed` возможен возврат в
-`processing` (перезапуск) и `uploading` (salvage‑досыл аудио); `launching →
+`processing` (перезапуск), `uploading` (salvage‑досыл аудио) и `scheduled`
+(авто-перезапуск `room_busy` после освобождения комнаты); `launching →
 processing` разрешён как fallback для `/finished`, если статус `recording` не
 дошёл. Перезапуск LLM из `done`/`awaiting_llm` — кнопка в UI и
 `POST /jobs/{id}/rerun-llm`. Отмена (`DELETE /api/jobs/{id}`) из активного
@@ -168,6 +169,23 @@ processing` разрешён как fallback для `/finished`, если ста
   разделится). После планового `end_at` активируется проверка тишины:
   непрерывная тишина `SILENCE_END_TIMEOUT_MIN` → Leave (продолжающийся
   звук/переработка не даст выйти);
+- **удержание в комнате**: перед автовыходом по тишине web-bot перечитывает
+  `next_room_start_at` из `join-info` и, если следующая встреча того же
+  Zoom-ID по плану начинается не позже `ROOM_HOLD_LOOKAHEAD_MIN` (30 мин),
+  остаётся в комнате и ждёт её фактического начала до
+  `start_at + ROOM_HOLD_GRACE_MIN` (15 мин; `0` — выключить). Так встреча,
+  чей запуск уже погашен `failed(room_busy)` на prejoin, попадает в ту же
+  запись и выделяется split'ом; окно ограничено, поэтому большой перерыв
+  бот пережидает только при настроенном lookahead;
+- **End meeting for all / `/finished`**: когда запись всё же освободила
+  комнату (ведущий завершил её для всех, сработал лимит или ручной выход),
+  API в `/finished` возвращает в расписание ближайшую встречу той же комнаты,
+  уже погашенную `failed(room_busy)` (в окне `now - ROOM_HOLD_GRACE_MIN ..
+  now + ROOM_HOLD_LOOKAHEAD_MIN`), и сразу ставит её запуск (`room_busy_retry`)
+  — бот заходит в следующий созвон по расписанию, не дожидаясь ручного
+  перезапуска. `JOIN_DEADLINE_MIN` ждётся от запуска web-bot (по умолчанию
+  15 мин, т.е. до `start_at + 8 мин` при prejoin 7 мин), поэтому опоздание
+  ведущего не обрывает вход;
 - явный жёсткий лимит длительности `duration_max_min` (API): web‑бот завершает
   запись не позже `start_at + duration_max_min`, более ранний `end_at`
   приоритетнее; `0`/не задано — без лимита. `.ics` сохраняет `DTEND` в

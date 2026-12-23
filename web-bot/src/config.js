@@ -16,6 +16,12 @@ export function loadConfig() {
     // автовыход: после включения записи ждём грейс-мин, дальнейший
     // уровень звука ниже порога (dBFS) >= silenceEndTimeoutMin подряд -> Leave
     silenceGraceMin: posInt(process.env.SILENCE_GRACE_MIN, 30, 1),
+    // удержание в комнате: если следующая встреча того же Zoom-ID по плану
+    // начнётся в пределах lookahead, не выходим по тишине и ждём её
+    // фактического начала до start_at + grace; grace=0 — выключено
+    roomHoldLookaheadMin: nonNegInt(
+      process.env.ROOM_HOLD_LOOKAHEAD_MIN, 30),
+    roomHoldGraceMin: nonNegInt(process.env.ROOM_HOLD_GRACE_MIN, 15),
     // порог в dBFS (всегда отрицательный). Раньше `<= 0` пропускало 0,
     // а `> 0` в измеряемом диапазоне бывает редко (0 dBFS = clip),
     // SILENCE_LEVEL_DB=0 делает каждый тик "тишиной" -> автовыход в любой
@@ -91,6 +97,13 @@ function posFloat(v, d, min) {
   const n = parseFloat(v);
   if (!Number.isFinite(n)) return d;
   return Math.max(min, n);
+}
+
+// Целое >= 0: 0 — валидное «выключено» (в отличие от posInt).
+function nonNegInt(v, d) {
+  const n = parseInt(v, 10);
+  if (!Number.isFinite(n)) return d;
+  return Math.max(0, n);
 }
 
 // dBFS порог: только отрицательный в разумном диапазоне; 0/+/NaN -> default.

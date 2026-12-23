@@ -150,9 +150,12 @@ def api_join_info(jid: int):
         matched = preset_join_for_meeting(meeting_id, join_link)
         if matched is not None:
             join_link, pwd, _title = matched
+    from ..core.room_hold import next_room_meeting
+    nxt = next_room_meeting(jid)
     return {"meeting_id": meeting_id, "pwd": pwd, "join_link": join_link,
             "start_at": start_at, "end_at": end_at,
-            "duration_max_min": duration_max_min}
+            "duration_max_min": duration_max_min,
+            "next_room_start_at": nxt["start_at"] if nxt else None}
 
 
 # внутренние события от web-bot (event-log + статусы)
@@ -229,6 +232,7 @@ class FinishedIn(BaseModel):
     mp3_path: str | None = None
     duration_s: float | None = None
     sizes: dict[str, int] | None = None
+    end_reason: str | None = None
 
 
 
@@ -308,6 +312,19 @@ def api_job_finished(jid: int, body: FinishedIn):
                                detail="finished после failed — данные на диске, "
                                       "возвращена в processing"))
             s.commit()
+    try:
+        from ..core.room_hold import relaunch_room_busy_after_finished
+        relaunched = relaunch_room_busy_after_finished(
+            jid, end_reason=body.end_reason)
+        if relaunched is not None:
+            import logging
+            logging.getLogger(__name__).info(
+                "finished #%s: relaunched room_busy job #%s",
+                jid, relaunched)
+    except Exception:  # noqa: BLE001 — finished не должен падать из-за retry
+        import logging
+        logging.getLogger(__name__).exception(
+            "finished #%s: room_busy relaunch failed", jid)
     queued = enqueue_job("prep", "mnema.worker.tasks.run_orchestrate", jid,
                          dedupe=True, dedupe_started=True)
     if queued is None:

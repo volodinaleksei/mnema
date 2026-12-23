@@ -174,7 +174,31 @@ def test_join_info_reports_duration_limit_for_webbot(client):
 def test_join_info_without_duration_limit(client):
     """0/не задано — лимита длительности нет (web-bot не ограничивает запись)."""
     jid = client.post("/api/jobs", json={"meeting_id": "9814832359"}).json()["id"]
-    assert client.get(f"/api/jobs/{jid}/join-info").json()["duration_max_min"] is None
+    info = client.get(f"/api/jobs/{jid}/join-info").json()
+    assert info["duration_max_min"] is None
+    assert info["next_room_start_at"] is None
+
+
+def test_join_info_reports_next_room_meeting_start(client):
+    """web-bot получает start_at следующей встречи той же комнаты для удержания."""
+    first = client.post("/api/jobs", json={
+        "meeting_id": "9814832360",
+        "start_at": "2030-01-01T10:00:00Z",
+    }).json()["id"]
+    client.post("/api/jobs", json={
+        "meeting_id": "9999999999",
+        "start_at": "2030-01-01T10:30:00Z",
+    })
+    client.post("/api/jobs", json={
+        "meeting_id": "9814832360",
+        "start_at": "2030-01-01T11:00:00Z",
+    })
+    info = client.get(f"/api/jobs/{first}/join-info").json()
+    assert info["next_room_start_at"] is not None
+    got = dt.datetime.fromisoformat(
+        info["next_room_start_at"].replace("Z", "+00:00"))
+    assert got == dt.datetime(2030, 1, 1, 11, 0,
+                              tzinfo=dt.timezone.utc)
 
 
 def test_finished_from_launching_recovers_to_processing(client):
@@ -185,6 +209,40 @@ def test_finished_from_launching_recovers_to_processing(client):
     r = client.post(f"/api/jobs/{jid}/finished", json={})
     assert r.status_code == 200
     assert client.get(f"/api/jobs/{jid}").json()["status"] == "processing"
+
+
+def test_finished_relaunches_next_room_busy_job(client, monkeypatch):
+    """End meeting for all: следующая встреча той же комнаты, погашенная
+    room_busy на prejoin, возвращается в запуск после /finished."""
+    now = dt.datetime.now(dt.timezone.utc)
+    first = client.post("/api/jobs", json={
+        "meeting_id": "9814832370",
+        "topic": "Первая",
+        "start_at": (now - dt.timedelta(minutes=30)).isoformat(),
+    }).json()["id"]
+    second = client.post("/api/jobs", json={
+        "meeting_id": "9814832370",
+        "topic": "Вторая",
+        "start_at": (now - dt.timedelta(minutes=1)).isoformat(),
+    }).json()["id"]
+    assert client.post(f"/api/jobs/{first}/status",
+                       json={"status": "launching"}).status_code == 200
+    assert client.post(f"/api/jobs/{first}/status",
+                       json={"status": "recording"}).status_code == 200
+    assert client.post(f"/api/jobs/{second}/status", json={
+        "status": "failed", "fail_reason": "room_busy",
+    }).status_code == 200
+    pushes = []
+    monkeypatch.setattr("mnema.core.jobs_launch._queue_push",
+                        lambda key, payload: pushes.append((key, payload)) or True)
+    r = client.post(f"/api/jobs/{first}/finished",
+                    json={"end_reason": "meeting_ended"})
+    assert r.status_code == 200
+    got = client.get(f"/api/jobs/{second}").json()
+    assert got["status"] == "launching"
+    assert got["fail_reason"] is None
+    assert any(e["event"] == "room_busy_retry" for e in got["events"])
+    assert len(pushes) == 1
 
 
 def test_finished_already_processing_requeues(client, monkeypatch):

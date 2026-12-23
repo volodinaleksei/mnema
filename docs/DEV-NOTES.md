@@ -31,7 +31,8 @@
   (и на дашборде после probe; `/health` внешние сервисы не опрашивает).
 - Статусы Job: `scheduled → launching → recording → processing →
   [awaiting_review?] → [awaiting_llm?] → done | failed`; архив —
-  `scheduled → uploading → processing → …`; `failed → processing | uploading`,
+  `scheduled → uploading → processing → …`; `failed → processing | uploading |
+  scheduled` (авто-перезапуск `room_busy` после `/finished`),
   `done → processing`. Разрешённые переходы — `ALLOWED_TRANSITIONS` в
   `mnema/core/pipeline.py`; недопустимый → 409.
 - Карта кода `mnema/core/`: `pipeline.py` — статусы и переходы, `stages.py` —

@@ -11,7 +11,8 @@ import { createLogger } from "./log.js";
 import {
   decideSilence, shouldAskConfirmEnd, shouldAlertSilence,
 } from "./silence.js";
-import { durationDeadlineMs } from "./deadline.js";
+import { durationDeadlineMs, joinDeadlineMs } from "./deadline.js";
+import { roomHoldUntilMs } from "./room_hold.js";
 import { segKey, MIN_SEGMENT_BYTES } from "./seg_key.js";
 import { finalize } from "./salvage.js";
 import { chunkWritePlan, shouldAbortWait, writeAllSync } from "./record_guard.js";
@@ -86,7 +87,8 @@ export const EVENT = {
   NAVIGATING: "navigating", PREJOIN: "prejoin", WAITING_ROOM: "waiting_room",
   JOINED: "joined", ENDED: "ended", BOT_WALL: "bot_wall", LOGIN_REQUIRED: "login_required",
   TRACK_ADDED: "track_added", TRACK_REMOVED: "track_removed",
-  CHUNKS_SAVED: "chunks_saved", SILENCE: "silence", RELOAD: "reload", ERROR: "error",
+  CHUNKS_SAVED: "chunks_saved", SILENCE: "silence", ROOM_HOLD: "room_hold",
+  RELOAD: "reload", ERROR: "error",
 };
 
 // Скриншот страницы в момент сбоя: png на общем volume (/data), API заберёт
@@ -204,7 +206,7 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
       lastChunksTs: Date.now(), lastSoundTs: Date.now(),
       lastNavTs: Date.now(), chunksSaved: 0, vnc, endAtMs: null,
       startAtMs: null, durationMaxMin: null,
-      hardEndMs: null,
+      hardEndMs: null, holdUntilMs: null, roomHeld: false,
       jobId, confirmAskedTs: null, silenceAlerted: false, browserTotal: {},
       wrongPasswordSeen: false,
       passcodeSeen: false, passcodeResolveTried: false, passcodeAlerted: false,
@@ -593,7 +595,9 @@ function positiveIntOrNull(value) {
 }
 
 async function joinMeeting(page, cfg, state, onEvent, jobId) {
-  const deadlineMs = Date.now() + (cfg.joinDeadlineMin * 60 - cfg.prejoinSeconds) * 1000;
+  const deadlineMs = joinDeadlineMs({
+    nowMs: Date.now(), joinDeadlineMin: cfg.joinDeadlineMin,
+  });
   // Аудит 12.2026: убран бэкдор MNEMA_JOIN_URL («тестовая фикстура» в боевом
   // коде): переменная появилась бы в env — ВСЕ встречи входили бы по одной
   // фикстуре-ссылке, тихая подмена цели записи. Тесты подменяют fetchJobMeta.
@@ -1711,17 +1715,44 @@ async function waitForEnd(page, cfg, state, onEvent) {
       nullStreak = 0;
       lastLevelDb = levelDb;
     }
+    const nowMs = Date.now();
     const d = decideSilence({
-      nowMs: Date.now(), joinedAtMs: state.joinedAt, lastSoundTsMs: state.lastSoundTs,
+      nowMs, joinedAtMs: state.joinedAt, lastSoundTsMs: state.lastSoundTs,
       levelDb, thresholdDb: cfg.silenceLevelDb, graceMs, silenceMs: silenceLimitMs,
       endAtMs: state.endAtMs,
     });
     state.lastSoundTs = d.lastSoundTs;
+    // Удержание в комнате: перед выходом по тишине проверяем, не начинается
+    // ли скоро следующая встреча того же Zoom-ID (она могла уже получить
+    // failed(room_busy) на prejoin, пока мы ещё в комнате). Если да —
+    // остаёмся и ждём её фактического начала, чтобы split забрал её из этой
+    // же записи. Решение кэшируется до holdUntil, API зовём только по
+    // истечении окна/перехода к следующей встрече.
+    if (d.leave && cfg.roomHoldGraceMin > 0
+        && (state.holdUntilMs === null || nowMs >= state.holdUntilMs)) {
+      const meta = await fetchJobMeta(state.jobId);
+      const nextStartMs = meta ? metaTsMs(meta.next_room_start_at) : null;
+      state.holdUntilMs = roomHoldUntilMs({
+        nowMs, nextStartMs,
+        lookaheadMs: cfg.roomHoldLookaheadMin * 60 * 1000,
+        graceMs: cfg.roomHoldGraceMin * 60 * 1000,
+      });
+      if (state.holdUntilMs !== null) {
+        state.roomHeld = true;
+        onEvent(EVENT.ROOM_HOLD,
+          `тишина ${d.silenceMin.toFixed(1)} мин, но следующая встреча этой ` +
+          `комнаты в ${new Date(nextStartMs).toISOString()} — остаюсь до ` +
+          `${new Date(state.holdUntilMs).toISOString()}`);
+      }
+    }
+    const holdingRoom = d.leave && state.holdUntilMs !== null
+      && nowMs < state.holdUntilMs;
     // ранний alert: тишина идёт долго, но встреча могла быть живой —
     // пишем оператору сразу, не дожидаясь автовыхода по endAt, иначе
-    // вся встреча потеряется (incident job 56: 29 min тишины)
-    if (shouldAlertSilence({
-      nowMs: Date.now(), joinedAtMs: state.joinedAt,
+    // вся встреча потеряется (incident job 56: 29 min тишины).
+    // Во время намеренного удержания под следующую встречу не шумим.
+    if (!holdingRoom && shouldAlertSilence({
+      nowMs, joinedAtMs: state.joinedAt,
       lastSoundTsMs: d.lastSoundTs, levelDb,
       alertMs: cfg.silenceAlertMin * 60 * 1000,
       alreadyAlerted: state.silenceAlerted,
@@ -1740,15 +1771,16 @@ async function waitForEnd(page, cfg, state, onEvent) {
     // плановое окончание встречи прошло, но звук не измеряется
     // (слепой детектор) — не выходим сами, а спрашиваем оператора
     // (письмо: «Завершить» + VNC + shot)
-    if (shouldAskConfirmEnd({ nowMs: Date.now(), endAtMs: state.endAtMs,
+    if (shouldAskConfirmEnd({ nowMs, endAtMs: state.endAtMs,
                               nullStreak, blindMin: CONFIRM_END_BLIND_WINDOWS,
                               confirmAskedTs: state.confirmAskedTs })) {
       await askConfirmEnd(page, cfg, state, onEvent,
         `уровень звука недоступен ${nullStreak * 10} с после планового окончания встречи — непонятно, идёт ли совещание`);
     }
-    if (d.leave) {
+    if (d.leave && !holdingRoom) {
+      const holdNote = state.roomHeld ? " (после удержания в комнате)" : "";
       onEvent(EVENT.ENDED,
-        `тишина ${d.silenceMin.toFixed(1)} мин подряд (> ${cfg.silenceEndTimeoutMin}) — автовыход`);
+        `тишина ${d.silenceMin.toFixed(1)} мин подряд (> ${cfg.silenceEndTimeoutMin}) — автовыход${holdNote}`);
     await state.stopRecorders?.();
     // Аудит 12.2026: флаг гасится СРАЗУ после остановки рекордеров — иначе
     // flushTimer продолжал тикать: каждый неакакнутый чанок после закрытия fd

@@ -2,7 +2,7 @@
 // Запуск: node --test web-bot/test/
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { durationDeadlineMs } from "../src/deadline.js";
+import { durationDeadlineMs, joinDeadlineMs } from "../src/deadline.js";
 
 const MIN = 60 * 1000;
 const START = 1_000_000;
@@ -56,4 +56,20 @@ test("duration числовой строкой принимается", () => {
     startMs: START, durationMaxMin: "45", endAtMs: null,
   });
   assert.equal(d, START + 45 * MIN);
+});
+
+test("joinDeadlineMs: JOIN_DEADLINE_MIN от запуска (без вычитания prejoin)", () => {
+  assert.equal(joinDeadlineMs({ nowMs: START, joinDeadlineMin: 15 }),
+    START + 15 * MIN);
+});
+
+test("joinDeadlineMs: числовая строка и дробные минуты", () => {
+  assert.equal(joinDeadlineMs({ nowMs: START, joinDeadlineMin: "7.5" }),
+    START + 7.5 * MIN);
+});
+
+test("joinDeadlineMs: 0/мусор/NaN — сразу дедлайн (не ждём)", () => {
+  for (const v of [0, -5, NaN, null, "abc"]) {
+    assert.equal(joinDeadlineMs({ nowMs: START, joinDeadlineMin: v }), START);
+  }
 });

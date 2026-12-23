@@ -466,6 +466,7 @@ async function postFinished(jobId, run) {
     webm_path: run.webm, wav_path: run.wav || null, mp3_path: run.mp3 || null,
     duration_s: run.duration_s || null,
     sizes: run.sizes || {},
+    end_reason: run.end_reason || null,
   });
   if (!r.ok) {
     log.error(`finished post ${jobId} -> ${r.status} ${r.text || ""} — ` +

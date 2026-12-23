@@ -36,7 +36,7 @@ ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     "awaiting_llm": {"processing", "done", "failed"},
     "awaiting_review": {"done", "processing", "failed"},
     "done": {"processing"},
-    "failed": {"processing", "uploading"},
+    "failed": {"processing", "uploading", "scheduled"},
     "cancelled": set(),
 }
 

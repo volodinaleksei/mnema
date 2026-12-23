@@ -416,6 +416,119 @@ def test_request_profile_repair_kill_switch(db, monkeypatch):
     assert calls == []
 
 
+# ---- ревью-раунд 2: общие хелперы, батчинг repair, гость ----------------------
+def test_pyannote_policy_is_single_source():
+    """Политика версии/токена pyannote должна жить в одном месте: две копии
+    разъехались бы молча (одна загрузка уехала бы на новый API, другая нет)."""
+    from mnema.core import diarize, pyannote_compat, speaker
+    assert diarize._pyannote_major is speaker._pyannote_major
+    assert diarize._pyannote_major is pyannote_compat.pyannote_major
+    assert diarize._auth_kwargs is speaker._auth_kwargs
+    assert diarize._auth_kwargs is pyannote_compat.auth_kwargs
+
+
+def test_run_repair_profiles_batches_and_continues(db, monkeypatch):
+    from mnema.core.db import get_session
+    from mnema.core.models import VoiceProfile
+    monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: "pyannote")
+    for i in range(6):
+        sp = db / f"s{i}.wav"
+        sp.write_bytes(b"x")
+        _profile(f"P{i}", embedding=[0.1] * 32, sample_paths=[str(sp)])
+
+    def fake_repair(pid):
+        # как настоящий reverify: профиль становится совместимым
+        with get_session() as s:
+            v = s.get(VoiceProfile, pid)
+            v.embedding = [0.1] * 256
+            stats = dict(v.match_stats or {})
+            stats["embedding_model"] = "pyannote/wespeaker-voxceleb-resnet34-LM"
+            v.match_stats = stats
+            s.commit()
+    done = []
+
+    def rec(pid):
+        done.append(pid)
+        fake_repair(pid)
+    monkeypatch.setattr("mnema.worker.tasks.run_reverify_profile", rec)
+    monkeypatch.setattr("mnema.worker.tasks._enqueue_rematch_pending", lambda: None)
+    enq = []
+    monkeypatch.setattr("mnema.core.queue.enqueue_job",
+                        lambda name, func, *a, **kw: enq.append(func) or "rq")
+    from mnema.worker.tasks import _REPAIR_BATCH, run_repair_profiles
+    run_repair_profiles()
+    assert len(done) == _REPAIR_BATCH == 5
+    assert enq == ["mnema.worker.tasks.run_repair_profiles"]
+    enq.clear()
+    run_repair_profiles()
+    assert len(done) == 6
+    assert enq == []  # кандидаты кончились — продолжение не нужно
+
+
+def test_run_repair_profiles_attempt_ts_before_repair(db, monkeypatch):
+    """Штамп попытки ставится ДО пересборки: kill по timeout не должен
+    стирать учёт уже обработанного профиля."""
+    from mnema.core.db import get_session
+    from mnema.core.models import VoiceProfile
+    seen = {}
+
+    def fake_repair(pid):
+        with get_session() as s:
+            v = s.get(VoiceProfile, pid)
+            seen["had_attempt"] = "repair_attempt_ts" in (v.match_stats or {})
+    sp = db / "s.wav"
+    sp.write_bytes(b"x")
+    _profile("P", embedding=[0.1] * 32, sample_paths=[str(sp)])
+    monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: "pyannote")
+    monkeypatch.setattr("mnema.worker.tasks.run_reverify_profile", fake_repair)
+    monkeypatch.setattr("mnema.worker.tasks._enqueue_rematch_pending", lambda: None)
+    from mnema.worker.tasks import run_repair_profiles
+    run_repair_profiles()
+    assert seen["had_attempt"] is True
+
+
+def test_request_profile_repair_debounce_before_heavy_check(db, monkeypatch):
+    """Свежий штамп пропускает профиль ДО тяжёлого расчёта источников."""
+    calls = []
+    import mnema.core.speaker_backfill as sb
+    real = sb.profile_repair_source_keys
+    monkeypatch.setattr(sb, "profile_repair_source_keys",
+                        lambda s, v: calls.append(1) or real(s, v))
+    now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+    _profile("Fresh", embedding=[0.1] * 32,
+             match_stats={"repair_attempt_ts": now_iso})
+    monkeypatch.delenv("VOICE_AUTO_REPAIR", raising=False)
+    assert sb.request_profile_repair() is False
+    assert calls == []
+
+
+# ---- гость не должен обучать подсказанный профиль -----------------------------
+def test_guest_answer_clears_hinted_candidate(db):
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, ReviewRequest, Segment, VoiceProfile
+    pid = _profile("Employee", embedding=[0.1] * 256,
+                   match_stats={"embedding_model":
+                                "pyannote/wespeaker-voxceleb-resnet34-LM"})
+    with get_session() as s:
+        s.add(Job(id=90, topic="t", status="awaiting_review", source="upload"))
+        s.add(Segment(job_id=90, t_start=0, t_end=5, text="x",
+                      speaker_id="S0", diar_label="S0",
+                      speaker_source="unresolved"))
+        r = ReviewRequest(job_id=90, cluster_label="S0", status="pending",
+                          candidate_profile_id=pid, similarity=0.5)
+        s.add(r)
+        s.commit()
+        rid = r.id
+    from mnema.core.speaker import apply_review_answer
+    name = apply_review_answer(rid, None, "Гость", False, "ops")
+    assert name == "Гость"
+    with get_session() as s:
+        r = s.get(ReviewRequest, rid)
+        assert r.candidate_profile_id is None
+        assert r.similarity is None
+        assert (s.get(VoiceProfile, pid).match_stats or {}).get("confirmed") is None
+
+
 def test_request_profile_repair_skips_empty_new_profile(db, monkeypatch):
     _profile("Empty")
     calls = []

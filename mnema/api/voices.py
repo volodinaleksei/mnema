@@ -35,11 +35,12 @@ def api_profiles():
                     "samples": len(v.sample_paths or []),
                     "consent": v.consent_ts is not None,
                     "match_stats": v.match_stats}
-            ps = profile_summary(v)
+            ps = profile_summary(s, v)
             item.update({"embedding_model": ps["embedding_model"],
                          "dims": ps["dims"],
                          "compatible_vectors": ps["compatible_vectors"],
-                         "needs_reembed": ps["needs_reembed"]})
+                         "needs_reembed": ps["needs_reembed"],
+                         "repair_sources": ps["repair_sources"]})
             out.append(item)
         return out
 

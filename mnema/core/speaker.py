@@ -15,6 +15,10 @@ from sqlalchemy import select
 from . import settings
 from .db import get_session
 from .models import ReviewRequest, Segment, VoiceProfile
+# Общий хелпер версии/токена pyannote: та же политика для диаризации и
+# эмбеддингов, два определения разъехались бы молча
+from .pyannote_compat import auth_kwargs as _auth_kwargs
+from .pyannote_compat import pyannote_major as _pyannote_major
 from .validation import (EMPLOYEE_NAME_MAX, SPEAKER_NAME_MAX, clip_str,
                         normalize_name)
 
@@ -42,21 +46,6 @@ def embedding_model() -> str:
 def embedding_dim(model: str | None = None) -> int | None:
     """Известная размерность модели (None для неизвестной)."""
     return _EMBEDDING_DIMS.get(model or embedding_model())
-
-
-def _pyannote_major() -> int:
-    try:
-        import pyannote.audio as pa
-        return int(str(getattr(pa, "__version__", "3")).split(".")[0])
-    except Exception:  # noqa: BLE001
-        return 3
-
-
-def _auth_kwargs(token: str) -> dict:
-    """pyannote 4 переименовал use_auth_token -> token (breaking change)."""
-    if _pyannote_major() >= 4:
-        return {"token": token or None}
-    return {"use_auth_token": token}
 
 
 def profile_embedding_model(v) -> str | None:
@@ -356,7 +345,12 @@ def apply_review_answer(rid: int, employee_id: int | None, employee_name: str | 
             name = v.employee_name if v else employee_name
             r.candidate_profile_id = employee_id
         else:
+            # гость/не из реестра: имя кластеру — без профиля и без enroll.
+            # Обязано погасить подсказанного кандидата, иначе run_voice_enroll
+            # доклеет голос гостя в сетку эталонов подсказанного сотрудника
             name = employee_name
+            r.candidate_profile_id = None
+            r.similarity = None
         name = clip_str(name, SPEAKER_NAME_MAX, field="segment.speaker_name")
         r.status = "confirmed"
         r.answered_by = answered_by

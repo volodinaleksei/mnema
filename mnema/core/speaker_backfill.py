@@ -295,14 +295,9 @@ def request_profile_repair(force: bool = False) -> bool:
         for v in s.scalars(select(VoiceProfile)).all():
             if not profile_needs_reembed(v):
                 continue
-            current = profile_repair_source_keys(s, v)
-            if not current:
-                continue
             stats = dict(v.match_stats or {})
-            failed = stats.get("repair_failed_keys")
-            if isinstance(failed, list) \
-                    and set(current) <= {str(x) for x in failed}:
-                continue  # источников не прибавилось с неудачной попытки
+            # дешёвый debounce — ДО тяжёлого расчёта источников: вне окна
+            # тик не должен каждый раз читать review_requests и stat()-ить файлы
             stamps = [stats.get(k) for k in ("repair_requested_ts",
                                              "repair_attempt_ts")]
             fresh = False
@@ -320,6 +315,13 @@ def request_profile_repair(force: bool = False) -> bool:
                     continue
             if fresh:
                 continue
+            current = profile_repair_source_keys(s, v)
+            if not current:
+                continue
+            failed = stats.get("repair_failed_keys")
+            if isinstance(failed, list) \
+                    and set(current) <= {str(x) for x in failed}:
+                continue  # источников не прибавилось с неудачной попытки
             due.append(v.id)
     if not due:
         return False

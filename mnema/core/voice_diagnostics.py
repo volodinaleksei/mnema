@@ -26,7 +26,13 @@ def _vector_dims(v) -> list[int]:
     return out
 
 
-def profile_summary(v) -> dict:
+def profile_summary(s, v) -> dict:
+    """Карточка профиля для диагностики/UI.
+
+    repair_sources — число ЖИВЫХ источников пересборки эталона (0 при
+    needs_reembed = голос придётся перерегистрировать: авто-repair его не
+    чинит, записи съедены retention)."""
+    from .speaker_backfill import profile_repair_source_keys
     vecs = profile_embedding_vectors(v)
     return {
         "id": v.id,
@@ -36,17 +42,22 @@ def profile_summary(v) -> dict:
         "refs": len(v.ref_embeddings or []),
         "compatible_vectors": len(vecs),
         "needs_reembed": profile_needs_reembed(v),
+        "repair_sources": len(profile_repair_source_keys(s, v)),
         "match_stats": v.match_stats or {},
     }
 
 
-def collect_diagnostics(include_calibration: bool = False) -> dict:
+def collect_diagnostics(profiles: list | None = None,
+                       include_calibration: bool = False) -> dict:
     """Сводка распознавания голосов. Калибровка (попарные cosine всех
     эталонов, O(n²)) — только по явному запросу: она тяжёлая и в страницах
-    не нужна на каждой загрузке."""
+    не нужна на каждой загрузке. profiles — уже загруженные строки
+    (страница /voices грузит их сама — не читаем таблицу дважды); без них —
+    выборка из БД здесь."""
     with get_session() as s:
-        profiles = list(s.scalars(select(VoiceProfile)).all())
-        p_summaries = [profile_summary(v) for v in profiles]
+        if profiles is None:
+            profiles = list(s.scalars(select(VoiceProfile)).all())
+        p_summaries = [profile_summary(s, v) for v in profiles]
 
         seg_rows = s.execute(select(
             Segment.speaker_source, func.count(Segment.id),
@@ -82,6 +93,10 @@ def collect_diagnostics(include_calibration: bool = False) -> dict:
             "total": len(p_summaries),
             "compatible": sum(1 for p in p_summaries if p["compatible_vectors"]),
             "needs_reembed": sum(1 for p in p_summaries if p["needs_reembed"]),
+            "repairable": sum(1 for p in p_summaries
+                              if p["needs_reembed"] and p["repair_sources"]),
+            "unrepairable": sum(1 for p in p_summaries
+                                if p["needs_reembed"] and not p["repair_sources"]),
             "empty": sum(1 for p in p_summaries if not p["dims"]),
             "dims": {str(k): v for k, v in sorted(dims.items())},
             "models": dict(models),

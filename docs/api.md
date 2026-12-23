@@ -906,16 +906,20 @@ maintenance по истечении `REVIEW_TIMEOUT_HOURS`; `mixed` — все �
 }
 ```
 
-Фрагменты с `speaker_source=multi_voice` (в двух голосах в одной VAD-строке)
+Фрагменты с `speaker_source=multi_voice` (два голоса в одной VAD-строке)
 имя НЕ получают — реплики второго человека не должны появляться под первым
-именем; такие фрагменты остаются на ручной правке сегментов.
+именем. Флаг снимается, когда пословная разбивка (см. «Разделение говорящих
+при перебиваниях») расщепила строку на одноголосые куски и якорь стал
+одноголосым; смешанные останутся на ручной правке сегментов.
 
 `employee_name` обязателен при `create_new=true` или без `employee_id`: пустое
 после trim имя → `400`, профиль не создаётся, review остаётся `pending` (P3-9).
 При выборе профиля по `employee_id` имя необязательно.
 `create_new=false` без `employee_id` (например, `{"employee_name": "Гость"}`) —
 кластер получает имя без создания профиля и без enroll (гость/не из реестра;
-кнопка «Гость / не из реестра» в `/reviews`).
+кнопка «Гость / не из реестра» в `/reviews`); подсказанный ранее кандидат
+(`candidate_profile_id`) при этом гасится — голос гостя не должен попадать в
+сетку эталонов подсказанного сотрудника.
 
 После ответа кластер переобучается (enroll в workere) и, если все уточнения
 закрыты, анализ возобновляется (переход `awaiting_review → processing`).
@@ -978,10 +982,14 @@ review закрывается (`status=skipped`) и анализ возобно�
 
 Список профилей:
 `[{id, employee_name, employee_id, position, samples, consent, match_stats,
-embedding_model, dims, compatible_vectors, needs_reembed}]`.
+embedding_model, dims, compatible_vectors, needs_reembed, repair_sources}]`.
 `embedding_model/dims/compatible_vectors/needs_reembed` — совместимость
 сохранённых эталонов с текущей `EMBEDDING_MODEL` (легаси 32-D/512-D после
 перехода на WeSpeaker 256-D попадают в `needs_reembed`).
+`repair_sources` — число живых источников пересборки эталона (файлы записей
+с микрофона, встречи с подтверждёнными кластерами, чей wav ещё на диске);
+`needs_reembed=true` с `repair_sources=0` — авто-repair бессилен, голос
+нужно перерегистрировать.
 
 ### `POST /api/voice-profiles`
 
@@ -1053,10 +1061,13 @@ embedding_model, dims, compatible_vectors, needs_reembed}]`.
 ### `GET /api/voice-diagnostics`
 
 Сводка распознавания голосов: `profiles` (total/compatible/needs_reembed/
-empty/dims/models/items), `segments` (total/by_source/unresolved_pct),
-`reviews` (by_status/pending/timeout), `diarization` (jobs_total/
-jobs_with_turns/diar_failed_jobs), `current_embedding_model`. Также доступно
+repairable/unrepairable/empty/dims/models/items), `segments` (total/
+by_source/unresolved_pct), `reviews` (by_status/pending/timeout),
+`diarization` (jobs_total/jobs_with_turns/diar_failed_jobs),
+`current_embedding_model`. Также доступно
 `python -m mnema.core.voice_diagnostics` (там калибровка считается всегда).
+`repairable` — несовместимые профили с живыми источниками (починятся);
+`unrepairable` — без них (только перерегистрация голоса).
 
 `calibration` (предложение порогов по эталонам: EER, t_confirm, t_hint) —
 тяжёлый попарный расчёт, поэтому выполняется только по явному запросу
@@ -1071,7 +1082,11 @@ jobs_with_turns/diar_failed_jobs), `current_embedding_model`. Также дос�
 живых источников (файлы записей удалены retention) не чинится и авто-режимом
 не повторяется; после неудачной попытки снимок источников фиксируется в
 `match_stats.repair_failed_keys` — повтор только при появлении нового
-источника. Ответ: `{"ok": true, "queued": bool}`
+источника. За проход обрабатывается не более 5 профилей (`_REPAIR_BATCH`);
+если кандидаты остались, задача переставляется в очередь для следующей пачки;
+`repair_attempt_ts` ставится до пересборки профиля, поэтому kill по timeout
+не приводит к повторной обработке уже починенных. Ответ: `{"ok": true,
+"queued": bool}`
 
 ### `POST /api/voice-profiles/rematch-pending`
 

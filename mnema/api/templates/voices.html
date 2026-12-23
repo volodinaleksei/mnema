@@ -12,7 +12,9 @@
   <h3>Диагностика распознавания</h3>
   <p class="muted">Модель эмбеддингов: <b>{{ diag.current_embedding_model }}</b>.
     Профили: {{ dp.total }}, совместимых эталонов: {{ dp.compatible }},
-    требуют пересборки: <b>{{ dp.needs_reembed }}</b>{% if dp.dims %}, размерности: {{ dp.dims }}{% endif %}.</p>
+    требуют пересборки: <b>{{ dp.needs_reembed }}</b>
+    (починяемы из записей: {{ dp.repairable }},
+    перерегистрируйте: <b>{{ dp.unrepairable }}</b>){% if dp.dims %}, размерности: {{ dp.dims }}{% endif %}.</p>
   <p class="muted">Сегменты: {{ ds.total }}, нераспознанных: {{ ds.unresolved_pct }}%
     ({{ ds.by_source.get('unresolved', {}).get('segments', 0) }} из {{ ds.total }}).
     Уточнения: ожидают {{ drv.pending }}, тайм-аут {{ drv.timeout }}.

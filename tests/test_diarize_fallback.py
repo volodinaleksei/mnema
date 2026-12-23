@@ -234,9 +234,10 @@ def test_diar_model_auto_by_version_and_override(monkeypatch):
 
 
 def test_auth_kwargs_by_major(monkeypatch):
-    monkeypatch.setattr(dz, "_pyannote_major", lambda: 4)
+    from mnema.core import pyannote_compat as pc
+    monkeypatch.setattr(pc, "pyannote_major", lambda: 4)
     assert dz._auth_kwargs("tok") == {"token": "tok"}
-    monkeypatch.setattr(dz, "_pyannote_major", lambda: 3)
+    monkeypatch.setattr(pc, "pyannote_major", lambda: 3)
     assert dz._auth_kwargs("tok") == {"use_auth_token": "tok"}
 
 

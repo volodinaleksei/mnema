@@ -570,10 +570,11 @@ def web_mail(request: Request):
 @router.get("/voices", response_class=HTMLResponse)
 def web_voices(request: Request):
     with get_session() as s:
-        profiles = s.scalars(select(VoiceProfile)).all()
+        profiles = list(s.scalars(select(VoiceProfile)).all())
     try:
+        # профили уже загружены — collect_diagnostics не читает таблицу второй раз
         from ..core.voice_diagnostics import collect_diagnostics
-        diagnostics = collect_diagnostics()
+        diagnostics = collect_diagnostics(profiles=profiles)
     except Exception as e:  # noqa: BLE001 — диагностика не должна ронять страницу
         diagnostics = {"error": str(e)}
     return templates.TemplateResponse(request, "voices.html", {

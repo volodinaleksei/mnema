@@ -754,45 +754,69 @@ def run_rematch_pending() -> None:
     log.info("rematch pending: обработано встреч %s", len(done))
 
 
+# Профилей за один проход run_repair_profiles: смена модели эмбеддингов
+# устаревает все профили разом, а rematch каждого — тяжёлый GPU-труд;
+# остаток дозаходится продолжением, а не одной многочасовой задачей
+_REPAIR_BATCH = 5
+
+
 def run_repair_profiles() -> None:
-    """Пересобрать эталоны всех несовместимых/пустых профилей + rematch.
+    """Пересобрать эталоны несовместимых/пустых профилей (пачкой) + rematch.
 
     Лечит легаси 32-D/512-D после смены модели эмбеддингов; выполняется в
     worker (нужен pyannote + wav встреч). Ошибка одного профиля не роняет
-    остальные. Если после попытки эталон всё ещё несовместим, в match_stats
-    ложится снимок живых источников (repair_failed_keys): авто-repair больше
-    не ставит задачу для профиля, пока источники не изменятся."""
+    остальные. Смена модели делает устаревшими СРАЗУ все профили, а rematch в
+    run_reverify_profile тяжёлый — за проход берётся не более _REPAIR_BATCH
+    профилей; если кандидаты остались, задача переставляется в очередь для
+    следующей пачки.
+
+    repair_attempt_ts ставится ДО пересборки профиля: при kill по timeout
+    задачи уже обработанные профили не повторяются. Если после попытки эталон
+    всё ещё несовместим, в match_stats ложится снимок живых источников
+    (repair_failed_keys): авто-repair больше не ставит задачу для профиля,
+    пока источники не изменятся."""
     settings.refresh_if_stale()
     from ..core.speaker import _embedding_backend, profile_needs_reembed
     if _embedding_backend() != "pyannote":
         return
     from ..core.speaker_backfill import profile_repair_source_keys
     with get_session() as s:
-        rows = [(v.id, profile_repair_source_keys(s, v))
-                for v in s.scalars(select(VoiceProfile)).all()
-                if profile_needs_reembed(v)]
-    rows = [(pid, keys) for pid, keys in rows if keys]
-    ids = [pid for pid, _keys in rows]
+        candidates = [v.id for v in s.scalars(select(VoiceProfile)).all()
+                      if profile_needs_reembed(v)
+                      and profile_repair_source_keys(s, v)]
+    ids = candidates[:_REPAIR_BATCH]
     for pid in ids:
+        now = dt.datetime.now(dt.timezone.utc).isoformat()
+        with get_session() as s:
+            v = s.get(VoiceProfile, pid)
+            if v is not None:
+                stats = dict(v.match_stats or {})
+                stats["repair_attempt_ts"] = now
+                v.match_stats = stats
+                s.commit()
         try:
             run_reverify_profile(pid)
         except Exception as e:  # noqa: BLE001
             log.warning("repair profile %s failed: %s", pid, e)
-    if ids:
-        now = dt.datetime.now(dt.timezone.utc).isoformat()
         with get_session() as s:
-            for v in s.scalars(select(VoiceProfile).where(
-                    VoiceProfile.id.in_(ids))).all():
+            v = s.get(VoiceProfile, pid)
+            if v is not None and profile_needs_reembed(v):
+                # пересборка не дала совместимого эталона — фиксируем, на каких
+                # источниках уже пытались (повтор — только при новых источниках)
                 stats = dict(v.match_stats or {})
-                stats["repair_attempt_ts"] = now
-                if profile_needs_reembed(v):
-                    # пересборка не дала совместимого эталона — фиксируем,
-                    # на каких источниках уже пытались
-                    stats["repair_failed_keys"] = profile_repair_source_keys(s, v)
+                stats["repair_failed_keys"] = profile_repair_source_keys(s, v)
                 v.match_stats = stats
-            s.commit()
+                s.commit()
+    if ids:
         _enqueue_rematch_pending()
-    log.info("repair profiles: обработано %s", len(ids))
+    if len(candidates) > len(ids):
+        from ..core.queue import enqueue_job
+        try:
+            enqueue_job("speaker", "mnema.worker.tasks.run_repair_profiles")
+        except Exception as e:  # noqa: BLE001 — остаток подхватит maintenance
+            log.warning("repair continuation enqueue failed: %s", e)
+    log.info("repair profiles: обработано %s, осталось %s",
+             len(ids), max(0, len(candidates) - len(ids)))
 
 
 def _cluster_source_key(job_id: int, cluster_label: str) -> str:

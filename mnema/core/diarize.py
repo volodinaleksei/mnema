@@ -19,6 +19,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import settings
+# Общая с speaker.py политика версии pyannote (см. pyannote_compat)
+from .pyannote_compat import auth_kwargs as _auth_kwargs
+from .pyannote_compat import pyannote_major as _pyannote_major
 
 log = logging.getLogger("mnema.diarize")
 
@@ -121,14 +124,6 @@ def diarize(wav: Path, vad_segments: list[dict]) -> list[str]:
     return labels
 
 
-def _pyannote_major() -> int:
-    try:
-        import pyannote.audio as pa
-        return int(str(getattr(pa, "__version__", "3")).split(".")[0])
-    except Exception:  # noqa: BLE001
-        return 3
-
-
 def _diar_model() -> str:
     """Модель диаризации: DIAR_MODEL или авто по версии pyannote.
 
@@ -140,12 +135,6 @@ def _diar_model() -> str:
     if _pyannote_major() >= 4:
         return "pyannote/speaker-diarization-community-1"
     return "pyannote/speaker-diarization-3.1"
-
-
-def _auth_kwargs(token: str) -> dict:
-    if _pyannote_major() >= 4:
-        return {"token": token or None}
-    return {"use_auth_token": token}
 
 
 def speaker_hint_for(attendees: list | None) -> dict | None:

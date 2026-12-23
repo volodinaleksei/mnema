@@ -71,16 +71,23 @@ def cluster_embedding(wav: Path, segs: list, turns: list | None = None
     cands = cands[:EMBED_MAX_SEGS]
     if not cands:
         return None
-    vecs = []
-    for _dur, t0, t1 in cands:
+    vecs: list[tuple[list[float], float]] = []
+    for dur, t0, t1 in cands:
         with tempfile.NamedTemporaryFile(suffix=".wav") as tf:
             extract_wav_slice(wav, t0, t1, Path(tf.name))
             vec = compute_embedding_for_file(Path(tf.name))
         if vec:
-            vecs.append(vec)
+            # длинные чистые фрагменты дают более устойчивый эмбеддинг:
+            # вклад взвешен длительностью (короткие 1.5-с реплики не
+            # перетягивают среднее наравне с 10-с)
+            vecs.append((vec, max(0.1, float(dur or 0.0))))
     if not vecs:
         return None
-    n = len(vecs[0])
-    mean = [sum(v[i] for v in vecs) / len(vecs) for i in range(n)]
+    vec_list = [v for v, _w in vecs]
+    weights = [w for _v, w in vecs]
+    n = len(vec_list[0])
+    total_w = sum(weights) or 1.0
+    mean = [sum(v[i] * w for v, w in zip(vec_list, weights)) / total_w
+            for i in range(n)]
     norm = math.sqrt(sum(x * x for x in mean)) or 1.0
     return [x / norm for x in mean]

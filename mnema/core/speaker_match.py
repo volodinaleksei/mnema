@@ -493,6 +493,17 @@ def phrase_match_cos() -> float:
         return 0.45
 
 
+def phrase_new_cos() -> float:
+    """Макс. cos с базой, при котором фраза может стать новым кластером.
+
+    Ниже keep (0.30), но выше 0: лёгкая вариация голоса/канала (cos 0.15–0.30)
+    остаётся в базовом кластере, а не плодит синтетические подкластеры."""
+    try:
+        return max(0.0, float(settings.get("PHRASE_NEW_COS", "0.15") or 0.15))
+    except ValueError:
+        return 0.15
+
+
 def apply_turn_edits(turns: list, edits: list[tuple[float, float, str, str]]) -> list:
     """Фразы, перенесённые resort, отпечатываются в turns: в окне [w0,w1)
     часть turn'а с меткой from_lbl заменяется на new_lbl, остальные turns и
@@ -582,7 +593,8 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
                                  split_parts_by_turns, word_split_enabled)
     from ..core.diarize import TurnTimeline
 
-    keep, match_min = phrase_keep_cos(), phrase_match_cos()
+    keep, match_min, new_min = (phrase_keep_cos(), phrase_match_cos(),
+                                phrase_new_cos())
     min_review_s = speaker_min_review_s()
     min_s = phrase_verify_min_s()
     known_labels = set(centroids)
@@ -709,13 +721,18 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
                 labels.append(lbl)
                 continue
             lbl = classify(e, base)
-            if lbl is None and tl is not None:
-                # двух разных нераспознанных голосов в одной строке нельзя
-                # сводить в один синтетический кластер: diar уже различила
-                # их метки, сохраняем её вместо общего base-p<id>
-                dl, dr = tl.dominant(float(p["s"]), float(p["e"]))
-                if dl and dl != base and dr >= min_cov:
-                    lbl = dl
+            if lbl is None:
+                if cosine(e, centroids[base]) >= new_min:
+                    # не «новый голос», а шумная/каналовая вариация своего же
+                    # кластера: не создаём синтетический подкластер
+                    lbl = base
+                elif tl is not None:
+                    # двух разных нераспознанных голосов в одной строке нельзя
+                    # сводить в один синтетический кластер: diar уже различила
+                    # их метки, сохраняем её вместо общего base-p<id>
+                    dl, dr = tl.dominant(float(p["s"]), float(p["e"]))
+                    if dl and dl != base and dr >= min_cov:
+                        lbl = dl
             labels.append(lbl or f"{base}-p{seg.id}")
         if len(set(labels)) <= 1:
             continue

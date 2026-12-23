@@ -139,8 +139,8 @@ def test_backfill_sets_mean_embedding(db, monkeypatch):
 def test_backfill_skips_profiles_with_existing_embedding(db, monkeypatch):
     monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: "pyannote")
     monkeypatch.setattr("mnema.core.speaker_backfill.cluster_embedding_for",
-                        lambda job_id, cluster: [1.0, 0.0])
-    pid = _add_profile("Already Emb.", embedding=[0.0, 0.0, 1.0])
+                        lambda job_id, cluster: [1.0] + [0.0] * 255)
+    pid = _add_profile("Already Emb.", embedding=[0.0, 0.0, 1.0] + [0.0] * 253)
     _add_review(10, "SPEAKER_00", pid)
     from mnema.core.speaker_backfill import backfill_profile_embeddings
     res = backfill_profile_embeddings()
@@ -148,7 +148,29 @@ def test_backfill_skips_profiles_with_existing_embedding(db, monkeypatch):
     from mnema.core.db import get_session
     from mnema.core.models import VoiceProfile
     with get_session() as s:
-        assert s.get(VoiceProfile, pid).embedding == [0.0, 0.0, 1.0]
+        assert s.get(VoiceProfile, pid).embedding == [0.0, 0.0, 1.0] + [0.0] * 253
+
+
+def test_backfill_repairs_legacy_wrong_dim_without_refresh(db, monkeypatch):
+    """P0.1: профиль с легаси 32-D hash-stub лечится и без --refresh
+    (иначе вечно сравнивается с 256-D эталонами как cosine 0)."""
+    monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: "pyannote")
+    new_vec = [1.0] + [0.0] * 255
+    monkeypatch.setattr("mnema.core.speaker_backfill.cluster_embedding_for",
+                        lambda job_id, cluster: new_vec)
+    pid = _add_profile("Legacy 32D", embedding=[0.1] * 32)
+    _add_review(11, "SPEAKER_00", pid)
+    from mnema.core.speaker_backfill import backfill_profile_embeddings
+    res = backfill_profile_embeddings()
+    assert "skip" not in res[pid]
+    from mnema.core.db import get_session
+    from mnema.core.models import VoiceProfile
+    from mnema.core.speaker import profile_has_compatible_embedding
+    with get_session() as s:
+        vp = s.get(VoiceProfile, pid)
+        assert len(vp.embedding) == 256
+        assert profile_has_compatible_embedding(vp)
+        assert vp.match_stats.get("embedding_model")
 
 
 def test_backfill_dry_run_does_not_write(db, monkeypatch):

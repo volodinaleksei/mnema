@@ -23,6 +23,80 @@ log = logging.getLogger("mnema.speaker")
 # ---- эмбеддинги --------------------------------------------------------------
 _backend_cache: dict = {}
 
+# Модель voiceprint-эмбеддингов. Раньше здесь был pyannote/embedding (старый
+# x-vector SincNet, 512-D), хотя диаризация 3.1 уже использует WeSpeaker
+# ResNet34; матчинг шёл в заведомо более слабом и отдельном пространстве.
+DEFAULT_EMBEDDING_MODEL = "pyannote/wespeaker-voxceleb-resnet34-LM"
+_EMBEDDING_DIMS = {
+    "pyannote/wespeaker-voxceleb-resnet34-LM": 256,
+    "pyannote/embedding": 512,
+}
+
+
+def embedding_model() -> str:
+    """Текущая модель эмбеддингов (env/UI EMBEDDING_MODEL, иначе дефолт)."""
+    return (settings.get("EMBEDDING_MODEL", "") or DEFAULT_EMBEDDING_MODEL).strip() \
+        or DEFAULT_EMBEDDING_MODEL
+
+
+def embedding_dim(model: str | None = None) -> int | None:
+    """Известная размерность модели (None для неизвестной)."""
+    return _EMBEDDING_DIMS.get(model or embedding_model())
+
+
+def _pyannote_major() -> int:
+    try:
+        import pyannote.audio as pa
+        return int(str(getattr(pa, "__version__", "3")).split(".")[0])
+    except Exception:  # noqa: BLE001
+        return 3
+
+
+def _auth_kwargs(token: str) -> dict:
+    """pyannote 4 переименовал use_auth_token -> token (breaking change)."""
+    if _pyannote_major() >= 4:
+        return {"token": token or None}
+    return {"use_auth_token": token}
+
+
+def profile_embedding_model(v) -> str | None:
+    """Модель, которой построены эталоны профиля (None — легаси без метки)."""
+    stats = getattr(v, "match_stats", None) or {}
+    val = stats.get("embedding_model")
+    return str(val).strip() if val else None
+
+
+def profile_embedding_vectors(v, model: str | None = None) -> list[list[float]]:
+    """Совместимые с текущей моделью векторы профиля (embedding + refs).
+
+    Размерность берётся из _EMBEDDING_DIMS (для известных моделей): легаси
+    32-D и старые 512-D после перехода на WeSpeaker (256-D) отсекаются.
+    Профиль с чужой/устаревшей меткой модели целиком считается несравнимым.
+    """
+    m = model or embedding_model()
+    stored = profile_embedding_model(v)
+    if stored and stored != m:
+        return []
+    dim = embedding_dim(m)
+    out: list[list[float]] = []
+    for vec in [getattr(v, "embedding", None)] + list(
+            getattr(v, "ref_embeddings", None) or []):
+        if not vec:
+            continue
+        if dim is not None and len(vec) != dim:
+            continue
+        out.append(vec)
+    return out
+
+
+def profile_has_compatible_embedding(v) -> bool:
+    return bool(profile_embedding_vectors(v))
+
+
+def profile_needs_reembed(v) -> bool:
+    """Профиль без совместимого эталона (пустой/легаси-размерность/старая модель)."""
+    return not profile_has_compatible_embedding(v)
+
 
 def _embedding_backend():
     """pyannote-embedding / SpeechBrain; None если недоступен (CPU stub)."""
@@ -62,15 +136,16 @@ _inference_cache: dict = {}
 
 
 def _get_inference(device_str: str):
-    """Кеш Inference по устройству: загрузка модели ~20 s, повторная на каждый
-    срез кластера — главный проигрыш по скорости speaker-шага."""
-    key = device_str
+    """Кеш Inference по (модель, устройство): загрузка модели ~20 s, повторная
+    на каждый срез кластера — главный проигрыш по скорости speaker-шага."""
+    model_name = embedding_model()
+    key = f"{model_name}@{device_str}"
     if key in _inference_cache:
         return _inference_cache[key]
     from pyannote.audio import Inference, Model
     import torch
     tok = settings.get("HF_TOKEN", "") or settings.get("HUGGINGFACE_TOKEN", "")
-    model = Model.from_pretrained("pyannote/embedding", use_auth_token=tok)
+    model = Model.from_pretrained(model_name, **_auth_kwargs(tok))
     inference = Inference(model, window="whole", device=torch.device(device_str))
     _inference_cache[key] = inference
     return inference
@@ -142,6 +217,19 @@ def thresholds() -> tuple[float, float]:
     return t_conf, t_hint
 
 
+def speaker_margin() -> float:
+    """Минимальный отрыв лучшего профиля от второго для auto-вердикта.
+
+    Иначе при сниженном пороге два похожих голоса в реестре дают ложное
+    автоматическое имя; при недостаточном отрыве остаёмся в hint (оператор
+    видит обоих кандидатов). 0 — выключить проверку отрыва.
+    """
+    try:
+        return max(0.0, float(settings.get("SPEAKER_MARGIN", "0.05") or 0.05))
+    except ValueError:
+        return 0.05
+
+
 def profile_similarity(embedding: list[float], v: VoiceProfile) -> float:
     """Max cosine по всем эталонам профиля (среднее + ref_embeddings).
 
@@ -150,7 +238,12 @@ def profile_similarity(embedding: list[float], v: VoiceProfile) -> float:
     записи (доклад/разговор) между эталоном и встречей.
     Размерности несовпадающие с запросом отбрасываются: cosine с zip
     даёт 'наугад' случайное значение, а легаси 32-D hash-stub'ы из БД
-    (старого api) с 512-D эталонами сравниваться вовсе не должны."""
+    (старого api) с 512-D эталонами сравниваться вовсе не должны.
+    Профили, помеченные другой моделью эмбеддингов, несравнимы целиком."""
+    model = embedding_model()
+    stored = profile_embedding_model(v)
+    if stored and stored != model:
+        return 0.0
     dim = len(embedding)
     best = 0.0
     if v.embedding and len(v.embedding) == dim:
@@ -165,20 +258,30 @@ def profile_similarity(embedding: list[float], v: VoiceProfile) -> float:
 
 
 def match_cluster(embedding: list[float]) -> tuple[str, VoiceProfile | None, float]:
-    """Возвр. ('auto'|'hint'|'unresolved', профиль|None, similarity)."""
+    """Возвр. ('auto'|'hint'|'unresolved', профиль|None, similarity).
+
+    auto требует не только порога, но и отрыва от второго профиля
+    (SPEAKER_MARGIN): при неоднозначности отдаём hint — оператор выберет.
+    """
     t_conf, t_hint = thresholds()
-    best_profile = None
-    best_sim = 0.0
+    margin = speaker_margin()
+    scored: list[tuple[float, VoiceProfile]] = []
     with get_session() as s:
         for v in s.scalars(select(VoiceProfile)).all():
             if not v.embedding and not v.ref_embeddings:
                 continue
             sim = profile_similarity(embedding, v)
-            if sim > best_sim:
-                best_sim, best_profile = sim, v
-    if best_profile and best_sim >= t_conf:
+            if sim > 0.0:
+                scored.append((sim, v))
+    if not scored:
+        return "unresolved", None, 0.0
+    scored.sort(key=lambda x: x[0], reverse=True)
+    best_sim, best_profile = scored[0]
+    second_sim = scored[1][0] if len(scored) > 1 else 0.0
+    clear = (best_sim - second_sim) >= margin
+    if best_sim >= t_conf and clear:
         return "auto", best_profile, best_sim
-    if best_profile and best_sim >= t_hint:
+    if best_sim >= t_hint:
         return "hint", best_profile, best_sim
     return "unresolved", None, best_sim
 

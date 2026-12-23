@@ -3,6 +3,33 @@
 {% block title %}Реестр голосов — Mnema{% endblock %}
 {% block content %}
 <div class="page-head"><h2>Реестр голосов</h2></div>
+{% if diag and not diag.error %}
+{% set dp = diag.profiles %}
+{% set ds = diag.segments %}
+{% set drv = diag.reviews %}
+{% set ddr = diag.diarization %}
+<div class="card">
+  <h3>Диагностика распознавания</h3>
+  <p class="muted">Модель эмбеддингов: <b>{{ diag.current_embedding_model }}</b>.
+    Профили: {{ dp.total }}, совместимых эталонов: {{ dp.compatible }},
+    требуют пересборки: <b>{{ dp.needs_reembed }}</b>{% if dp.dims %}, размерности: {{ dp.dims }}{% endif %}.</p>
+  <p class="muted">Сегменты: {{ ds.total }}, нераспознанных: {{ ds.unresolved_pct }}%
+    ({{ ds.by_source.get('unresolved', {}).get('segments', 0) }} из {{ ds.total }}).
+    Уточнения: ожидают {{ drv.pending }}, тайм-аут {{ drv.timeout }}.
+    Диаризация: turns есть у {{ ddr.jobs_with_turns }}/{{ ddr.jobs_total }} встреч,
+    сбоев diar_failed: {{ ddr.diar_failed_jobs }}.</p>
+  {% if diag.calibration and diag.calibration.eer is defined and diag.calibration.eer is not none %}
+  <p class="muted">Калибровка по эталонам (пар своих/чужих: {{ diag.calibration.same_pairs }}/{{ diag.calibration.diff_pairs }}):
+    EER {{ diag.calibration.eer }} при пороге {{ diag.calibration.eer_threshold }},
+    рекомендация SPEAKER_T_CONFIRM≈{{ diag.calibration.t_confirm }},
+    SPEAKER_T_HINT≈{{ diag.calibration.t_hint }}.</p>
+  {% endif %}
+  {% if dp.needs_reembed %}
+  <p><button type="button" onclick="repairProfiles()" title="Пересобрать эталоны всех несовместимых профилей и перематчить уточнения (worker)">Пересобрать несовместимые эталоны ({{ dp.needs_reembed }})</button></p>
+  {% endif %}
+  <p><button type="button" onclick="rematchPending()" title="Заново сопоставить кластеры во встречах с ожидающими уточнениями">Перепроверить очередь уточнений</button></p>
+</div>
+{% endif %}
 <div class="card">
   <h3>Регистрация нового голоса</h3>
   <form method="post" action="#" onsubmit="return false;">
@@ -155,6 +182,16 @@ async function editProfile(id){
   const j = await r.json();
   if(!r.ok){ alert('Не удалось сохранить: '+(j.detail||r.status)); return; }
   location.reload();
+}
+async function repairProfiles(){
+  const r = await fetch('/api/voice-profiles/repair', {method:'POST'});
+  const j = await r.json();
+  toast(j.queued ? 'Пересборка эталонов поставлена в очередь' : 'Очередь недоступна — повторите позже', j.queued ? 'ok' : 'warn');
+}
+async function rematchPending(){
+  const r = await fetch('/api/voice-profiles/rematch-pending', {method:'POST'});
+  const j = await r.json();
+  toast(j.queued ? 'Перепроверка уточнений поставлена в очередь' : 'Очередь недоступна — повторите позже', j.queued ? 'ok' : 'warn');
 }
 async function reverify(id){
   if(!confirm('Перепроверить распознавание для этого человека?\n\nWorker заново соберёт эталон из подтверждённых кластеров и записей и прогонит узнавание по всем его встречам. Новые несовпадения попадут в очередь уточнений.')) return;

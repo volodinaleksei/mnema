@@ -913,6 +913,9 @@ maintenance по истечении `REVIEW_TIMEOUT_HOURS`; `mixed` — все �
 `employee_name` обязателен при `create_new=true` или без `employee_id`: пустое
 после trim имя → `400`, профиль не создаётся, review остаётся `pending` (P3-9).
 При выборе профиля по `employee_id` имя необязательно.
+`create_new=false` без `employee_id` (например, `{"employee_name": "Гость"}`) —
+кластер получает имя без создания профиля и без enroll (гость/не из реестра;
+кнопка «Гость / не из реестра» в `/reviews`).
 
 После ответа кластер переобучается (enroll в workere) и, если все уточнения
 закрыты, анализ возобновляется (переход `awaiting_review → processing`).
@@ -974,7 +977,11 @@ review закрывается (`status=skipped`) и анализ возобно�
 ### `GET /api/voice-profiles`
 
 Список профилей:
-`[{id, employee_name, employee_id, position, samples, consent, match_stats}]`
+`[{id, employee_name, employee_id, position, samples, consent, match_stats,
+embedding_model, dims, compatible_vectors, needs_reembed}]`.
+`embedding_model/dims/compatible_vectors/needs_reembed` — совместимость
+сохранённых эталонов с текущей `EMBEDDING_MODEL` (легаси 32-D/512-D после
+перехода на WeSpeaker 256-D попадают в `needs_reembed`).
 
 ### `POST /api/voice-profiles`
 
@@ -1041,6 +1048,27 @@ review закрывается (`status=skipped`) и анализ возобно�
 
 Ручной перезапуск распознавания для человека (пересборка эталона + повторное
 узнавание всех встреч, выполняется в workere).
+Ответ: `{"ok": true, "queued": bool}`
+
+### `GET /api/voice-diagnostics`
+
+Сводка распознавания голосов: `profiles` (total/compatible/needs_reembed/
+empty/dims/models/items), `segments` (total/by_source/unresolved_pct),
+`reviews` (by_status/pending/timeout), `diarization` (jobs_total/
+jobs_with_turns/diar_failed_jobs), `calibration` (предложение порогов по
+эталонам: EER, t_confirm, t_hint; если эталонов достаточно) и
+`current_embedding_model`. Также доступно `python -m mnema.core.voice_diagnostics`.
+
+### `POST /api/voice-profiles/repair`
+
+Пересобрать эталоны всех несовместимых/пустых профилей (worker:
+`run_repair_profiles`, реэмбеддинг из записей/подтверждённых кластеров +
+rematch). Ответ: `{"ok": true, "queued": bool}`
+
+### `POST /api/voice-profiles/rematch-pending`
+
+Пере-матчить встречи с `pending`-уточнениями по текущим эталонам (worker:
+`run_rematch_pending`, до `SPEAKER_REMATCH_LIMIT` встреч за проход).
 Ответ: `{"ok": true, "queued": bool}`
 
 ---

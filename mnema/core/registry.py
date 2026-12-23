@@ -503,6 +503,22 @@ REGISTRY: tuple[Block, ...] = (
             if_empty="4 (32 на 30-мин записи даёт OOM; поднимать осторожно)"),
         Key("DIARIZER", DEFAULTED, "pyannote-3.1",
             readers="worker:asr", when="выбор модели диаризации", if_empty="pyannote-3.1"),
+        Key("DIAR_MODEL", DEFAULTED, "",
+            readers="worker:asr", when="модель диаризации pyannote (HF id)",
+            if_empty="авто: speaker-diarization-community-1 на pyannote 4.x, "
+                     "speaker-diarization-3.1 на 3.x",
+            comment="community-1 (VBx, overlap, exclusive) точнее 3.1 на "
+                    "собраниях; для отката задайте pyannote/speaker-diarization-3.1"),
+        Key("DIAR_ATTENDEES_HINT", DEFAULTED, "1",
+            readers="worker:speaker", when="верхняя граница числа спикеров из "
+            "attendees_json (+2 запас)",
+            if_empty="вкл (0 — не передавать max_speakers в pyannote)"),
+        Key("EMBEDDING_MODEL", DEFAULTED,
+            "pyannote/wespeaker-voxceleb-resnet34-LM",
+            readers="worker:speaker", when="модель voiceprint-эмбеддингов",
+            if_empty="pyannote/wespeaker-voxceleb-resnet34-LM (256-D)",
+            comment="раньше был pyannote/embedding (старый 512-D x-vector); "
+                    "смена модели требует пересборки эталонов профилей"),
         Key("DIAR_SEG_STEP", DEFAULTED, "0",
             readers="worker:speaker", when="чувствительность к коротким сменам голоса",
             if_empty="дефолт pyannote (1.0 s)",
@@ -575,6 +591,24 @@ REGISTRY: tuple[Block, ...] = (
         Key("SPEAKER_T_HINT", DEFAULTED, "0.45",
             readers="worker:speaker", when="порог кандидата на уточнение",
             if_empty="0.45"),
+        Key("SPEAKER_MARGIN", DEFAULTED, "0.05",
+            readers="worker:speaker", when="мин отрыв лучшего профиля от второго "
+            "для авто-подтверждения",
+            if_empty="0.05 (0 — не проверять отрыв)"),
+        Key("SPEAKER_REMATCH_PENDING", DEFAULTED, "1",
+            readers="worker:speaker", when="после enroll перематчить встречи с "
+            "pending-уточнениями (фоновая задача speaker)",
+            if_empty="вкл (0 — выкл)"),
+        Key("SPEAKER_REMATCH_LIMIT", DEFAULTED, "20",
+            readers="worker:speaker", when="потолок встреч за один rematch pending",
+            if_empty="20"),
+        Key("VOICE_AUTO_REPAIR", DEFAULTED, "1",
+            readers="api (maintenance)", when="авто-пересборка несовместимых "
+            "эталонов профилей (после смены модели/легаси)",
+            if_empty="вкл (0 — только кнопка/CLI)"),
+        Key("VOICE_REPAIR_RETRY_HOURS", DEFAULTED, "6",
+            readers="api (maintenance)", when="пауза между попытками авто-ремонта",
+            if_empty="6 ч"),
         Key("SPEAKER_MERGE_COS", DEFAULTED, "0.75",
             readers="worker:speaker",
             when="слияние переразбитых кластеров одного голоса до матчинга",
@@ -603,8 +637,15 @@ REGISTRY: tuple[Block, ...] = (
             readers="worker:speaker", when="мин cos с чужим центроидом для переноса "
             "фразы в него",
             if_empty="0.45"),
+        Key("PHRASE_NEW_COS", DEFAULTED, "0.15",
+            readers="worker:speaker", when="макс cos с базой, при котором фраза "
+            "создаёт новый синтетический кластер",
+            if_empty="0.15 (выше — остаётся в базе как вариация голоса)"),
         Key("REVIEW_TIMEOUT_HOURS", DEFAULTED, "48",
             readers="worker:speaker", when="тайм-аут уточнения", if_empty="48 ч"),
+        Key("REVIEW_REMINDER_HOURS", DEFAULTED, "6",
+            readers="api (maintenance)", when="напоминание о pending-уточнениях "
+            "до тайм-аута", if_empty="6 ч (0 — без напоминаний)"),
         Key("CONFIRM_END_TTL_HOURS", DEFAULTED, "48",
             readers="api (maintenance)", when="ссылка «Завершить запись» из письма",
             if_empty="48 ч", comment="<=0 — без срока действия (не рекомендуется)"),

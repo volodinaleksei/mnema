@@ -167,6 +167,46 @@ def _notify_protocol_ready(job_id: int) -> None:
                      "audio_url": audio})
 
 
+def notify_review_pending(job_id: int, reminder: bool = False) -> bool:
+    """Письмо оператору о pending-уточнениях (вход в awaiting_review или
+    напоминание до тайм-аута). Дедуп через SessionEvent review_pending /
+    review_reminder: maintenance-тик не шлёт повтор каждые 5 минут."""
+    event = "review_reminder" if reminder else "review_pending"
+    with get_session() as s:
+        job = s.get(Job, job_id)
+        if job is None:
+            return False
+        dup = s.scalars(select(SessionEvent.id).where(
+            SessionEvent.job_id == job_id,
+            SessionEvent.event == event).limit(1)).first()
+        if dup is not None:
+            return False
+        pending = len(s.scalars(select(ReviewRequest.id).where(
+            ReviewRequest.job_id == job_id,
+            ReviewRequest.status == "pending")).all())
+        if not pending:
+            return False
+        topic = job.topic or "(без темы)"
+        deadline = job.review_deadline
+        s.add(SessionEvent(job_id=job_id, event=event,
+                           detail=f"pending: {pending}, напоминание={reminder}"))
+        s.commit()
+    ns = NotifyService()
+    url = f"{ns.base_url}/reviews?job_id={job_id}"
+    title = ("Напоминание: ждут уточнения голосов" if reminder
+             else "Нужно уточнить голоса во встрече")
+    msg = (f"Встреча: {topic}\n"
+           f"Ожидают уточнения кластеров: {pending}.\n"
+           + (f"Дедлайн уточнений: {deadline.isoformat() if deadline else '—'}\n"
+              if reminder else "")
+           + f"Очередь уточнений: {url}")
+    ns.enqueue("alert", f"[Mnema] {title}: {topic}", msg,
+               dedup_key=f"review:{job_id}:{event}",
+               data={"message": msg, "topic": topic, "job_id": job_id,
+                     "job_url": url})
+    return True
+
+
 def register_recording_finished(job_id: int, *, webm_path: str | None,
                                 duration_s: float | None,
                                 events: list[dict] | None = None) -> None:
@@ -265,6 +305,7 @@ def review_timeout_check() -> int:
     hours = settings.get_int("REVIEW_TIMEOUT_HOURS", 48)
     now = dt.datetime.now(dt.timezone.utc)
     done = 0
+    reminders: list[int] = []
     with get_session() as s:
         jobs = s.scalars(select(Job).where(Job.status == "awaiting_review")).all()
         ids = []
@@ -290,7 +331,21 @@ def review_timeout_check() -> int:
                     r.answered_by = "timeout"
                 j.note = "уточнение по тайм-ауту: публикуем как определено"
                 ids.append(j.id)
+            else:
+                try:
+                    rem_h = float(settings.get("REVIEW_REMINDER_HOURS", "6") or 0)
+                except ValueError:
+                    rem_h = 6.0
+                if rem_h > 0 and hours > 0:
+                    window = min(rem_h, max(0.0, hours / 2.0))
+                    if window > 0 and now >= deadline - dt.timedelta(hours=window):
+                        reminders.append(j.id)
         s.commit()
+    for jid in reminders:
+        try:
+            notify_review_pending(jid, reminder=True)
+        except Exception:  # noqa: BLE001 — письмо не должно ронять maintenance
+            log.exception("review reminder failed for job %s", jid)
     # 5.1: после тайм-аута LLM-анализ всё равно выполняется (незавершённый
     # протокол — не результат); при уточнении "Голос N" имена остаются как есть.
     for jid in ids:

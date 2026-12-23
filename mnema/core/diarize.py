@@ -79,7 +79,7 @@ def _is_oom(e: BaseException) -> bool:
             or ("batch_size" in txt and "too large" in txt))
 
 
-def _run_with_batch_retry(pipe, wav: Path, batch: int):
+def _run_with_batch_retry(pipe, wav: Path, batch: int, **kwargs):
     """Запуск диаризации с уменьшением batch при OOM (32→16→…→1).
 
     Без этого один OOM возвращал всю встречу как один SPEAKER_UNKNOWN, а
@@ -88,7 +88,19 @@ def _run_with_batch_retry(pipe, wav: Path, batch: int):
     while True:
         _set_batch(pipe, b)
         try:
+            if kwargs:
+                return _run_pipeline(pipe, wav, **kwargs)
             return _run_pipeline(pipe, wav)
+        except TypeError as e:
+            # старая/кастомная версия pipeline не знает max_speakers —
+            # не роняем всю диаризацию в SPEAKER_UNKNOWN, повторяем без hint
+            if kwargs and ("max_speakers" in str(e)
+                           or "unexpected keyword" in str(e)):
+                log.warning("pyannote speaker hint rejected (%s) — retry without", e)
+                kwargs = {}
+                continue
+            if b <= 1 or not _is_oom(e):
+                raise
         except Exception as e:  # noqa: BLE001
             if b <= 1 or not _is_oom(e):
                 raise
@@ -109,7 +121,65 @@ def diarize(wav: Path, vad_segments: list[dict]) -> list[str]:
     return labels
 
 
-def diarize_with_turns(wav: Path, vad_segments: list[dict]
+def _pyannote_major() -> int:
+    try:
+        import pyannote.audio as pa
+        return int(str(getattr(pa, "__version__", "3")).split(".")[0])
+    except Exception:  # noqa: BLE001
+        return 3
+
+
+def _diar_model() -> str:
+    """Модель диаризации: DIAR_MODEL или авто по версии pyannote.
+
+    community-1 (pyannote 4.x) использует VBx-кластеризацию, лучше считает
+    спикеров и умеет overlap/exclusive; на 3.x остаётся 3.1."""
+    explicit = (settings.get("DIAR_MODEL", "") or "").strip()
+    if explicit:
+        return explicit
+    if _pyannote_major() >= 4:
+        return "pyannote/speaker-diarization-community-1"
+    return "pyannote/speaker-diarization-3.1"
+
+
+def _auth_kwargs(token: str) -> dict:
+    if _pyannote_major() >= 4:
+        return {"token": token or None}
+    return {"use_auth_token": token}
+
+
+def speaker_hint_for(attendees: list | None) -> dict | None:
+    """Подсказка pyannote по составу участников (attendees_json).
+
+    max_speakers = N_участников + 2 (запас на гостей/неучтённые входы), не
+    больше 16. Срабатывает от 2 участников: одинокий organizer в письме не
+    должен обрезать число реальных голосов."""
+    try:
+        if not settings.get_bool("DIAR_ATTENDEES_HINT", True):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    if not attendees:
+        return None
+    keys: set[str] = set()
+    for item in attendees:
+        if isinstance(item, str):
+            key = item.strip().lower()
+        elif isinstance(item, dict):
+            key = (str(item.get("email") or "").strip().lower()
+                   or str(item.get("name") or "").strip().lower())
+        else:
+            continue
+        if key:
+            keys.add(key)
+    if len(keys) < 2:
+        return None
+    max_speakers = min(16, len(keys) + 2)
+    return {"max_speakers": max_speakers}
+
+
+def diarize_with_turns(wav: Path, vad_segments: list[dict],
+                       speaker_hint: dict | None = None
                        ) -> tuple[list[str], list | None, list | None]:
     """(labels, turns, cov_ratios); turns — [[t_start, t_end, label], ...] по
     всей записи (None если диаризатор недоступен), cov_ratios — для каждого
@@ -121,7 +191,11 @@ def diarize_with_turns(wav: Path, vad_segments: list[dict]
     if backend is None:
         return ["SPEAKER_UNKNOWN"] * len(vad_segments), None, None
     try:
-        res = _pyannote_labels(backend, wav, vad_segments)
+        if speaker_hint:
+            res = _pyannote_labels(backend, wav, vad_segments,
+                                   speaker_hint=speaker_hint)
+        else:
+            res = _pyannote_labels(backend, wav, vad_segments)
         if isinstance(res, tuple):
             return res
         return res, None, None  # тестовые заглушки, возвращающие только метки
@@ -160,11 +234,11 @@ def _get_pyannote():
             tok = settings.get("HF_TOKEN", "") or settings.get("HUGGINGFACE_TOKEN", "")
             if not tok:
                 log.warning("pyannote: HF_TOKEN not set — loading gated model "
-                            "pyannote/speaker-diarization-3.1 may fail")
+                            "%s may fail", _diar_model())
             use_gpu = (settings.get("ASR_DEVICE", "cpu").startswith("cuda")
                        and torch.cuda.is_available())
-            pipe = Pipeline.from_pretrained("pyannote/speaker-diarization-3.1",
-                                            use_auth_token=tok)
+            model_name = _diar_model()
+            pipe = Pipeline.from_pretrained(model_name, **_auth_kwargs(tok))
         if pipe is None:
             raise RuntimeError("Pipeline.from_pretrained вернул None "
                                "(нет HF_TOKEN / нет доступа к gated-модели)")
@@ -191,8 +265,8 @@ def _get_pyannote():
         if use_gpu:
             device = torch.device(settings.get("ASR_DEVICE", "cuda:0"))
             pipe.to(device)
-            log.info("pyannote: device=%s fp16=%s batch=%s",
-                     device, _fp16_enabled(), batch)
+            log.info("pyannote: model=%s device=%s fp16=%s batch=%s",
+                     model_name, device, _fp16_enabled(), batch)
         _pipe = pipe
         return _pipe
     except Exception as e:  # noqa: BLE001
@@ -219,26 +293,44 @@ def _fp16_enabled() -> bool:
             and settings.get("ASR_DEVICE", "cpu").startswith("cuda"))
 
 
-def _run_pipeline(pipe, wav: Path):
+def _run_pipeline(pipe, wav: Path, **kwargs):
     """Запуск в fp16 через autocast (tensor cores): в pyannote 3.x вход всегда
-    float32, поэтому half() на весах падает — autocast конвертит активации сам."""
+    float32, поэтому half() на весах падает — autocast конвертит активации сам.
+
+    kwargs (num_speakers/min_speakers/max_speakers) прокидываются в pipeline;
+    None-значения отбрасываются, чтобы не передавать их в pyannote."""
     import torch
+    call_kw = {k: v for k, v in kwargs.items() if v is not None}
     with quiet_warnings():
         if _fp16_enabled() and torch.cuda.is_available():
             try:
                 with torch.autocast(device_type="cuda", dtype=torch.float16):
-                    return pipe(str(wav))
+                    return pipe(str(wav), **call_kw)
             except Exception as e:  # noqa: BLE001
                 log.warning("fp16 diarization failed (%s); falling back to fp32", e)
-        return pipe(str(wav))
+        return pipe(str(wav), **call_kw)
 
 
-def _pyannote_labels(pipe, wav: Path,
-                     vad_segments: list[dict]) -> tuple[list[str], list, list]:
+def _turns_from_output(result) -> list:
+    """turns из результата pyannote 3.x (Annotation) или 4.x (DiarizeOutput).
+
+    В 4.x community-1 возвращает объект с .speaker_diarization и
+    .exclusive_speaker_diarization; для overlap-детекции и multi_voice
+    берём обычную (не exclusive) разметку."""
+    ann = getattr(result, "speaker_diarization", result)
+    if not hasattr(ann, "itertracks"):
+        return []
+    return [[float(t.start), float(t.end), str(spk)]
+            for t, _, spk in ann.itertracks(yield_label=True)]
+
+
+def _pyannote_labels(pipe, wav: Path, vad_segments: list[dict],
+                     speaker_hint: dict | None = None
+                     ) -> tuple[list[str], list, list]:
     diar = _run_with_batch_retry(
-        pipe, wav, getattr(pipe, "_mnema_batch", _diar_batch()))
-    turns = [[float(t.start), float(t.end), str(spk)]
-             for t, _, spk in diar.itertracks(yield_label=True)]
+        pipe, wav, getattr(pipe, "_mnema_batch", _diar_batch()),
+        **(speaker_hint or {}))
+    turns = _turns_from_output(diar)
     out: list[str] = []
     ratios: list[float] = []
     for seg in vad_segments:

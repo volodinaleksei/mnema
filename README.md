@@ -116,6 +116,18 @@ make gpu-down
 а качество диаризации важнее скорости. pyannote‑модели gated — нужен
 `HF_TOKEN`.
 
+Голосовой матчинг использует `EMBEDDING_MODEL`
+(по умолчанию `pyannote/wespeaker-voxceleb-resnet34-LM`, 256-D — та же
+WeSpeaker-модель, что внутри диаризации 3.1); смена модели/обновление с
+легаси 32-D/512-D эталонов требует пересборки профилей: автоматически
+(maintenance → `run_repair_profiles`) или вручную
+`python -m mnema.core.speaker_backfill --refresh` / кнопка «Пересобрать
+несовместимые эталоны» на странице «Реестр голосов». Диагностика и
+предложение порогов: `python -m mnema.core.voice_diagnostics` и
+`python -m mnema.core.voice_calibration`. Диаризация поддерживает pyannote
+3.x (3.1) и 4.x (`speaker-diarization-community-1`, VBx): модель
+выбирается автоматически по версии библиотеки или задаётся `DIAR_MODEL`.
+
 ## Конвейер обработки
 
 ```

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import math
 from pathlib import Path
 
@@ -93,18 +94,23 @@ def cluster_embedding_for(job_id: int, cluster: str) -> list[float] | None:
 
 def backfill_profile_embeddings(refresh: bool = False, max_jobs: int = 10,
                                 dry_run: bool = False) -> dict[int, str]:
-    from .speaker import _embedding_backend
+    from .speaker import (_embedding_backend, compute_embedding_for_file,
+                          profile_needs_reembed)
     if _embedding_backend() != "pyannote":
         raise RuntimeError(
             "embedding backend недоступен (нужен pyannote + HF_TOKEN) — "
             "запускайте backfill в контейнере worker'а, а не api")
-    from .speaker import compute_embedding_for_file
     results: dict[int, str] = {}
     with get_session() as s:
-        profiles = [(v.id, v.employee_name, v.embedding)
-                    for v in s.scalars(select(VoiceProfile)).all()]
-    for pid, name, existing in profiles:
-        if existing and not refresh:
+        profiles = [(v.id, v.employee_name) for v in
+                    s.scalars(select(VoiceProfile)).all()]
+    for pid, name in profiles:
+        # Легаси-профиль (32-D hash-stub / старая модель / пустой) лечим и без
+        # --refresh: иначе он вечно сравнивается с 256-D векторами как 0.
+        with get_session() as s:
+            vp = s.get(VoiceProfile, pid)
+            needs = vp is None or profile_needs_reembed(vp)
+        if not needs and not refresh:
             results[pid] = f"{name}: skip (embedding есть)"
             continue
         vecs: list[list[float]] = []
@@ -161,9 +167,11 @@ def _store_refs(vp: VoiceProfile, vecs: list[list[float]],
     идёт по max cosine по всем ref'ам, embedding — среднее кеш. Ключи
     ('job:<id>:<кластер>' / 'path:<файл>') сопоставлены ref'ам по позициям."""
     take = list(zip(sources_keys[-_REF_SET_MAX:], vecs[-_REF_SET_MAX:]))
+    from .speaker import embedding_model
     vp.ref_embeddings = [v for _k, v in take]
     stats = dict(vp.match_stats or {})
     stats["ref_sources"] = list(sources_keys[-_REF_SET_MAX:])
+    stats["embedding_model"] = embedding_model()
     vp.match_stats = stats
     sync_ref_cache(vp)
 
@@ -173,14 +181,30 @@ def append_ref(vp: VoiceProfile, emb: list[float], key: str) -> bool:
 
     Существующий одиночный embedding мигрирует в сеть при первом
     дополнении; vp.embedding всегда — среднее по сети (читается
-    match_cluster по старому)."""
-    keys = [str(k) for k in ((vp.match_stats or {}).get("ref_sources") or [])]
-    if key in keys:
+    match_cluster по старому). При смене модели/размерности старые ref'ы
+    отбрасываются: смешение пространств даёт cosine ~0 или случайные совпадения."""
+    from .speaker import embedding_model, profile_embedding_model
+    current = embedding_model()
+    stats = dict(vp.match_stats or {})
+    stored = profile_embedding_model(vp)
+    keys = [str(k) for k in (stats.get("ref_sources") or [])]
+    if key in keys and not (stored and stored != current):
         return False
     refs = [list(x) for x in (vp.ref_embeddings or [])]
+    model_changed = bool(stored and stored != current)
+    if model_changed:
+        refs, keys = [], []  # эталоны другой модели несовместимы
+    # смешанные размерности (старый баг/легаси): оставляем только векторы
+    # той же размерности, что и новый живой эталон
+    if refs and not any(len(x) == len(emb) for x in refs):
+        refs, keys = [], []
+    elif refs and any(len(x) != len(emb) for x in refs):
+        keep = [(r, k) for r, k in zip(refs, keys) if len(r) == len(emb)]
+        refs = [r for r, _k in keep]
+        keys = [k for _r, k in keep]
     if not refs:
-        keys = []  # ref-set пуст — ключи от несоответствующих legacy не значимы
-        if vp.embedding and len(vp.embedding) == len(emb):
+        keys = []  # ref-set пуст — ключи несоответствующих legacy не значимы
+        if not model_changed and vp.embedding and len(vp.embedding) == len(emb):
             refs = [list(vp.embedding)]  # migrate: одиночный вектор -> первый ref
             keys = ["legacy"]
         # иные размерности — легаси hash-stub (32-D) из старого api: в сеть
@@ -189,8 +213,8 @@ def append_ref(vp: VoiceProfile, emb: list[float], key: str) -> bool:
     keys.append(key)
     refs, keys = refs[-_REF_SET_MAX:], keys[-_REF_SET_MAX:]
     vp.ref_embeddings = refs
-    stats = dict(vp.match_stats or {})
     stats["ref_sources"] = keys
+    stats["embedding_model"] = current
     vp.match_stats = stats
     sync_ref_cache(vp)
     return True
@@ -216,6 +240,103 @@ def rematch_job(job_id: int) -> None:
         s.commit()
     from .pipeline import resume_after_reviews
     return resume_after_reviews(job_id)
+
+
+def profile_has_repair_sources(s, v: VoiceProfile) -> bool:
+    """Есть ли из чего пересобирать эталон: запись, старый вектор или
+    подтверждённый кластер. Пустой только что созданный профиль не повод
+    гонять repair каждые 6 часов."""
+    if v.sample_paths or v.embedding or v.ref_embeddings:
+        return True
+    return s.scalars(select(ReviewRequest.id).where(
+        ReviewRequest.candidate_profile_id == v.id,
+        ReviewRequest.status == "confirmed",
+        ReviewRequest.answered_by != "voiceprint").limit(1)).first() is not None
+
+
+def request_profile_repair(force: bool = False) -> bool:
+    """Maintenance: поставить repair, если есть несовместимые/пустые эталоны.
+
+    Маркеры в match_stats (repair_requested_ts / repair_attempt_ts) не дают
+    тику каждые 5 минут повторно ставить тяжёлую задачу. Возврат True, если
+    задача поставлена."""
+    from . import settings
+    from .speaker import profile_needs_reembed
+    if not force and not settings.get_bool("VOICE_AUTO_REPAIR", True):
+        return False
+    try:
+        retry_h = float(settings.get("VOICE_REPAIR_RETRY_HOURS", "6") or 6)
+    except ValueError:
+        retry_h = 6.0
+    now = dt.datetime.now(dt.timezone.utc)
+    due: list[int] = []
+    with get_session() as s:
+        for v in s.scalars(select(VoiceProfile)).all():
+            if not profile_needs_reembed(v):
+                continue
+            if not profile_has_repair_sources(s, v):
+                continue
+            stats = dict(v.match_stats or {})
+            stamps = [stats.get(k) for k in ("repair_requested_ts",
+                                             "repair_attempt_ts")]
+            fresh = False
+            for val in stamps:
+                if not val:
+                    continue
+                try:
+                    ts = dt.datetime.fromisoformat(str(val))
+                    if ts.tzinfo is None:
+                        ts = ts.replace(tzinfo=dt.timezone.utc)
+                    if (now - ts).total_seconds() < retry_h * 3600:
+                        fresh = True
+                        break
+                except (TypeError, ValueError):
+                    continue
+            if fresh:
+                continue
+            stats["repair_requested_ts"] = now.isoformat()
+            v.match_stats = stats
+            due.append(v.id)
+        s.commit()
+    if not due:
+        return False
+    from .queue import enqueue_job
+    try:
+        enqueue_job("speaker", "mnema.worker.tasks.run_repair_profiles",
+                    dedupe=True, dedupe_started=True)
+    except Exception:  # noqa: BLE001 — maintenance не падает из-за redis
+        return False
+    return True
+
+
+def pending_review_job_ids(limit: int = 20) -> list[int]:
+    """Уникальные job'ы с pending-уточнениями (свежие первыми)."""
+    with get_session() as s:
+        rows = s.scalars(
+            select(ReviewRequest.job_id)
+            .where(ReviewRequest.status == "pending")
+            .distinct()
+            .order_by(ReviewRequest.job_id.desc())
+            .limit(max(1, int(limit)))
+        ).all()
+    return [int(x) for x in rows]
+
+
+def rematch_pending_jobs(limit: int = 20) -> list[int]:
+    """Пере-матчить встречи с pending-уточнениями (после нового эталона).
+
+    Возвращает список job_id, для которых rematch завершился без ошибки.
+    Один плотный/удалённый job не роняет остальные."""
+    import logging
+    log = logging.getLogger("mnema.speaker")
+    done: list[int] = []
+    for job_id in pending_review_job_ids(limit=limit):
+        try:
+            rematch_job(job_id)
+            done.append(job_id)
+        except Exception as e:  # noqa: BLE001
+            log.warning("rematch pending job %s failed: %s", job_id, e)
+    return done
 
 
 def profile_review_jobs(profile_id: int, max_jobs: int | None = None) -> list[int]:

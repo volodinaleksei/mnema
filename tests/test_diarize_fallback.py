@@ -200,3 +200,68 @@ def test_quiet_warnings_scope():
     assert any("pyannote.audio" in t for t in texts)
     assert "visible outside" in texts
     assert "torch deprecation noise" in texts
+
+
+# ---- pyannote 4 / speaker hint ------------------------------------------------
+def test_turns_from_output_supports_pyannote4():
+    class T:
+        def __init__(self, a, b):
+            self.start, self.end = a, b
+
+    class Ann:
+        def itertracks(self, yield_label=True):
+            yield T(0.0, 1.5), None, "SPEAKER_01"
+            yield T(2.0, 3.0), None, "SPEAKER_02"
+
+    class Out:
+        speaker_diarization = Ann()
+
+    assert dz._turns_from_output(Out()) == [[0.0, 1.5, "SPEAKER_01"],
+                                            [2.0, 3.0, "SPEAKER_02"]]
+    assert dz._turns_from_output(Ann()) == [[0.0, 1.5, "SPEAKER_01"],
+                                            [2.0, 3.0, "SPEAKER_02"]]
+    assert dz._turns_from_output(object()) == []
+
+
+def test_diar_model_auto_by_version_and_override(monkeypatch):
+    monkeypatch.delenv("DIAR_MODEL", raising=False)
+    monkeypatch.setattr(dz, "_pyannote_major", lambda: 4)
+    assert dz._diar_model() == "pyannote/speaker-diarization-community-1"
+    monkeypatch.setattr(dz, "_pyannote_major", lambda: 3)
+    assert dz._diar_model() == "pyannote/speaker-diarization-3.1"
+    monkeypatch.setenv("DIAR_MODEL", "custom/model")
+    assert dz._diar_model() == "custom/model"
+
+
+def test_auth_kwargs_by_major(monkeypatch):
+    monkeypatch.setattr(dz, "_pyannote_major", lambda: 4)
+    assert dz._auth_kwargs("tok") == {"token": "tok"}
+    monkeypatch.setattr(dz, "_pyannote_major", lambda: 3)
+    assert dz._auth_kwargs("tok") == {"use_auth_token": "tok"}
+
+
+def test_speaker_hint_for_attendees(monkeypatch):
+    monkeypatch.delenv("DIAR_ATTENDEES_HINT", raising=False)
+    assert dz.speaker_hint_for(None) is None
+    assert dz.speaker_hint_for([{"email": "a@x.ru"}]) is None
+    assert dz.speaker_hint_for([
+        {"email": "a@x.ru"}, {"email": "b@x.ru"}]) == {"max_speakers": 4}
+    many = [{"email": f"u{i}@x.ru"} for i in range(30)]
+    assert dz.speaker_hint_for(many) == {"max_speakers": 16}
+    monkeypatch.setenv("DIAR_ATTENDEES_HINT", "0")
+    assert dz.speaker_hint_for([
+        {"email": "a@x.ru"}, {"email": "b@x.ru"}]) is None
+
+
+def test_run_pipeline_forwards_speaker_kwargs(monkeypatch):
+    seen = {}
+
+    class Pipe:
+        def __call__(self, wav, **kw):
+            seen.update(kw)
+            return "OK"
+
+    monkeypatch.setattr(dz, "_fp16_enabled", lambda: False)
+    assert dz._run_pipeline(Pipe(), "x.wav", max_speakers=4,
+                            min_speakers=None) == "OK"
+    assert seen == {"max_speakers": 4}

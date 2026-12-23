@@ -23,13 +23,52 @@ router = APIRouter()
 
 @router.get("/api/voice-profiles")
 def api_profiles():
+    from ..core.voice_diagnostics import profile_summary
     with get_session() as s:
         rows = s.scalars(select(VoiceProfile)).all()
-        return [{"id": v.id, "employee_name": v.employee_name,
-                 "employee_id": v.employee_id, "position": v.position,
-                 "samples": len(v.sample_paths or []),
-                 "consent": v.consent_ts is not None,
-                 "match_stats": v.match_stats} for v in rows]
+        out = []
+        for v in rows:
+            item = {"id": v.id, "employee_name": v.employee_name,
+                    "employee_id": v.employee_id, "position": v.position,
+                    "samples": len(v.sample_paths or []),
+                    "consent": v.consent_ts is not None,
+                    "match_stats": v.match_stats}
+            ps = profile_summary(v)
+            item.update({"embedding_model": ps["embedding_model"],
+                         "dims": ps["dims"],
+                         "compatible_vectors": ps["compatible_vectors"],
+                         "needs_reembed": ps["needs_reembed"]})
+            out.append(item)
+        return out
+
+
+@router.get("/api/voice-diagnostics")
+def api_voice_diagnostics():
+    """Сводка распознавания голосов: профили, сегменты, уточнения, диаризация."""
+    from ..core.voice_diagnostics import collect_diagnostics
+    return collect_diagnostics()
+
+
+def _queue_task(func_name: str) -> dict:
+    from ..core.queue import enqueue_job
+    try:
+        rq = enqueue_job("speaker", func_name, dedupe=True, dedupe_started=True)
+    except Exception as e:  # noqa: BLE001 — redis недоступен: честный queued=false
+        log.warning("enqueue %s failed: %s", func_name, e)
+        rq = None
+    return {"ok": True, "queued": rq is not None}
+
+
+@router.post("/api/voice-profiles/repair")
+def api_repair_profiles():
+    """Пересобрать эталоны несовместимых/пустых профилей (worker)."""
+    return _queue_task("mnema.worker.tasks.run_repair_profiles")
+
+
+@router.post("/api/voice-profiles/rematch-pending")
+def api_rematch_pending():
+    """Пере-матчить встречи с pending-уточнениями по текущим эталонам."""
+    return _queue_task("mnema.worker.tasks.run_rematch_pending")
 
 
 class ProfileIn(BaseModel):

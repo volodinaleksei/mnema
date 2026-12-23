@@ -92,10 +92,11 @@ def test_embedding_backend_is_pyannote(voices):
     assert _embedding_backend() == "pyannote"
 
 
-def test_embedding_dim_is_512(voices):
-    from mnema.core.speaker import compute_embedding_for_file
+def test_embedding_dim_matches_model(voices):
+    from mnema.core.speaker import compute_embedding_for_file, embedding_dim
     emb = compute_embedding_for_file(voices[0])
-    assert len(emb) == 512, f"ожидался 512-D voiceprint, получено {len(emb)}"
+    assert len(emb) == embedding_dim(), (
+        f"ожидалась {embedding_dim()}-D voiceprint, получено {len(emb)}")
 
 
 def test_embedding_same_speaker_stable(voices):

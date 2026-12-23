@@ -336,6 +336,11 @@ def maintenance_job() -> None:
     except Exception:  # noqa: BLE001 — один шаг не должен пропускать остальные
         log.exception("review_timeout_check failed")
     try:
+        from .speaker_backfill import request_profile_repair
+        request_profile_repair()
+    except Exception:  # noqa: BLE001 — авто-ремонт эталонов не ронит тик
+        log.exception("request_profile_repair failed")
+    try:
         expire_confirm_end_requests()
     except Exception:  # noqa: BLE001 — expiry не должен ронить maintenance
         log.exception("expire_confirm_end_requests failed")

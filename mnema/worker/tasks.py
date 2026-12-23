@@ -221,13 +221,19 @@ def run_speaker_id(job_id: int) -> None:
         if not segs:
             return
         vad = [{"t_start": s.t_start, "t_end": s.t_end} for s in segs]
-        from ..core.diarize import diarize_with_turns
+        from ..core.diarize import diarize_with_turns, speaker_hint_for
         with get_session() as s:
             s.add(SessionEvent(job_id=job_id, event="diar_start",
                                detail=f"сегментов: {len(segs)}"))
             s.commit()
+            job_row = s.get(Job, job_id)
+            hint = speaker_hint_for(job_row.attendees_json if job_row else None)
         try:
-            labels, turns, ratios = diarize_with_turns(wav, vad)
+            if hint:
+                labels, turns, ratios = diarize_with_turns(wav, vad,
+                                                           speaker_hint=hint)
+            else:
+                labels, turns, ratios = diarize_with_turns(wav, vad)
         except Exception as e:  # noqa: BLE001
             log.warning("diarize failed (%s) — all segments SPEAKER_UNKNOWN", e)
             labels, turns, ratios = ["SPEAKER_UNKNOWN"] * len(segs), None, None
@@ -352,6 +358,11 @@ def _route_awaiting_review_if_unresolved(job_id: int) -> bool:
                                + dt.timedelta(hours=hours))
         s.commit()
     transition(job_id, "awaiting_review")
+    try:
+        from ..core.pipeline import notify_review_pending
+        notify_review_pending(job_id, reminder=False)
+    except Exception as e:  # noqa: BLE001 — письмо не рушит конвейер
+        log.warning("review pending notify failed (job %s): %s", job_id, e)
     return True
 
 
@@ -711,6 +722,69 @@ def run_voice_enroll(job_id: int, cluster_label: str) -> None:
         s.add(SessionEvent(job_id=job_id, event="voice_enroll",
                            detail=f"кластер {cluster_label} -> профиль {profile_id}"))
         s.commit()
+    _enqueue_rematch_pending()
+
+
+def _enqueue_rematch_pending() -> None:
+    """После нового эталона перематчить встречи с pending-уточнениями.
+
+    Фоновая задача speaker с dedupe: массовые enroll не плодят N одинаковых
+    проходов; при выключенном SPEAKER_REMATCH_PENDING или недоступном redis —
+    no-op (ручной rematch остаётся доступен)."""
+    try:
+        if not settings.get_bool("SPEAKER_REMATCH_PENDING", True):
+            return
+        from ..core.queue import enqueue_job
+        enqueue_job("speaker", "mnema.worker.tasks.run_rematch_pending",
+                    dedupe=True, dedupe_started=True)
+    except Exception as e:  # noqa: BLE001 — rematch не ронит enroll
+        log.warning("rematch pending enqueue failed: %s", e)
+
+
+def run_rematch_pending() -> None:
+    """Пере-матчинг встреч с pending-уточнениями по текущим эталонам."""
+    settings.refresh_if_stale()
+    from ..core.speaker_backfill import rematch_pending_jobs
+    limit = settings.get_int("SPEAKER_REMATCH_LIMIT", 20) or 20
+    try:
+        done = rematch_pending_jobs(limit=limit)
+    except Exception as e:  # noqa: BLE001 — фоновый улучшатель не ронит очередь
+        log.warning("rematch pending failed: %s", e)
+        return
+    log.info("rematch pending: обработано встреч %s", len(done))
+
+
+def run_repair_profiles() -> None:
+    """Пересобрать эталоны всех несовместимых/пустых профилей + rematch.
+
+    Лечит легаси 32-D/512-D после смены модели эмбеддингов; выполняется в
+    worker (нужен pyannote + wav встреч). Ошибка одного профиля не роняет
+    остальные."""
+    settings.refresh_if_stale()
+    from ..core.speaker import _embedding_backend, profile_needs_reembed
+    if _embedding_backend() != "pyannote":
+        return
+    from ..core.speaker_backfill import profile_has_repair_sources
+    with get_session() as s:
+        ids = [v.id for v in s.scalars(select(VoiceProfile)).all()
+               if profile_needs_reembed(v)
+               and profile_has_repair_sources(s, v)]
+    for pid in ids:
+        try:
+            run_reverify_profile(pid)
+        except Exception as e:  # noqa: BLE001
+            log.warning("repair profile %s failed: %s", pid, e)
+    if ids:
+        now = dt.datetime.now(dt.timezone.utc).isoformat()
+        with get_session() as s:
+            for v in s.scalars(select(VoiceProfile).where(
+                    VoiceProfile.id.in_(ids))).all():
+                stats = dict(v.match_stats or {})
+                stats["repair_attempt_ts"] = now
+                v.match_stats = stats
+            s.commit()
+    _enqueue_rematch_pending()
+    log.info("repair profiles: обработано %s/%s", len(ids), len(ids))
 
 
 def _cluster_source_key(job_id: int, cluster_label: str) -> str:
@@ -749,6 +823,7 @@ def run_profile_sample_enroll(profile_id: int, sample_path: str) -> None:
         v.match_stats = stats
         s.commit()
     _profile_event(profile_id, "sample_enrolled", sample_path)
+    _enqueue_rematch_pending()
 
 
 def run_profile_reembed(profile_id: int) -> None:
@@ -794,6 +869,7 @@ def run_reverify_profile(profile_id: int) -> None:
             log.warning("reverify rematch failed (job %s): %s", job_id, e)
     _profile_event(profile_id, "reverify_done",
                    f"{detail}; пере-матчено встреч: {rematched}/{len(jobs)}")
+    _enqueue_rematch_pending()
 
 
 def _profile_event(profile_id: int, event: str, detail: str) -> None:

@@ -571,5 +571,10 @@ def web_mail(request: Request):
 def web_voices(request: Request):
     with get_session() as s:
         profiles = s.scalars(select(VoiceProfile)).all()
+    try:
+        from ..core.voice_diagnostics import collect_diagnostics
+        diagnostics = collect_diagnostics()
+    except Exception as e:  # noqa: BLE001 — диагностика не должна ронять страницу
+        diagnostics = {"error": str(e)}
     return templates.TemplateResponse(request, "voices.html", {
-        "request": request, "profiles": profiles})
+        "request": request, "profiles": profiles, "diag": diagnostics})

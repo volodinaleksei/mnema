@@ -37,6 +37,8 @@
       <button type="submit">Применить</button>
     </form>
   {% endif %}
+  <p class="mt-sm"><button type="button" title="Пометить кластер как гостя/неизвестного участника: имя попадёт в стенограмму, профиль в реестре не создаётся"
+     onclick="markGuest({{ r.id }})">Гость / не из реестра</button></p>
   <p><b>Эталонные фрагменты:</b></p>
   {% for seg in refsegs.get(r.id, []) %}
     <p><audio class="refseg" controls preload="none" data-start="{{ seg.t_start }}" src="/api/jobs/{{ r.job_id }}/audio?format=wav#t={{ seg.t_start }},{{ seg.t_end }}"></audio>
@@ -90,6 +92,11 @@ function createFor(rid){
   const nm = document.getElementById('name_'+rid).value.trim();
   if(!nm){ toast('Укажите ФИО','warn'); return false; }
   answer(rid, null, nm, true); return false;
+}
+async function markGuest(rid){
+  const name = prompt('Имя для гостя / неизвестного участника:', 'Гость');
+  if(!name || !name.trim()) return;
+  await answer(rid, null, name.trim(), false);
 }
 async function removeSegment(rid, segId){
   if(!confirm('Убрать этот фрагмент из кластера? Он станет отдельным голосом в очереди уточнений.')) return;

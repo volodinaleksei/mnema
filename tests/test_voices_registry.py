@@ -559,3 +559,47 @@ def test_delete_profile_clears_review_references(client):
         rows = s.scalars(select(ReviewRequest).where(
             ReviewRequest.job_id == jid)).all()
         assert rows and all(r.candidate_profile_id is None for r in rows)
+
+
+# ---- P0.3/P0.4: диагностика, ремонт, rematch, гость ---------------------------
+def test_voice_diagnostics_endpoint(client):
+    r = client.get("/api/voice-diagnostics")
+    assert r.status_code == 200
+    body = r.json()
+    assert "profiles" in body and "segments" in body and "reviews" in body
+    assert body["profiles"]["total"] == 0
+
+
+def test_repair_and_rematch_endpoints_queue_tasks(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr("mnema.core.queue.enqueue_job",
+                        lambda name, func, *a, **kw: calls.append((name, func, kw)) or "rq")
+    r1 = client.post("/api/voice-profiles/repair")
+    r2 = client.post("/api/voice-profiles/rematch-pending")
+    assert r1.status_code == 200 and r1.json()["queued"] is True
+    assert r2.status_code == 200 and r2.json()["queued"] is True
+    assert calls[0][1] == "mnema.worker.tasks.run_repair_profiles"
+    assert calls[1][1] == "mnema.worker.tasks.run_rematch_pending"
+
+
+def test_guest_answer_names_cluster_without_profile(client, monkeypatch):
+    monkeypatch.setattr("mnema.core.queue.enqueue_job", lambda *a, **k: None)
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, ReviewRequest, Segment, VoiceProfile
+    with get_session() as s:
+        s.add(Job(id=77, topic="t", status="awaiting_review", source="upload"))
+        s.add(Segment(job_id=77, t_start=0, t_end=5, text="привет",
+                      speaker_id="S0", diar_label="S0",
+                      speaker_source="unresolved", needs_review=True))
+        s.add(ReviewRequest(job_id=77, cluster_label="S0", status="pending"))
+        s.commit()
+        rid = s.scalars(select(ReviewRequest)).first().id
+    r = client.post(f"/api/reviews/{rid}",
+                    json={"employee_name": "Гость", "create_new": False})
+    assert r.status_code == 200
+    with get_session() as s:
+        rv = s.get(ReviewRequest, rid)
+        seg = s.scalars(select(Segment).where(Segment.job_id == 77)).first()
+        assert rv.status == "confirmed" and rv.candidate_profile_id is None
+        assert seg.speaker_name == "Гость"
+        assert s.query(VoiceProfile).count() == 0

@@ -933,3 +933,25 @@ def test_resort_backfill_keeps_wait_when_asr_not_committed(db, monkeypatch):
             SessionEvent.job_id == 146,
             SessionEvent.event == "phrase_resort_wait")).all()
         assert len(waits) >= 1
+
+
+def test_variation_phrase_not_split_by_new_cos(db, monkeypatch):
+    """P1.9: фраза с cos 0.2 к базе — вариация/каналовая шумность своего же
+    голоса, а не новый кластер (PHRASE_NEW_COS=0.15)."""
+    import math as _m
+    monkeypatch.delenv("PHRASE_NEW_COS", raising=False)
+    _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
+                                     (4.0, 6.0): [0.2, _m.sqrt(1 - 0.04)]})
+    _mk_job(150, [(0.0, 6.0, [{"s": 1.0, "e": 3.0, "t": "a"},
+                              {"s": 4.0, "e": 6.0, "t": "b"}], "SPEAKER_00")])
+    assert _resort(150, {"SPEAKER_00": [1.0, 0.0]}) == 0
+    assert len(_all_segs(150)) == 1
+
+
+def test_very_different_phrase_still_new_cluster(db, monkeypatch):
+    monkeypatch.delenv("PHRASE_NEW_COS", raising=False)
+    _script_embeddings(monkeypatch, {(1.0, 3.0): [1.0, 0.0],
+                                     (4.0, 6.0): [0.0, 1.0]})
+    _mk_job(151, [(0.0, 6.0, [{"s": 1.0, "e": 3.0, "t": "a"},
+                              {"s": 4.0, "e": 6.0, "t": "b"}], "SPEAKER_00")])
+    assert _resort(151, {"SPEAKER_00": [1.0, 0.0]}) == 1

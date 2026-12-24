@@ -16,12 +16,31 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import math
+import re
 from pathlib import Path
 
 from sqlalchemy import select
 
 from .db import get_session
 from .models import Job, ReviewRequest, Segment, SessionEvent, VoiceProfile
+
+# Синтетические метки подкластеров: фраза, отрезанная фразовой резкой (-p) или
+# расслоенная оператором строка (-x). Фрагмент чужой строки — не самостоятельная
+# запись голоса: его эмбеддинг шумит и портит эталон (12.2026: пересборка
+# эталонов после массовых review по коротким репликам оставила профили с
+# одними -x/-p-источниками, и носители перестали узнаваться).
+_SYNTH_LABEL_RE = re.compile(r"-(?:p|x)\d+$")
+
+
+def is_fragment_cluster_label(label: str | None) -> bool:
+    """Подкластер-фрагмент (-p — фразовая резка, -x — выделение сегмента
+    оператором): не источник эталона голоса.
+
+    Не путать с `speaker_match.is_synthetic_label`: там `-p`-подкластер —
+    самостоятельный голос для маршрутизации review и tiny-skip, а `-x` к
+    синтетическим не относится; здесь же оба вида отвергаются как шумные
+    источники пересборки эталона."""
+    return bool(label) and _SYNTH_LABEL_RE.search(str(label)) is not None
 
 
 def _l2_normalize(vec: list[float]) -> list[float]:
@@ -44,14 +63,14 @@ def mean_embedding(vecs: list[list[float]]) -> list[float] | None:
 
 
 def profile_backfill_sources(profile_id: int, max_jobs: int = 10) -> list[tuple[int, str]]:
-    """(job_id, cluster_label) подтверждённых кластеров профиля.
+    """(job_id, cluster_label) подтверждённых целых кластеров профиля.
 
     Ответы автомата (answered_by=voiceprint) исключаются — иначе backfill
-    матчировал бы сам себя по ускорительной обратной связи. Фрагменты `-p`/`-x`
-    — источники наравне с целыми кластерами: их метки тоже ставил человек, и
-    на коротких репликах сравнивать приходится с похожим материалом (эксперимент
-    12.2026 с запретом фрагментов обрушил опознавание ролевых обменов: 88-й
-    переработанный 57/97 против 106/111)."""
+    матчировал бы сам себя по ускорительной обратной связи. Синтетические
+    фрагменты (`-p`/`-x`) тоже не источники: это отрезанные куски чужих
+    строк, их эмбеддинги шумят и вытесняют настоящие записи (коротких
+    review-ответов всегда больше по id, и без фильтра они срезали бы
+    max_jobs целиком)."""
     with get_session() as s:
         rows = s.scalars(
             select(ReviewRequest)
@@ -63,6 +82,8 @@ def profile_backfill_sources(profile_id: int, max_jobs: int = 10) -> list[tuple[
     seen: set[tuple[int, str]] = set()
     out: list[tuple[int, str]] = []
     for r in rows:
+        if is_fragment_cluster_label(r.cluster_label):
+            continue
         key = (r.job_id, r.cluster_label)
         if key in seen:
             continue
@@ -247,11 +268,13 @@ def rematch_job(job_id: int) -> None:
 
 def profile_repair_source_keys(s, v: VoiceProfile) -> list[str]:
     """Ключи ЖИВЫХ источников пересборки эталона: файлы записей с микрофона
-    и job'ы подтверждённых оператором кластеров, чей wav ещё на диске.
+    и job'ы подтверждённых оператором целых кластеров, чей wav ещё на диске.
 
-    Легаси-вектор — цель ремонта, а не источник: профиль без живых файлов
+    Легаси-вектор — цель ремонта, не источник: профиль без живых файлов
     пересобрать невозможно (записи съедены retention), и гонять для него
-    repair вечно — пустой труд."""
+    repair вечно — пустой труд. Синтетические фрагменты (`-p`/`-x`) — не
+    источники: их embedding шумит и портит эталон (см.
+    profile_backfill_sources)."""
     keys: set[str] = set()
     for p in (v.sample_paths or []):
         try:
@@ -260,10 +283,13 @@ def profile_repair_source_keys(s, v: VoiceProfile) -> list[str]:
         except (TypeError, ValueError):
             continue
     from .paths import job_paths
-    for job_id in s.scalars(select(ReviewRequest.job_id).where(
-            ReviewRequest.candidate_profile_id == v.id,
-            ReviewRequest.status == "confirmed",
-            ReviewRequest.answered_by != "voiceprint")).all():
+    rows = s.execute(select(ReviewRequest.job_id, ReviewRequest.cluster_label)
+                     .where(ReviewRequest.candidate_profile_id == v.id,
+                            ReviewRequest.status == "confirmed",
+                            ReviewRequest.answered_by != "voiceprint")).all()
+    for job_id, cluster in rows:
+        if is_fragment_cluster_label(cluster):
+            continue
         try:
             wav = job_paths(int(job_id), ensure=False)["wav"]
         except (TypeError, ValueError):

@@ -177,6 +177,8 @@ def layout_day(day_items: list[dict],
             "status": it["status"], "source": it.get("source", "zoom"),
             "start_l": it["start_l"], "end_l": it.get("end_l"),
             "estimated_end": bool(it.get("estimated_end")),
+            # фактические минуты (до прижатия) — для JS-зума шкалы
+            "s_min": s, "e_min": e,
             "left_pct": round((cs - start_min) / span * 100, 3),
             "width_pct": round((ce - cs) / span * 100, 3),
             "lane": lane,

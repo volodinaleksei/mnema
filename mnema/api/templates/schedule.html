@@ -45,6 +45,7 @@
       <a class="sched-block st-{{ b.status }}{{ ' is-clamped' if b.clamped }}"
          href="/jobs/{{ b.id }}"
          style="left:{{ b.left_pct }}%;width:{{ b.width_pct }}%;top:{{ b.lane * view.lane_px }}px;height:{{ view.block_h_px }}px"
+         data-s="{{ b.s_min }}" data-e="{{ b.e_min }}"
          title="{{ b.topic or 'Без темы' }} · {{ b.start_l|hm }}{% if b.end_l %}–{{ b.end_l|hm }}{% endif %} · {{ status_label(b.status) }}{% if b.clamped %} · вне шкалы {{ view.scale_start_min // 60 }}–{{ view.scale_end_min // 60 }}: блок прижат к краю{% endif %}">
         <span class="sched-block-time">{{ b.start_l|hm }}{% if b.end_l %}–{{ b.end_l|hm }}{% if b.estimated_end %}*{% endif %}{% endif %}</span>
         <span class="sched-block-topic">{{ b.topic or 'Встреча #' ~ b.id }}</span>
@@ -56,7 +57,9 @@
       {% endif %}
     </div>
   </div>
-  <p class="muted mt-md">Шкала {{ '%02d'|format(view.scale_start_min // 60) }}:00–{{ '%02d'|format(view.scale_end_min // 60) }}:00.
+  <p class="muted mt-md">Шкала {{ '%02d'|format(view.scale_start_min // 60) }}:00–{{ '%02d'|format(view.scale_end_min // 60) }}:00,
+    изначально вписана под встречи дня. Колесико мыши — масштаб (вокруг курсора),
+    Shift+колесико — прокрутка, двойной клик — вернуть встречи в кадр.
     {% if view.is_today %}Красная линия — текущее время, двигается сама.{% endif %}
     {% if view.has_estimated_end %}Окончание с <code>*</code> — плановое: встреча уже шла и могла закончиться раньше или позже.{% endif %}
     {% if view.day_blocks|selectattr('clamped')|list %}Встречи вне шкалы прижаты к её краям — точное время в подсказке.{% endif %}</p>
@@ -111,23 +114,122 @@
 {% block scripts %}
 <script>
 (function(){
-  // красная линия «сейчас»: старт от серверного now_min, дальше двигается
-  // по часам браузера (каждые 30 с); вне шкалы 8–19 скрывается
-  var tl=document.getElementById('schedTimeline'),
-      now=document.getElementById('schedNow');
-  if(!tl||!now||!tl.dataset.nowMin) return;
-  var base=parseFloat(tl.dataset.nowMin),
-      start=parseFloat(tl.dataset.startMin),
+  // шкала дня: красная линия «сейчас» + зум колесиком.
+  // Сервер рендерит шкалу 8–19; JS пересчитывает проценты под окно
+  // [view0, view1]: старт — вписанные под встречи границы, дальше зум
+  // колесиком (вокруг курсора), Shift+колесо — прокрутка,
+  // двойной клик — сброс к вписанным встречам. Подписи часов и сетка
+  // перегенерируются под окно (шаг 60/30/15/10 мин по крупности).
+  var tl=document.getElementById('schedTimeline');
+  if(!tl) return;
+  var now=document.getElementById('schedNow'),
+      scale=tl.querySelector('.sched-scale'),
+      lanes=tl.querySelector('.sched-lanes');
+  if(!scale||!lanes) return;
+  var start=parseFloat(tl.dataset.startMin),
       end=parseFloat(tl.dataset.endMin),
-      t0=Date.now();
-  function tick(){
-    var m=base+(Date.now()-t0)/60000;
-    if(m<start||m>end){now.style.display='none';return;}
-    now.style.display='';
-    now.style.left=((m-start)/(end-start)*100)+'%';
+      base=parseFloat(tl.dataset.nowMin),
+      blocks=[].slice.call(tl.querySelectorAll('.sched-block')),
+      t0=Date.now(),
+      ZOOM=1.25, MIN_SPAN=20,
+      view0=start, view1=end;
+
+  function fitView(){
+    var lo=Infinity,hi=-Infinity;
+    blocks.forEach(function(b){
+      var s=parseFloat(b.dataset.s),e=parseFloat(b.dataset.e);
+      if(!isFinite(s)||!isFinite(e)) return;
+      s=Math.max(start,Math.min(s,end));
+      e=Math.max(start,Math.min(e,end));
+      if(e<=s) return; // целиком вне шкалы — прижата к краю, в кадр не тянем
+      lo=Math.min(lo,s); hi=Math.max(hi,e);
+    });
+    if(!isFinite(lo)||hi-lo<1){view0=start;view1=end;return;}
+    var pad=Math.min(30,(hi-lo)*0.15);
+    view0=Math.max(start,lo-pad);
+    view1=Math.min(end,hi+pad);
+    if(view1-view0<MIN_SPAN){ // окно прижалось к краю шкалы — расширяем
+      var mid=(view0+view1)/2;
+      view0=Math.max(start,mid-MIN_SPAN/2);
+      view1=Math.min(end,view0+MIN_SPAN);
+      view0=view1-MIN_SPAN;
+    }
   }
-  tick();
-  setInterval(tick,30000);
+
+  function fmt(m){
+    var h=Math.floor(m/60), mm=Math.round(m%60);
+    return (h<10?'0':'')+h+':'+(mm<10?'0':'')+mm;
+  }
+  function pct(m){
+    return (Math.max(view0,Math.min(view1,m))-view0)/(view1-view0)*100;
+  }
+
+  function render(){
+    var span=view1-view0,
+        step=span>330?60:(span>150?30:(span>70?15:10)),
+        m=Math.ceil(view0/step)*step,
+        labels=document.createDocumentFragment(),
+        lines=document.createDocumentFragment();
+    while(m<=view1+0.001){
+      var l=document.createElement('span');
+      l.className='sched-scale-l'; l.style.left=pct(m)+'%'; l.textContent=fmt(m);
+      labels.appendChild(l);
+      var g=document.createElement('span');
+      g.className='sched-gridline'; g.style.left=pct(m)+'%';
+      lines.appendChild(g);
+      m+=step;
+    }
+    scale.textContent='';
+    scale.appendChild(labels);
+    [].slice.call(lanes.querySelectorAll('.sched-gridline')).forEach(
+      function(g){g.remove();});
+    lanes.insertBefore(lines,lanes.firstChild);
+    blocks.forEach(function(b){
+      var s=parseFloat(b.dataset.s),e=parseFloat(b.dataset.e);
+      if(!isFinite(s)||!isFinite(e)) return;
+      var l=pct(s), w=pct(e)-l;
+      b.style.left=l+'%';
+      b.style.width=w+'%';
+    });
+    tickNow();
+  }
+
+  function tickNow(){
+    if(!now) return;
+    var m=base+(Date.now()-t0)/60000;
+    if(m<view0||m>view1){now.style.display='none';return;}
+    now.style.display='';
+    now.style.left=pct(m)+'%';
+  }
+
+  function clampView(){
+    var span=view1-view0;
+    if(view0<start){view0=start;view1=start+span;}
+    if(view1>end){view1=end;view0=end-span;}
+  }
+
+  tl.addEventListener('wheel',function(ev){
+    ev.preventDefault();
+    var rect=lanes.getBoundingClientRect();
+    if(!rect.width) return;
+    if(ev.shiftKey){ // панорама: ~15% окна за щелчок
+      var d=ev.deltaY*(view1-view0)*0.0015;
+      view0+=d; view1+=d;
+      clampView(); render(); return;
+    }
+    var t=view0+(ev.clientX-rect.left)/rect.width*(view1-view0),
+        span0=view1-view0,
+        span=Math.max(MIN_SPAN,Math.min(end-start,
+                                        span0*(ev.deltaY<0?1/ZOOM:ZOOM)));
+    view0=t-(t-view0)*span/span0;
+    view1=view0+span;
+    clampView(); render();
+  },{passive:false});
+  tl.addEventListener('dblclick',function(){fitView();render();});
+
+  fitView();
+  render();
+  setInterval(tickNow,30000);
 })();
 </script>
 {% endblock %}

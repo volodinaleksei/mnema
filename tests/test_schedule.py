@@ -314,6 +314,30 @@ def test_layout_day_empty():
     assert lanes == 1
 
 
+def test_layout_day_actual_minutes_inside_scale():
+    it = _item(1, dt.datetime(2026, 12, 10, 10, 0),
+               end_l=dt.datetime(2026, 12, 10, 10, 30))
+    blocks, _ = layout_day([it])
+    assert blocks[0]["s_min"] == 600
+    assert blocks[0]["e_min"] == 630
+
+
+def test_layout_day_actual_minutes_not_clamped():
+    # 07:30–08:30 прижата к краю шкалы, но фактические минуты сохраняются
+    it = _item(1, dt.datetime(2026, 12, 10, 7, 30),
+               end_l=dt.datetime(2026, 12, 10, 8, 30))
+    blocks, _ = layout_day([it])
+    assert blocks[0]["s_min"] == 450
+    assert blocks[0]["e_min"] == 510
+
+
+def test_layout_day_actual_minutes_no_end_uses_min_block():
+    it = _item(1, dt.datetime(2026, 12, 10, 10, 0))  # end_l=None
+    blocks, _ = layout_day([it])
+    assert blocks[0]["s_min"] == 600
+    assert blocks[0]["e_min"] == 620
+
+
 def test_build_view_day_blocks_and_scale():
     a = _item(1, dt.datetime(2026, 12, 10, 10, 0),
               end_l=dt.datetime(2026, 12, 10, 11, 0))

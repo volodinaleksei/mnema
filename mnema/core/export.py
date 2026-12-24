@@ -341,6 +341,29 @@ def _claim_stem(job: Job, day_dir: Path, base_stem: str,
                        f"в {day_dir}")
 
 
+def _remove_stem_claims(day_dir: Path, stem: str) -> None:
+    """Удалить ВСЕ claim-плейсхолдеры '.claim-<stem>.*' этого stem'а.
+
+    Вызывается после успешной записи файла. Помимо плейсхолдера текущей
+    попытки убирает левовер краха между _claim_stem и _atomic_copy:
+    идемпотентный повтор (claim=None) раньше оставлял его навсегда, а после
+    удаления job ретеншеном он продолжал занимать stem для будущих встреч.
+
+    Безопасно: живой конкурент не может держать claim этого stem'а, пока
+    наш job им владеет (наш плейсхолдер/файл считаются занятыми для чужих
+    _claim_stem), а параллельная попытка того же job'а пишет в тот же dst
+    и чистит за собой сама."""
+    if not day_dir.is_dir():
+        return
+    prefix = f".claim-{stem}."
+    for f in day_dir.iterdir():
+        if f.name.startswith(prefix) and f.is_file():
+            try:
+                f.unlink()
+            except OSError:
+                pass
+
+
 def _is_split_parent(job: Job) -> bool:
     """Исходная запись уже разделена: её meeting.* намеренно усечён."""
     return bool(job.parent_job_id is None
@@ -463,10 +486,10 @@ def export_recording(job_id: int) -> bool:
         payload = _trimmed_payload(src, job_id)
         try:
             _atomic_copy(payload or src, dst, job_id)
-            # replace() уже занял место плейсхолдера: убираем остаток, если
-            # имя claim-файла не совпало с dst (защита от рассинхрона)
-            if claim is not None:
-                claim.unlink(missing_ok=True)
+            # replace() уже занял место плейсхолдера; заодно чистим левоверы
+            # краха прошлой попытки этого stem'а (идемпотентный повтор
+            # возвращает claim=None — раньше они оставались навсегда)
+            _remove_stem_claims(day_dir, stem)
         except BaseException:
             if claim is not None:
                 try:
@@ -561,8 +584,7 @@ def export_protocol_files(job_id: int) -> bool:
             _stem, dst, claim = _claim_stem(job_row, day_dir, stem, suffix)
             try:
                 _atomic_copy(src_path, dst, job_id)
-                if claim is not None:
-                    claim.unlink(missing_ok=True)
+                _remove_stem_claims(day_dir, stem)
             except BaseException:
                 if claim is not None:
                     try:

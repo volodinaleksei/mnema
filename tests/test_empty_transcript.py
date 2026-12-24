@@ -259,3 +259,40 @@ def test_run_asr_text_fails_on_segment_change_during_asr(db, monkeypatch):
         assert s.get(Job, jid).status == "failed"
         segs = s.query(Segment).filter(Segment.job_id == jid).all()
         assert all(seg.text == "" for seg in segs)
+
+
+def test_run_asr_text_skips_write_when_cancelled_during_asr(db, monkeypatch):
+    """Пост-гард после транскрибации: гард статуса только на входе
+    недостаточен — отмена, пришедшая ПОКА шла расшифровка, не должна
+    записать text/asr_json в терминальную встречу."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, Segment, SessionEvent
+    from mnema.worker import tasks
+    jid = _mkjob()
+    job_dir = Path(db) / "jobs" / str(jid)
+    job_dir.mkdir(parents=True)
+    (job_dir / "meeting.wav").write_bytes(b"RIFF" + b"\0" * 100)
+    with get_session() as s:
+        s.add(Segment(job_id=jid, t_start=0.0, t_end=1.0, text="?"))
+        s.add(Segment(job_id=jid, t_start=2.0, t_end=3.0, text="?"))
+        s.commit()
+
+    import mnema.core.asr_client as ac
+
+    def fake(wav, vad, degraded):
+        # встречу отменили, пока шла транскрибация
+        with get_session() as s:
+            s.get(Job, jid).status = "cancelled"
+            s.commit()
+        return [{"text": "one", "lang": "ru", "confidence": None},
+                {"text": "two", "lang": "ru", "confidence": None}]
+
+    monkeypatch.setattr(ac, "transcribe_segments", fake)
+    tasks.run_asr_text(jid)  # не бросает и не пишет
+    with get_session() as s:
+        assert s.get(Job, jid).status == "cancelled"
+        segs = s.query(Segment).filter(Segment.job_id == jid).all()
+        assert all(seg.text == "?" for seg in segs)
+        evs = [e.event for e in s.query(SessionEvent)
+               .filter_by(job_id=jid).all()]
+        assert "asr_done" not in evs

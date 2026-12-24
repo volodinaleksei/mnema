@@ -56,6 +56,11 @@ def run_orchestrate(job_id: int) -> None:
                 # частичная постановка: asr уже в очереди — снимаем её,
                 # иначе сиротская ветка допишет text/asr_json в уже failed job
                 _cancel_rq_job(ja)
+            if js is not None and ja is None:
+                # симметричный случай: speaker встал, asr не встал — снимаем
+                # speaker, чтобы не гонять диаризацию для failed job
+                # (статус-гард ветки подстрахует, если cancel не успел)
+                _cancel_rq_job(js)
             if ja is None or js is None:
                 raise RuntimeError(
                     "не удалось поставить asr/speaker в очередь (redis?)")
@@ -225,6 +230,10 @@ def run_asr_text(job_id: int) -> None:
         seg_ids = [s.id for s in segs]
         degraded: list[float] = []
         results = transcribe_segments(wav, vad, degraded)
+        if not _job_still_processing(job_id):
+            # отмена пришла, пока шла расшифровка: в терминальную встречу
+            # текст не пишем (гард на входе длинной транскрибации недостаточен)
+            return
         _ensure_asr_text(results)
         with get_session() as s:
             rows = s.scalars(select(Segment).where(Segment.job_id == job_id)
@@ -293,6 +302,10 @@ def run_speaker_id(job_id: int) -> None:
         # В этом случае нельзя отдавать всю встречу voiceprint'у: один общий
         # кластер матчится в одного человека и «схлопывает» все голоса (job 65).
         diar_failed = turns is None
+        if not _job_still_processing(job_id):
+            # отмена пришла, пока шла диаризация: в терминальную встречу
+            # метки/turns не пишем (гард на входе недостаточен)
+            return
         with get_session() as s:
             rows = s.scalars(select(Segment).where(Segment.job_id == job_id)
                              .order_by(Segment.t_start, Segment.id)).all()

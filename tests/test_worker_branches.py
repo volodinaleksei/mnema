@@ -200,6 +200,36 @@ def test_orchestrate_cancels_asr_when_speaker_enqueue_fails(monkeypatch):
         assert s.get(Job, jid).status == "failed"
 
 
+def test_orchestrate_cancels_speaker_when_asr_enqueue_fails(monkeypatch):
+    """Симметричный случай: speaker встал, asr не встал — сиротский speaker
+    тоже снимается (иначе гонялась бы диаризация для уже failed job)."""
+    from mnema.worker import tasks
+    jid = _mk_job("processing")
+    monkeypatch.setattr(tasks, "run_prep", lambda job_id: [])
+    monkeypatch.setattr("mnema.core.queue.get_queue",
+                        lambda name: (None, "rq"))
+    cancelled: list[str] = []
+
+    class FakeRQJob:
+        def __init__(self, func):
+            self._func = func
+
+        def cancel(self):
+            cancelled.append(self._func)
+
+    def fake_enqueue(name, func, *args, **kw):
+        if name == "asr":
+            return None  # redis моргнул на первой постановке
+        return FakeRQJob(func)
+
+    monkeypatch.setattr("mnema.core.queue.enqueue_job", fake_enqueue)
+    with pytest.raises(RuntimeError, match="очеред"):
+        tasks.run_orchestrate(jid)
+    assert "mnema.worker.tasks.run_speaker_id" in cancelled
+    with get_session() as s:
+        assert s.get(Job, jid).status == "failed"
+
+
 def test_orchestrate_enqueues_run_join_with_dedupe(monkeypatch):
     """run_join ставится с dedupe=True: повторный run_orchestrate (retry/
     sweeper) не должен плодить второй join поверх ожидания первого."""
@@ -255,6 +285,36 @@ def test_speaker_branch_skips_cancelled_job(monkeypatch):
                         lambda *a, **k: called.append(1))
     tasks.run_speaker_id(jid)
     assert called == []
+
+
+def test_speaker_branch_skips_write_when_cancelled_during_diarize(monkeypatch):
+    """Пост-гард после диаризации: отмена, пришедшая ПОКА шла диаризация,
+    не пишет метки/turns в терминальную встречу (гард на входе
+    недостаточен)."""
+    from mnema.core.models import Segment
+    from mnema.worker import tasks
+    jid = _mk_job("processing")
+    with get_session() as s:
+        s.add(Segment(job_id=jid, t_start=0.0, t_end=1.0, text=""))
+        s.commit()
+    import mnema.core.diarize as dz
+
+    def diarize_and_cancel(*a, **k):
+        # встречу отменили, пока шла диаризация
+        with get_session() as s:
+            s.get(Job, jid).status = "cancelled"
+            s.commit()
+        return ["S_1"], [], [1.0]
+
+    monkeypatch.setattr(dz, "diarize_with_turns", diarize_and_cancel)
+    tasks.run_speaker_id(jid)  # не бросает и не пишет
+    with get_session() as s:
+        assert s.get(Job, jid).status == "cancelled"
+        seg = s.scalars(select(Segment).where(Segment.job_id == jid)).first()
+        assert seg.speaker_id is None and seg.diar_label is None
+        evs = [e.event for e in s.scalars(select(SessionEvent)
+               .where(SessionEvent.job_id == jid)).all()]
+        assert "diar_done" not in evs
 
 
 def test_join_branch_skips_cancelled_job(monkeypatch):

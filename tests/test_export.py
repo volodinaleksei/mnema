@@ -293,6 +293,46 @@ def test_export_failure_removes_claim_placeholder(env, monkeypatch, tmp_path):
     assert src.is_file()
 
 
+def test_leftover_claim_cleaned_on_idempotent_retry(env, monkeypatch,
+                                                    tmp_path):
+    """Крах между _claim_stem и _atomic_copy оставляет плейсхолдер:
+    идемпотентный повтор (claim=None) обязан записать файл и убрать
+    левовер — иначе dotfile остаётся на шаре навсегда, а после удаления
+    job ретеншеном продолжал занимать stem для будущих встреч."""
+    from mnema.core import export
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
+    (tmp_path / "share").mkdir()
+    jid = _mkjob(topic="Padenie", ended_ts=DAY_UTC)
+    src = _mk_audio(jid)
+    day = tmp_path / "share" / "30.09.26"
+    with get_session() as s:
+        job = s.get(Job, jid)
+        stem, dst, claim = export._claim_stem(job, day, "Padenie", ".mp3")
+        assert stem == "Padenie" and claim is not None
+    # эмуляция краха: процесс умер после claim, до copy — плейсхолдер остался
+    assert claim.is_file()
+    assert export.export_recording(jid) is True
+    assert [f.name for f in day.iterdir()] == ["Padenie.mp3"]
+    assert (day / "Padenie.mp3").is_file() and src.is_file()
+
+
+def test_remove_stem_claims_only_matching_prefix(tmp_path):
+    """Хелпер чистит только '.claim-<stem>.*' ровно этого stem'а: чужие
+    claims (другой stem, префикс-совпадение) не трогаются."""
+    from mnema.core import export
+    day = tmp_path / "d"
+    day.mkdir()
+    (day / ".claim-Sinhr.aa").write_bytes(b"")
+    (day / ".claim-Sinhr2.bb").write_bytes(b"")
+    (day / ".claim-Drugo.cc").write_bytes(b"")
+    (day / "Sinhr.mp3").write_bytes(b"x")
+    export._remove_stem_claims(day, "Sinhr")
+    assert sorted(f.name for f in day.iterdir()) == [
+        ".claim-Drugo.cc", ".claim-Sinhr2.bb", "Sinhr.mp3"]
+
+
 # ------------------------------------------------------------------ протоколы
 def _mk_protocol(job_id: int, tmp_path, body="# Prot\n"):
     from pathlib import Path

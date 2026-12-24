@@ -228,7 +228,7 @@ fi
 
 # Миграции — между финальным deploy-гардом и recreate. Аудит 12.2026:
 # тяжёлая миграция (AUTOINCREMENT и т.п.) идёт минуты — окно между гардом и
-# `up -d --force-recreate` открывалось заново (scheduler успевал поднять
+# \`up -d --force-recreate\` открывалось заново (scheduler успевал поднять
 # встречу, а force-recreate убивал бы её браузер). Поэтому гард
 # ПОВТОРЯЕТСЯ после alembic и непосредственно перед up.
 echo "    alembic upgrade head..."

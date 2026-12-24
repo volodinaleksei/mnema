@@ -297,3 +297,27 @@ def test_srv_token_strips_optional_quotes(tmp_path):
             capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
         assert r.stdout == want, (raw, r.stdout, r.stderr)
+
+
+def test_heredoc_has_no_unescaped_backticks_or_command_subs():
+    """Регресс: комментарий `up -d --force-recreate` с незакавыченными
+    backticks внутри unquoted-heredoc исполнялся ЛОКАЛЬНО при раскрытии
+    (deploy-лог: 'up: command not found'). Подстановка в комментариях
+    бессмысленна, но исполняема — в теле heredoc допускаются только
+    экранированные \\` и \\$( (раскрытие — делом локальных $VAR)."""
+    import re
+    src = (ROOT / "scripts" / "deploy-gpu.sh").read_text(encoding="utf-8")
+    marker = "bash -s <<EOF\n"
+    start = src.index(marker) + len(marker)
+    end = src.rindex("\nEOF")
+    body = src[start:end]
+    offenders = []
+    for i, line in enumerate(body.splitlines(), start=src[:start].count("\n") + 1):
+        # выкидываем экранированные последовательности и валидные
+        # локальные $VAR/${VAR[:−def]}; запрещены только \\` и \\$(
+        scrubbed = re.sub(r"\\.", "", line)
+        scrubbed = re.sub(r"\$\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\}", "", scrubbed)
+        scrubbed = re.sub(r"\$[A-Za-z_][A-Za-z0-9_]*", "", scrubbed)
+        if "`" in scrubbed or "$(" in scrubbed:
+            offenders.append((i, line))
+    assert offenders == [], offenders

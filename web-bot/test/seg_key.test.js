@@ -2,7 +2,7 @@
 // Запуск: node --test web-bot/test/
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { segKey, shortMixWarningS, ebmlHeaderOffsets, EBML_MAGIC, filterUsableSegs, mixWorseThanInput, pickBestDecoded, silentOutputReason, pickFallbackSeg, coverageBaseBytes, currentRunSegs } from "../src/seg_key.js";
+import { segKey, shortMixWarningS, ebmlHeaderOffsets, EBML_MAGIC, filterUsableSegs, mixWorseThanInput, pickBestDecoded, silentOutputReason, pickFallbackSeg, coverageBaseBytes, currentRunSegs, assignSalvageEpochs } from "../src/seg_key.js";
 
 const U = "https://corp.vip/w/my/join";
 
@@ -275,6 +275,78 @@ test("один сегмент / нет mtime — без отрезки; пуст
   assert.deepEqual(currentRunSegs([{ p: "x", mtimeMs: 5 }, { p: "y" }]), [{ p: "x", mtimeMs: 5 }]);
   assert.deepEqual(currentRunSegs([]), []);
   assert.deepEqual(currentRunSegs(null), []);
+});
+
+// --- assignSalvageEpochs: кластеризация параллельных окон salvage ---
+
+test("assignSalvageEpochs: один сегмент — эпоха 0", () => {
+  const segs = assignSalvageEpochs([{ p: "a", bytes: 8000, mtimeMs: 5000, n: 0 }]);
+  assert.equal(segs.length, 1);
+  assert.equal(segs[0].epochMs, 0);
+});
+
+test("assignSalvageEpochs: последовательные сегменты — сдвиг на длительность предыдущего", () => {
+  // интервалы записи [0, 1с] и [2с, 3с] не перекрываются
+  const segs = assignSalvageEpochs([
+    { p: "a", bytes: 8000, mtimeMs: 1000, n: 0 },
+    { p: "b", bytes: 8000, mtimeMs: 3000, n: 1 },
+  ]);
+  assert.equal(segs[0].epochMs, 0);
+  assert.equal(segs[1].epochMs, 1000);
+});
+
+test("assignSalvageEpochs: параллельные окна с перекрывающимся mtime делят эпоху", () => {
+  const segs = assignSalvageEpochs([
+    { p: "a", bytes: 8000, mtimeMs: 5000, n: 0 },
+    { p: "b", bytes: 16000, mtimeMs: 5000, n: 1 },
+  ]);
+  assert.equal(segs[0].epochMs, 0);
+  assert.equal(segs[1].epochMs, 0, "параллельная ветка не уезжает на байты первой");
+});
+
+test("assignSalvageEpochs: последовательные с завышенной оценкой байт/сек не склеиваются", () => {
+  // реальный битрейт выше 64 kbps: bytes/8 даёт span 4с при реальных 2с
+  const segs = assignSalvageEpochs([
+    { p: "a", bytes: 32000, mtimeMs: 2000, n: 0 },
+    { p: "b", bytes: 32000, mtimeMs: 4000, n: 1 },
+  ]);
+  assert.equal(segs[0].epochMs, 0);
+  assert.equal(segs[1].epochMs, 4000, "последовательный сегмент не слит с предыдущим");
+});
+
+test("assignSalvageEpochs: параллельные окна с небольшим разрывом mtime — один кластер", () => {
+  const segs = assignSalvageEpochs([
+    { p: "a", bytes: 8000, mtimeMs: 5000, n: 0 },
+    { p: "b", bytes: 16000, mtimeMs: 5700, n: 1 },
+  ]);
+  assert.equal(segs[0].epochMs, 0);
+  assert.equal(segs[1].epochMs, 0);
+});
+
+test("assignSalvageEpochs: длительность кластера — max байт, а не сумма веток", () => {
+  // две параллельные ветки (a, b) + следующий последовательный сегмент (c)
+  const segs = assignSalvageEpochs([
+    { p: "a", bytes: 8000, mtimeMs: 1000, n: 0 },
+    { p: "b", bytes: 24000, mtimeMs: 1000, n: 1 },
+    { p: "c", bytes: 8000, mtimeMs: 20_000, n: 2 },
+  ]);
+  assert.equal(segs[0].epochMs, 0);
+  assert.equal(segs[1].epochMs, 0);
+  assert.equal(segs[2].epochMs, 3000, "сдвиг на max(8000, 24000)/8, а не на сумму");
+});
+
+test("assignSalvageEpochs: порядок возврата — кластеры по mtime, внутри по n", () => {
+  const segs = assignSalvageEpochs([
+    { p: "c", bytes: 8000, mtimeMs: 20_000, n: 2 },
+    { p: "b", bytes: 8000, mtimeMs: 1000, n: 1 },
+    { p: "a", bytes: 8000, mtimeMs: 1000, n: 0 },
+  ]);
+  assert.deepEqual(segs.map((s) => s.p), ["a", "b", "c"]);
+});
+
+test("assignSalvageEpochs: пустой/null вход — []", () => {
+  assert.deepEqual(assignSalvageEpochs([]), []);
+  assert.deepEqual(assignSalvageEpochs(null), []);
 });
 
 test("SPA-смена url/name при том же docId не создаёт новый сегмент", () => {

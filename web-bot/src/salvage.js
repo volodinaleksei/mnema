@@ -6,13 +6,14 @@
 // подозрении на потерю сырые файлы СОХРАНЯЮТСЯ для ручного восстановления.
 //
 // salvageFromDisk: упавший web-bot (restart/убийство) оставляет на диске
-// raw.*_w*.webm без финального webm — собираем их по именам (порядок n =
-// порядок создания) с оценкой эпох по байтам и пушаем в тот же finalize.
+// raw.*_w*.webm без финального webm — собираем их по именам с оценкой эпох
+// по mtime/байтам (параллельные окна кластеризуются, см. assignSalvageEpochs)
+// и пушим в тот же finalize.
 import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { shortMixWarningS, filterUsableSegs, mixWorseThanInput, pickBestDecoded, MIN_SEGMENT_BYTES, silentOutputReason, pickFallbackSeg, coverageBaseBytes, currentRunSegs, EBML_MAGIC } from "./seg_key.js";
+import { shortMixWarningS, filterUsableSegs, mixWorseThanInput, pickBestDecoded, MIN_SEGMENT_BYTES, silentOutputReason, pickFallbackSeg, coverageBaseBytes, currentRunSegs, assignSalvageEpochs, EBML_MAGIC } from "./seg_key.js";
 import { decodedAudioSeconds, reencodeWebm } from "./webm_fix.js";
 import { parseRawSegName } from "./record_guard.js";
 
@@ -120,7 +121,10 @@ export async function finalize(jobId, segs, webmPath, wavPath, mp3Path, state, e
     } catch { /* не прочитались — как есть одним фрагментом */ }
     inputs.push(...parts);
   }
-  const base = (inputs[0] && inputs[0].epochMs) || Date.now();
+  // ?? а не ||: у первого salvage-сегмента epochMs может быть легитимным 0 —
+  // || уводил базу в Date.now(), и все adelay в миксе схлопывались в 0
+  // (параллельные ветки накладывались друг на друга в t=0).
+  const base = (inputs[0] && inputs[0].epochMs) ?? Date.now();
   const tmpMix = webmPath + ".mix.webm";
   try { fs.rmSync(tmpMix, { force: true }); } catch { /* */ }
   // tmp реэнкода донора, оставленный crash-ем прошлого процесса: не «уже
@@ -377,10 +381,11 @@ export async function probeDuration(p) {
 
 // ------------------------------------------- salvage: записи нет, сырые файлы есть
 // По каталогу задачи собираем сырые сегменты `raw.<n>_w<W>.webm` (n —
-// порядок создания, хронологический) в сегменты finalize. Эпоха, которую
-// помнит только в памяти web-bot, на диске отсутствует — оцениваем
-// наполнение: epoch(k) = epoch(k-1) + bytes(k-1)/8 (ms при 64 kbps, ~8 KB/s),
-// как и при разрезке EBML-швов в finalize.
+// порядок создания) в сегменты finalize. Эпоха, которую помнит только
+// в памяти web-bot, на диске отсутствует — оцениваем по mtime и наполнению:
+// интервал записи ≈ [mtime - bytes/8, mtime] (~8 KB/s при 64 kbps);
+// перекрывающиеся интервалы (параллельные окна фрейм x окно пишут одно
+// время) кластеризуются в assignSalvageEpochs и делят эпоху кластера.
 export function rawSegsFromDisk(jobDir) {
   let names;
   try { names = fs.readdirSync(jobDir); } catch { return []; }
@@ -394,13 +399,7 @@ export function rawSegsFromDisk(jobDir) {
     if (!st.isFile()) continue;
     segs.push({ p, bytes: st.size, n: m.n, epochMs: 0, mtimeMs: st.mtimeMs });
   }
-  segs.sort((a, b) => a.n - b.n);
-  let acc = 0;
-  for (const s of segs) {
-    s.epochMs = acc;
-    acc += Math.round(s.bytes / 8);
-  }
-  return segs;
+  return assignSalvageEpochs(segs);
 }
 
 // Восстановление задачи по сырым сегментам на диске (web-bot умер/скончался
@@ -451,12 +450,8 @@ export async function salvageFromDisk(jobId, cfg, onEvent = () => {}) {
     return { ok: false, fail_reason: "no_raw_segments" };
   // эпоха пересчитывается заново по отфильтрованному набору: аккумуляция
   // rawSegsFromDisk считала сдвиг от старых leftover-ов, а между проходами
-  // эпохи не соединены.
-  let acc = 0;
-  for (const s of segs.sort((a, b) => a.n - b.n)) {
-    s.epochMs = acc;
-    acc += Math.round(s.bytes / 8);
-  }
+  // эпохи не соединены. Кластеризация та же: параллельные окна делят эпоху.
+  assignSalvageEpochs(segs);
   const mt = segs.map((s) => s.mtimeMs).filter((t) => Number.isFinite(t));
   const state = { joinedAt: null, browserTotal: {} };
   if (mt.length > 1 && Math.max(...mt) > Math.min(...mt))

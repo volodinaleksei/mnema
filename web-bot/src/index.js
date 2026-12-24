@@ -27,6 +27,26 @@ const recorders = new Map();
 const pendingStops = new Map();
 const PENDING_STOP_TTL_MS = 2 * 60 * 60 * 1000;
 const salvaging = new Set();
+// Аудит: пока salvage задачи собирается (finalize занимает минуты), новый
+// запуск той же job не должен трогать её каталог: clearPreviousRaw удалил бы
+// сырые сегменты, которые читает salvage, а очистка salvage — файлы нового
+// прогона. runTask ждёт завершения salvage (ограниченно — зависший salvage
+// не должен вечно блокировать запуск), а повторные salvage той же job
+// дедуплицируются множеством salvaging.
+const SALVAGE_LAUNCH_WAIT_MS = 10 * 60 * 1000;
+const SALVAGE_WAIT_POLL_MS = 1000;
+
+// Salvage под защитой: дедуп по job и регистрация в salvaging (runTask
+// ждёт её перед запуском той же job). null, если salvage этой job уже идёт.
+async function salvageJob(jobId, onEvent) {
+  if (salvaging.has(jobId)) return null;
+  salvaging.add(jobId);
+  try {
+    return await salvageFromDisk(jobId, cfg, onEvent);
+  } finally {
+    salvaging.delete(jobId);
+  }
+}
 
 // Один необработанный rejection убивал процесс и все живые записи сразу
 // (в современном Node это фатально). Решение: речь в записи продолжается,
@@ -88,10 +108,15 @@ function startHeartbeatFile() {
 async function handleSalvage(task) {
   const jobId = task.job_id;
   if (recorders.has(jobId) || salvaging.has(jobId)) return;
-  salvaging.add(jobId);
   try {
     const ev = (e, d) => { postEvent(jobId, e, d).catch(() => {}); };
-    const res = await salvageFromDisk(jobId, cfg, ev);
+    // Инвариант «не удалять сырьё живой записи»: finalize при успехе сносит
+    // raw-сегменты, поэтому перед вызовом сверяемся ещё раз — рекордер этой
+    // job не появился (salvaging-множество держит и новые запуски: runTask
+    // ждёт его перед confirmLaunch).
+    if (recorders.has(jobId)) return;
+    const res = await salvageJob(jobId, ev);
+    if (!res) return; // salvage этой job уже выполняется — не дублируем
     if (res.ok) {
       await postEvent(jobId, "recording_salvaged",
         res.already_finalized ? "запись уже была собрана — досылаю finished"
@@ -109,17 +134,28 @@ async function handleSalvage(task) {
     }
   } catch (e) {
     log.error(`salvage ${jobId}:`, e);
-  } finally {
-    salvaging.delete(jobId);
   }
+  // salvaging-запись снимает salvageJob (свой finally) — здесь не трогаем:
+  // при res=null-entry принадлежит другому salvage этой же job.
 }
 
 // Задача при старте: сырые сегменты без финального raw.webm = сироты
 // предыдущего жизненного цикла контейнера. Собираем и досылаем finished.
+// Аудит: один долгий salvage раньше блокировал весь скан (а вместе с ним
+// чтение launch-очереди) на часы. Каталоги разных job не пересекаются —
+// salvage идут параллельно связанным пулом (ffmpeg внутри finalize тяжёлый,
+// без разгона на все сироты сразу). Скану также даётся бюджет по времени:
+// недописанные salvage продолжают идти в фоне — runTask ждёт их перед
+// запуском той же job (см. SALVAGE_LAUNCH_WAIT_MS), поэтому новый рекордер
+// и salvage не пишут одновременно в один каталог job.
+const STARTUP_SALVAGE_WORKERS = 3;
+const STARTUP_SALVAGE_BUDGET_MS = 60 * 1000;
+
 async function startupSalvageScan() {
   const jobsDir = path.join(cfg.dataDir, "jobs");
   let names = [];
   try { names = fs.readdirSync(jobsDir); } catch { return; }
+  const orphans = [];
   for (const name of names) {
     if (!/^\d+$/.test(name)) continue;
     const d = path.join(jobsDir, name);
@@ -128,7 +164,22 @@ async function startupSalvageScan() {
     if (!files.some((f) => /^raw\.\d+_w\d+\.webm$/.test(f))) continue;
     if (files.includes("raw.webm")) continue;
     log.info(`salvage orphans on start: job ${name}`);
-    await handleSalvage({ job_id: parseInt(name, 10), reason: "startup" });
+    orphans.push(parseInt(name, 10));
+  }
+  if (!orphans.length) return;
+  // фиксированное разбиение по индексу каталога — назначение детерминировано
+  const groups = Array.from({ length: STARTUP_SALVAGE_WORKERS }, () => []);
+  orphans.forEach((id, i) => groups[i % STARTUP_SALVAGE_WORKERS].push(id));
+  let done = false;
+  const scan = Promise.allSettled(groups.map((group) => (async () => {
+    for (const jobId of group) {
+      await handleSalvage({ job_id: jobId, reason: "startup" });
+    }
+  })())).then(() => { done = true; });
+  await Promise.race([scan, sleep(STARTUP_SALVAGE_BUDGET_MS)]);
+  if (!done) {
+    log.warn(`startup salvage scan: бюджет ${STARTUP_SALVAGE_BUDGET_MS / 1000} с ` +
+      "выбран — остаток salvage пойдёт в фоне (runTask дождётся их перед запуском)");
   }
 }
 
@@ -173,8 +224,10 @@ async function main() {
   installShutdown();
   startHeartbeatFile();
   await startupCleanup();
-  // Дожидаемся salvage-скана до чтения launch-очереди: иначе новый
-  // рекордер и salvage могут одновременно писать в один каталог job.
+  // Дожидаемся salvage-скана до чтения launch-очереди (с бюджетом — см.
+  // startupSalvageScan): недописанные salvage идут в фоне, а runTask ждёт
+  // их перед запуском той же job — новый рекордер и salvage не пишут
+  // одновременно в один каталог job.
   try {
     await startupSalvageScan();
   } catch (e) {
@@ -276,7 +329,12 @@ async function pollOnce(redis, state) {
     }
   }
   const hc = await redis.rPop("mnema:session_healthcheck");
-  if (hc && !state.hcBusy) {
+  if (hc && state.hcBusy) {
+    // Аудит: pop-нутая команда не должна молча пропадать — healthcheck
+    // занят живым Chromium: возвращаем в голову очереди, следующий тик
+    // подхватит, когда hcBusy снимется.
+    await redis.lPush("mnema:session_healthcheck", hc);
+  } else if (hc) {
     // health-check запускает живой Chromium (до ~45 с) — будучи здесь,
     // он блокировал всю очередь (launch/stop stalling). Отделяем.
     state.hcBusy = true;
@@ -315,6 +373,26 @@ async function runTask(task, redis) {
   }
   recorders.set(job_id, recordersHolder);
   try {
+    // Аудит: runtime-salvage этой job может ещё собираться (finalize занимает
+    // минуты): запуск сейчас — clearPreviousRaw удалил бы сырые сегменты,
+    // которые читает salvage, а очистка salvage — файлы нового прогона.
+    // Ждём завершения salvage (ограниченно: зависший salvage не должен
+    // вечно блокировать запуск; по истечении окна job закрываем failed —
+    // это видимее, чем уничтожить сырьё).
+    const salvageWaitUntil = Date.now() + SALVAGE_LAUNCH_WAIT_MS;
+    while (salvaging.has(job_id) && !draining && !recordersHolder.pendingStop) {
+      if (Date.now() >= salvageWaitUntil) {
+        log.error(`job ${job_id}: salvage всё ещё идёт через ` +
+          `${Math.round(SALVAGE_LAUNCH_WAIT_MS / 60000)} мин ожидания — запуск пропущен`);
+        await postEvent(job_id, "launch_deferred",
+          "salvage предыдущей записи ещё собирается — запуск пропущен");
+        await postStatus(job_id, "failed", "salvage_in_progress",
+          "salvage предыдущей записи ещё выполняется; запуск пропущен, " +
+          "чтобы не уничтожить сырые сегменты").catch(() => {});
+        return;
+      }
+      await sleep(SALVAGE_WAIT_POLL_MS);
+    }
     // P2-7: одной попытки мало. apiPost исчерпал 5 сетевых retry — значит
     // API был недоступен минуты, но встреча ещё идёт. Подтверждаем launching
     // с backoff (повтор идемпотентен: «уже launching» API отдаёт как ok),
@@ -394,9 +472,11 @@ async function runTask(task, redis) {
     // возможно запись уже шла и чанки на диске — пытаемся спасти то,
     // что есть, прежде чем сообщать о пробеле
     try {
-      const res = await salvageFromDisk(job_id, cfg, (ev2, d2) =>
+      // через salvageJob: регистрация в salvaging — новый запуск этой job
+      // дождётся сборки (гард в начале runTask)
+      const res = await salvageJob(job_id, (ev2, d2) =>
         postEvent(job_id, ev2, d2).catch(() => {}));
-      if (res.ok) {
+      if (res && res.ok) {
         await postEvent(job_id, "recording_salvaged",
           `задача упала (${reason}) — запись собрана из сохранённого`);
         await postFinished(job_id, res);

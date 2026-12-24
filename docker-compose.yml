@@ -252,6 +252,10 @@ services:
       - HOME=/tmp
       # тот же ключ, что получит api/worker из .env; пусто -> mnema-local
       - LLM_API_KEY=${LLM_API_KEY:-}
+      # Аудит 12.2026: entrypoint по этому bind решает, можно ли запускать
+      # с fallback-ключом «mnema-local» (только loopback); не loopback +
+      # пустой ключ — отказ стартовать
+      - LLM_PROXY_BIND=${LLM_PROXY_PUBLISH_BIND:-127.0.0.1:}
     volumes:
       - ./config/llm-proxy.yaml:/CLIProxyAPI/config.template.yaml:ro
       - ./scripts/llm-proxy-entrypoint.sh:/usr/local/bin/llm-proxy-entrypoint.sh:ro

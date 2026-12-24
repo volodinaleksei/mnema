@@ -471,3 +471,17 @@ def test_cancel_job_launched_sets_grace_only_for_active(db):
     cancel_job(old_sched)
     new2 = _mk_job("782", "scheduled")
     assert jobs_launch.room_stop_grace_remaining(new2) == 0
+
+
+def test_stop_grace_fail_closed_on_db_error(db, monkeypatch):
+    """Аудит 12.2026: сбой БД при проверке grace — fail-closed (полный
+    STOP_GRACE_S), а не 0: лучше отложить push, чем пустить второй агент
+    в комнату, где stop отменённой встречи не подтверждён."""
+    from mnema.core import jobs_launch
+
+    def _boom(*a, **kw):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(jobs_launch, "get_session", _boom)
+    jid = _mk_job("783", "scheduled")
+    assert jobs_launch.room_stop_grace_remaining(jid) == jobs_launch.STOP_GRACE_S

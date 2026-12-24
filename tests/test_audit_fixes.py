@@ -726,6 +726,52 @@ def test_sweeper_counts_requeues_only_after_last_processing_entry(db, monkeypatc
     assert out["failed"] == 0
 
 
+def test_sweeper_requeues_only_entrypoint_funcs(db, monkeypatch):
+    """Аудит 12.2026: _requeue_failed поднимает из FailedJobRegistry только
+    точки входа (run_orchestrate/run_join). Одиночная упавшая ветка
+    (run_asr_text и т.п.) без брата гналась бы с полным re-enqueue: prep
+    пересоздаёт сегменты, и текст ветки лёг бы не в те строки — для веток
+    sweeper делает полный re-enqueue (идемпотентный, HT-2)."""
+    import rq.job as rqjob
+    import rq.registry as rqreg
+    from mnema.core import pipeline
+
+    class FakeJ:
+        def __init__(self, func, args):
+            self.func_name = func
+            self.args = args
+            self.ended_at = dt.datetime.now(dt.timezone.utc)
+
+    jobs = {
+        "j1": FakeJ("mnema.worker.tasks.run_asr_text", [5]),
+        "j2": FakeJ("mnema.worker.tasks.run_orchestrate", [5]),
+        "j3": FakeJ("mnema.worker.tasks.run_join", [5]),
+        "j4": FakeJ("mnema.worker.tasks.run_structure", [9]),
+    }
+    requeued: list[str] = []
+
+    class FakeReg:
+        def __init__(self, name, connection=None):
+            self._name = name
+
+        def get_job_ids(self):
+            # в реальности записи лежат в реестре своей очереди
+            return list(jobs) if self._name == "prep" else []
+
+        def remove(self, jid):
+            pass
+
+        def requeue(self, jid):
+            requeued.append(jid)
+
+    monkeypatch.setattr(rqreg, "FailedJobRegistry", FakeReg)
+    monkeypatch.setattr(rqjob.Job, "fetch",
+                        staticmethod(lambda jid, connection=None: jobs[jid]))
+    n = pipeline._requeue_failed(object(), 5)
+    assert n == 2
+    assert sorted(requeued) == ["j2", "j3"]
+
+
 def test_retention_delete_is_atomic_against_revived_job(db):
     import datetime as _dt
     from mnema.core.db import get_session
@@ -792,6 +838,29 @@ def test_finished_on_done_still_noop(client):
     r = client.post(f"/api/jobs/{jid}/finished",
                     json={"webm_path": "/tmp/x/raw.webm", "duration_s": 1.0})
     assert r.status_code == 200 and r.json().get("already") is True
+
+
+def test_finished_recoverable_race_keeps_recovery_event(client, monkeypatch):
+    """Аудит 12.2026: job был failed (recoverable), но параллельный writer
+    сменил статус до transition — раньше событие recording_recovered
+    терялось, хотя AudioFile-строка уже записана. Теперь событие пишется
+    и в ветке гонки."""
+    import mnema.api.jobs as jobs_routes
+    jid = _mkjob("failed")
+
+    def _race(*a, **kw):
+        raise ValueError("Недопустимый переход статуса: cancelled -> processing")
+
+    monkeypatch.setattr(jobs_routes, "transition", _race)
+    r = client.post(f"/api/jobs/{jid}/finished", json={})
+    assert r.status_code == 200
+    assert r.json().get("already") is True
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+    with get_session() as s:
+        evs = [e.event for e in s.scalars(
+            select(SessionEvent).where(SessionEvent.job_id == jid)).all()]
+    assert "recording_recovered" in evs
     from mnema.core.db import get_session
     from mnema.core.models import AudioFile
     with get_session() as s:

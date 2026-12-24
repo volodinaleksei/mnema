@@ -221,3 +221,41 @@ def test_run_asr_text_reports_partial(db, monkeypatch):
     names = [e[0] for e in evs]
     assert "asr_partial" in names and "asr_done" in names
     assert any("не расшифровано" in (d or "") for _n, d in evs)
+
+
+def test_run_asr_text_fails_on_segment_change_during_asr(db, monkeypatch):
+    """Регресс аудита: результат ASR связывается со строками сегментов по
+    id, захваченным ДО транскрибации. Если набор сегментов изменился,
+    пока шла расшифровка (параллельный prep пересоздал строки), ветка
+    обязана упасть, а не писать текст в чужие/обрезанные строки
+    (zip молча обрезал бы или смешал бы пары)."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, Segment
+    from mnema.worker import tasks
+    jid = _mkjob()
+    job_dir = Path(db) / "jobs" / str(jid)
+    job_dir.mkdir(parents=True)
+    (job_dir / "meeting.wav").write_bytes(b"RIFF" + b"\0" * 100)
+    with get_session() as s:
+        s.add(Segment(job_id=jid, t_start=0.0, t_end=1.0, text="?"))
+        s.add(Segment(job_id=jid, t_start=2.0, t_end=3.0, text="?"))
+        s.commit()
+
+    import mnema.core.asr_client as ac
+
+    def fake(wav, vad, degraded):
+        # параллельный prep пересоздал сегменты во время ASR
+        with get_session() as s:
+            s.query(Segment).filter(Segment.job_id == jid).delete()
+            s.add(Segment(job_id=jid, t_start=0.0, t_end=1.0, text=""))
+            s.commit()
+        return [{"text": "one", "lang": "ru", "confidence": None},
+                {"text": "two", "lang": "ru", "confidence": None}]
+
+    monkeypatch.setattr(ac, "transcribe_segments", fake)
+    with pytest.raises(RuntimeError, match="изменились"):
+        tasks.run_asr_text(jid)
+    with get_session() as s:
+        assert s.get(Job, jid).status == "failed"
+        segs = s.query(Segment).filter(Segment.job_id == jid).all()
+        assert all(seg.text == "" for seg in segs)

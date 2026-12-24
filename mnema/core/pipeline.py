@@ -457,6 +457,13 @@ CONVEYOR_QUEUES = ("prep", "asr", "speaker", "structure")
 CONVEYOR_FUNCS = ("run_orchestrate", "run_asr_text", "run_speaker_id",
                   "run_join", "run_structure", "run_asr_pipeline",
                   "run_phrase_backfill")
+# Аудит 12.2026: из FailedJobRegistry рекьюим ТОЛЬКО точки входа. Одиночная
+# ветка (run_asr_text/run_speaker_id/run_structure/run_phrase_backfill) без
+# брата и join гналась бы с полным re-enqueue run_orchestrate: prep
+# пересоздаёт сегменты, и текст упавшей ветки лёг бы не в те строки (или
+# молча обрезался бы zip'ом). Для упавших веток sweeper делает полный
+# re-enqueue — prep/ветки идемпотентны (HT-2), результат пересоздаётся с нуля.
+REQUEUE_ENTRY_FUNCS = ("run_orchestrate", "run_join")
 PROCESSING_ENTRY_EVENTS = ("recording_finished", "upload_finished",
                            "reviews_done", "llm_rerun", "status:processing")
 
@@ -527,7 +534,9 @@ def _requeue_failed(r, job_id: int) -> int:
 
     Берём только задачи не старше PROCESSING_STALL_MIN: RQ хранит failed год,
     и рекью старых run_orchestrate/run_join прошлых попыток запускал бы
-    параллельный конвейер поверх текущего."""
+    параллельный конвейер поверх текущего. Рекьюим только точки входа
+    (REQUEUE_ENTRY_FUNCS): одиночная упавшая ветка без брата гналась бы с
+    полным re-enqueue и пересозданием сегментов prep'ом."""
     from rq.job import Job
     from rq.registry import FailedJobRegistry
     try:
@@ -549,7 +558,7 @@ def _requeue_failed(r, job_id: int) -> int:
                 continue
             if not _failed_job_recent(j, max_age_min):
                 continue
-            if any(f in (j.func_name or "") for f in CONVEYOR_FUNCS) \
+            if any(f in (j.func_name or "") for f in REQUEUE_ENTRY_FUNCS) \
                     and list(j.args or [])[:1] == [job_id]:
                 try:
                     reg.requeue(jid)
@@ -823,6 +832,10 @@ def retention_purge() -> int:
                     log.warning("retention: проверка выгрузки job %s не "
                                 "удалась (%s) — удаление пропущено", jid, e)
                     continue
+            # pwd-ссылка собираётся ДО удаления строки job: иначе пароль
+            # встречи остаётся в secrets-store навсегда (ср. delete_job,
+            # который вызывает delete_pwd)
+            pwd_ref = j.pwd_ref
             paths: list[str] = []
             for a in s.scalars(select(AudioFile).where(AudioFile.job_id == jid)):
                 if a.path:
@@ -837,6 +850,11 @@ def retention_purge() -> int:
             job_dir_path = data_dir() / "jobs" / str(jid)
         if not _delete_terminal_job(jid, cutoff):
             continue
+        from .secrets_store import delete_pwd
+        try:
+            delete_pwd(pwd_ref)  # null/empty — no-op внутри
+        except Exception:  # noqa: BLE001 — чистка секрета best-effort,
+            pass           # как unlink файлов: purge не роняем
         for path in paths:
             try:
                 Path(path).unlink(missing_ok=True)

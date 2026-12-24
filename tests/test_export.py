@@ -200,6 +200,99 @@ def test_export_idempotent_same_path_no_suffix(env, monkeypatch, tmp_path):
     assert sorted(f.name for f in d.iterdir()) == ["Povtor.mp3"]
 
 
+def test_claim_stem_reserves_atomically(env, monkeypatch, tmp_path):
+    """Аудит 12.2026: stem резервируется O_CREAT|O_EXCL-плейсхолдером —
+    конкурент, заставший плейсхолдер, перерегистрирует stem (« (2)»)."""
+    from mnema.core import export
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
+    day = tmp_path / "share" / "30.09.26"
+    day.mkdir(parents=True)
+    j1 = _mkjob(topic="Sinhr", ended_ts=DAY_UTC)
+    j2 = _mkjob(topic="Sinhr", ended_ts=DAY_UTC)
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    with get_session() as s:
+        job1 = s.get(Job, j1)
+        job2 = s.get(Job, j2)
+        stem1, dst1, claim1 = export._claim_stem(job1, day, "Sinhr", ".mp3")
+        assert stem1 == "Sinhr" and claim1 is not None
+        # конкурент видит плейсхолдер j1 и уходит на следующий stem
+        stem2, dst2, claim2 = export._claim_stem(job2, day, "Sinhr", ".mp3")
+        assert stem2 == "Sinhr (2)" and dst2 != dst1
+    assert claim1.is_file() and claim2.is_file()
+    assert sorted(f.name for f in day.iterdir()) == sorted(
+        [claim1.name, claim2.name])
+
+
+def test_claim_stem_collides_for_stem_with_dots(env, monkeypatch, tmp_path):
+    """Стем с точкой: claim-плейсхолдер парсится по последней точке (uuid),
+    иначе коллизия «Topic.v1» не защищена."""
+    from mnema.core import export
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
+    day = tmp_path / "share" / "30.09.26"
+    day.mkdir(parents=True)
+    j1 = _mkjob(topic="Topic v1", ended_ts=DAY_UTC)
+    j2 = _mkjob(topic="Topic v1", ended_ts=DAY_UTC)
+    with get_session() as s:
+        job1 = s.get(Job, j1)
+        job2 = s.get(Job, j2)
+        stem1, _dst1, claim1 = export._claim_stem(job1, day, "Topic.v1", ".mp3")
+        assert stem1 == "Topic.v1" and claim1 is not None
+        stem2, _dst2, claim2 = export._claim_stem(job2, day, "Topic.v1", ".mp3")
+        assert stem2 != "Topic.v1" and claim2 is not None
+        claim1.unlink()
+        claim2.unlink()
+
+
+def test_claim_stem_reuses_own_fixed_stem(env, monkeypatch, tmp_path):
+    # повторный вызов для того же job (уже зафиксированный stem) — без
+    # нового плейсхолдера: идемпотентная перезапись своего пути
+    from mnema.core import export
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
+    day = tmp_path / "share" / "30.09.26"
+    day.mkdir(parents=True)
+    jid = _mkjob(topic="Sinhr", ended_ts=DAY_UTC)
+    with get_session() as s:
+        job = s.get(Job, jid)
+        stem, dst, claim = export._claim_stem(job, day, "Sinhr", ".mp3")
+        assert claim is not None
+    with get_session() as s:
+        job = s.get(Job, jid)
+        stem2, dst2, claim2 = export._claim_stem(job, day, "Sinhr", ".mp3")
+    assert stem2 == "Sinhr" and claim2 is None and dst2 == dst
+
+
+def test_export_failure_removes_claim_placeholder(env, monkeypatch, tmp_path):
+    """Сбой до _atomic_copy (здесь — копирование бросает) не оставляет
+    плейсхолдер: stem не блокируется вечно."""
+    from mnema.core import export
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "share"))
+    (tmp_path / "share").mkdir()
+    jid = _mkjob(topic="Padenie", ended_ts=DAY_UTC)
+    src = _mk_audio(jid)
+    real_copy = export.shutil.copyfile
+
+    def boom(a, b, *args, **kw):
+        raise OSError("disk off")
+
+    monkeypatch.setattr(export.shutil, "copyfile", boom)
+    assert export.export_recording(jid) is False
+    day = tmp_path / "share" / "30.09.26"
+    leftovers = [f.name for f in day.iterdir()
+                 if f.name.startswith(".claim-")]
+    assert leftovers == []
+    # после починки выгрузка проходит и stem остаётся тем же
+    # (real_copy снят ДО установки boom: после — это сам boom)
+    monkeypatch.setattr(export.shutil, "copyfile", real_copy)
+    assert export.export_recording(jid) is True
+    assert (day / "Padenie.mp3").is_file()
+    assert src.is_file()
+
+
 # ------------------------------------------------------------------ протоколы
 def _mk_protocol(job_id: int, tmp_path, body="# Prot\n"):
     from pathlib import Path

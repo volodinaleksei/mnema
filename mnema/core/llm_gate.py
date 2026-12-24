@@ -120,6 +120,15 @@ def llm_turn():
                       ticket, lease, HB_PREFIX) == 1:
                 acquired = True
                 break
+            # Аудит 12.2026: пока ожидающий приостановлен дольше heartbeat
+            # TTL, чужой prune выметает его билет из очереди — CLAIM уже
+            # никогда не пройдёт и ожидающий висит до таймаута. Возвращаем
+            # билет в хвост (FIFO-порядок для приостановленного и так
+            # нарушен); не более одного rpush за итерацию, цикл ограничен
+            # дедлайном — бесконечного роста очереди нет. (lrange отдаёт
+            # bytes — сравниваем с ticket.encode().)
+            if ticket.encode() not in r.lrange(QUEUE_KEY, 0, -1):
+                r.rpush(QUEUE_KEY, ticket)
             r.eval(_LUA_PRUNE, 2, QUEUE_KEY, HB_PREFIX, ticket)
         except Exception as e:  # noqa: BLE001 — redis отказал: пускай без замка
             log.warning("llm gate redis error (%s) — proceeding unlocked", e)

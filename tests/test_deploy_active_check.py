@@ -140,6 +140,24 @@ def test_fetch_active_jobs_falls_back_for_old_api():
         srv.shutdown()
     assert res.returncode == 0
     assert '"processing"' in res.stdout
+    # Аудит 12.2026: fallback лимитирован 200 — предупреждение обязательно
+    assert "ПРЕДУПРЕЖДЕНИЕ" in res.stderr
+
+
+def test_fetch_active_jobs_fallback_empty_is_silent():
+    if shutil.which("curl") is None:
+        return
+    srv = _serve({
+        "/api/jobs/active": (404, '{"detail": "Not Found"}'),
+        "/api/jobs": (200, "[]"),
+    })
+    try:
+        res = _fetch(f"http://127.0.0.1:{srv.server_port}")
+    finally:
+        srv.shutdown()
+    assert res.returncode == 0
+    assert res.stdout.strip() == "[]"
+    assert "ПРЕДУПРЕЖДЕНИЕ" not in res.stderr
 
 
 def test_fetch_active_jobs_reads_token_from_environment():
@@ -399,10 +417,26 @@ def test_deploy_fails_when_health_does_not_come_up():
     assert "api /health не поднялся" in text
 
 
-def test_migrations_run_after_the_final_deploy_guard():
+def test_migrations_run_after_the_first_deploy_guard():
+    # Первый серверный гард (до build/alembic) — до миграций.
     text = (Path(__file__).resolve().parent.parent
             / "scripts" / "deploy-gpu.sh").read_text(encoding="utf-8")
-    assert text.rindex("guard_should_stop") < text.index("alembic upgrade head")
+    assert text.index("guard_should_stop") < text.index("alembic upgrade head")
+
+
+def test_deploy_guard_repeats_after_alembic_before_recreate():
+    # Аудит 12.2026: тяжёлая миграция занимает минуты — окно между гардом
+    # и `up --force-recreate` открывалось заново. Серверный гард обязан
+    # повториться ПОСЛЕ alembic и НЕПОСРЕДСТВЕННО ПЕРЕД up.
+    text = (Path(__file__).resolve().parent.parent
+            / "scripts" / "deploy-gpu.sh").read_text(encoding="utf-8")
+    alembic = text.index("alembic upgrade head")
+    up = text.index("up -d --force-recreate --no-deps api worker web-bot")
+    post_alembic_guard = text.rindex("guard_should_stop")
+    assert alembic < post_alembic_guard < up
+    # повторный гард использует тот же API/парсер и FORCE_DEPLOY-обход
+    assert "SRV2_JSON" in text and "SRV2_RC" in text
+    assert 'guard_audit "post-alembic check' in text
 
 
 # --- аудит-лог обхода FORCE_DEPLOY (аудит 12.2026) ---------------------------

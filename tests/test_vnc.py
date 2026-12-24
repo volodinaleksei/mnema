@@ -148,6 +148,27 @@ def test_api_vnc_sessions_empty_without_redis(client):
     assert r.json() == {}
 
 
+def test_api_vnc_sessions_requires_admin(client, monkeypatch):
+    """Аудит 12.2026: список VNC-сессий (в т.ч. public_port) раскрывал
+    топологию управления VNC-стеком роли operator; VNC-менеджмент —
+    admin-only. Оператору — 403, машинному ключу — 200."""
+    import itertools
+    from mnema.core import auth_service
+    users = itertools.count()
+    op = auth_service.create_user(f"op{next(users)}",
+                                  "correct-passphrase-for-tests", "operator")
+    raw_op = auth_service.create_session(op.id)
+    client.cookies.set("mnema_session", raw_op)
+    # защищённый режим: API_TOKEN задан (иначе открытый режим — admin)
+    monkeypatch.setenv("API_TOKEN", "op-gate-token")
+    monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
+    r = client.get("/api/vnc/sessions")
+    assert r.status_code == 403
+    # машинный ключ (admin) — доступен
+    r2 = client.get("/api/vnc/sessions", headers={"X-API-Key": "op-gate-token"})
+    assert r2.status_code == 200
+
+
 def test_api_setup_open_no_redis_no_url(client, monkeypatch):
     # менеджер недоступен — ссылку на мёртвый порт UI не отдаём
     monkeypatch.setattr(vnc_svc, "_client", _raise_conn_error)
@@ -471,3 +492,56 @@ def test_api_job_vnc_close_unknown_job_404(client):
     с POST (.../vnc), а не тихий ok."""
     r = client.delete("/api/jobs/999999/vnc")
     assert r.status_code == 404
+
+
+# ------------------------------------------------- vnc_url (UI-ссылка, host)
+def _req(host: str):
+    from starlette.requests import Request
+    scope = {"type": "http", "method": "GET", "path": "/",
+             "headers": [(b"host", host.encode())], "query_string": b"",
+             "server": (host.split(":")[0], 80), "scheme": "http",
+             "client": ("10.0.0.1", 1234)}
+    return Request(scope)
+
+
+def test_vnc_url_prefers_public_url_over_host_header(monkeypatch):
+    """Аудит 12.2026: Host-заголовок запроса больше не источник UI-ссылки,
+    когда задан MNEMA_PUBLIC_URL (тот же источник, что у писем)."""
+    from mnema.api.common import vnc_url
+    monkeypatch.setenv("MNEMA_PUBLIC_URL", "http://mnema.example.ru:8000")
+    got = vnc_url(_req("evil.example"), 8083)
+    assert got == "http://mnema.example.ru:8083/vnc.html"
+
+
+def test_vnc_url_localhost_host_fallback_local_dev(monkeypatch):
+    # публичный URL не задан, host локальный — локальная разработка работает
+    from mnema.api.common import vnc_url
+    monkeypatch.delenv("MNEMA_PUBLIC_URL", raising=False)
+    assert vnc_url(_req("localhost:8000"), 8080) == \
+        "http://localhost:8080/vnc.html"
+
+
+def test_vnc_url_nonlocal_host_without_public_url_falls_back(monkeypatch):
+    """Подменённый не локальный Host без настроенного MNEMA_PUBLIC_URL не
+    отражается в ссылку (fail-safe на localhost)."""
+    from mnema.api.common import vnc_url
+    monkeypatch.delenv("MNEMA_PUBLIC_URL", raising=False)
+    got = vnc_url(_req("evil.example"), 8083)
+    assert got == "http://localhost:8083/vnc.html"
+
+
+def test_vnc_url_localhost_public_url_nonlocal_host_falls_back(monkeypatch):
+    """MNEMA_PUBLIC_URL = localhost (дефолт) и не локальный Host запроса —
+    fail-safe: ссылка на localhost, чужой Host не отражается."""
+    from mnema.api.common import vnc_url
+    monkeypatch.setenv("MNEMA_PUBLIC_URL", "http://localhost:8000")
+    got = vnc_url(_req("192.168.1.50:8000"), 8081)
+    assert got == "http://localhost:8081/vnc.html"
+
+
+def test_vnc_url_localhost_public_url_local_host_uses_host(monkeypatch):
+    # MNEMA_PUBLIC_URL = localhost (дефолт), host локальный — dev работает
+    from mnema.api.common import vnc_url
+    monkeypatch.setenv("MNEMA_PUBLIC_URL", "http://localhost:8000")
+    got = vnc_url(_req("localhost:8000"), 8081)
+    assert got == "http://localhost:8081/vnc.html"

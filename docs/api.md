@@ -37,8 +37,11 @@ REST API сервиса `api` (FastAPI). Маршруты разнесены п�
   (double-submit). Проверка идёт **до** выполнения handler: при `403` действие
   уже не выполняется. Страницы с формами (`/settings`, `/users`,
   `/auth/profile`) выставляют cookie `mnema_csrf` уже на GET — hidden-поле
-  и cookie совпадают с первого POST. Клиенты с `X-API-Key`/`Bearer` и запросы
-  без сессии (curl, web-bot, открытый режим) — без CSRF-проверки.
+  и cookie совпадают с первого POST. CSRF не требуется запросам с **валидным**
+  машинным ключом (`X-API-Key`/`Bearer`, совпавшим с `API_TOKEN` или
+  `INTERNAL_API_TOKEN`) и запросам без сессии (curl, web-bot, открытый
+  режим): наличие заголовка с НЕВЕРНЫМ ключом exemption не даёт (аудит
+  12.2026: наличие заголовка с мусорным ключом давало кросс-сайтовой странице обход).
   Страницы UI отдаются с `Referrer-Policy: same-origin` (не `no-referrer`):
   при `no-referrer` Chromium шлёт `Origin: null` на обычный form POST, и
   формы из браузера получали бы `403 CSRF: чужой origin`. На внешние сайты
@@ -67,6 +70,9 @@ REST API сервиса `api` (FastAPI). Маршруты разнесены п�
 создать нельзя (`/users/create` отвечает `409`): «пользователи без машинного
 ключа» — наполовину поддерживаемый режим, при котором открытыми остались бы
 внутренние ручки web-bot (включая пароли Zoom), а deploy-guard ослеп.
+Режим подходит только локальной разработки/доверенной сети: api при старте в
+открытом режиме пишет явное предупреждение в лог (аудит 12.2026) — на
+снаружу видимом хосте задайте `API_TOKEN` в `.env`.
 
 Способы аутентификации (обработчик middleware — `api_token_middleware` в
 `mnema/api/main.py`, личность — `request.state.actor/user_id/role`):
@@ -88,7 +94,9 @@ REST API сервиса `api` (FastAPI). Маршруты разнесены п�
   `/auth/login`.
 - Роль `operator` не получает: `/settings*`, `/api/settings*`, `/users*`,
   `/presets*` (управление пресетами), `/api/planer/*`, `/api/mail/test`,
-  `/api/mail/poll`, `/api/vnc/setup/*` → `403` на границе. Встречи, уточнения,
+  `/api/mail/poll`, `/api/mail/status` (конфигурация почтовой интеграции —
+  host/mailbox/senders), `/api/vnc/setup/*`, `/api/vnc/sessions` (топология
+  VNC-стека, incl. public_port) → `403` на границе. Встречи, уточнения,
   протоколы, загрузки и реестр голосов — доступны.
 - Внутренние ручки web-bot (`/api/jobs/{id}/join-info|events|status|finished|
   confirm-end`, `/api/alert`, `/api/internal/ui-ai/*`) пользовательской
@@ -589,7 +597,9 @@ web-bot и отменой незавершённых загрузок (как ca
 
 Сервер по умолчанию берётся из `SMTP_HOST` («тот же, что для рассылки»);
 отдельная учётка задаётся `MAIL_IMAP_USER` / `MAIL_IMAP_PASSWORD`.
-Поддерживаются `security=ssl` (993), `starttls` (143) и `none`.
+Поддерживаются `security=ssl` (993), `starttls` (143) и `none`; при
+`security=none` с заданными кредами опрос fail-closed запрещён, пока явно
+не задан `MAIL_IMAP_ALLOW_PLAINTEXT=1` (симметрично `SMTP_ALLOW_PLAINTEXT`).
 
 | Ключ | По умолчанию | Назначение |
 |---|---|---|
@@ -597,6 +607,7 @@ web-bot и отменой незавершённых загрузок (как ca
 | `MAIL_IMAP_HOST` | пусто → `SMTP_HOST` | IMAP-сервер |
 | `MAIL_IMAP_PORT` | `993` для ssl, иначе `143` | порт |
 | `MAIL_IMAP_SECURITY` | `ssl` | `ssl` \| `starttls` \| `none` |
+| `MAIL_IMAP_ALLOW_PLAINTEXT` | `0` | `1` — разрешить логин открытым текстом при `MAIL_IMAP_SECURITY=none` с кредами (иначе опрос отклоняется) |
 | `MAIL_IMAP_USER` / `MAIL_IMAP_PASSWORD` | пусто | учётка (пароль — secret) |
 | `MAIL_IMAP_MAILBOX` | `INBOX` | папка опроса |
 | `MAIL_IMAP_SENDERS` | пусто | allowlist: адреса целиком или домены `@example.ru` через запятую; пусто — никому не доверять |
@@ -669,7 +680,7 @@ MATCHES). Встреча импортируется, только если пр�
 встречу по UID и от фильтра не зависит — иначе ранее созданную встречу
 нельзя было бы отменить письмом.
 
-### `GET /api/mail/status`
+### `GET /api/mail/status` (только `admin`)
 
 Текущие настройки (без пароля; `has_password` — признак), последний опрос
 (`last_check_local`, `last_ok`, `last_error`), имена некомпилируемых
@@ -791,9 +802,12 @@ HTML-форма по группам. POST защищён double-submit CSRF-cook
 
 ## VNC (экраны браузера, noVNC)
 
-### `GET /api/vnc/sessions`
+### `GET /api/vnc/sessions` (только `admin`)
 
 Состояние всех VNC-сессий (setup + `job-<id>`) — для UI и диагностики.
+Раскрывает топологию VNC-стека (в т.ч. `public_port`), поэтому доступно
+только администраторам: роли `operator` — `403` на границе (аудит 12.2026).
+Дашборд рендерит VNC-ссылки серверно и этим маршрутом не пользуется.
 
 ### `POST /api/vnc/setup/open`
 
@@ -1219,9 +1233,10 @@ API, а API — локальную модель. Все маршруты защ�
 `{"scene":"prejoin|in_meeting|dialog","goal":"<id из белого списка>",
 "candidates":[{"id":1,"role":"button","label":"Join","text":"Join","tag":"button","frame":0}],
 "images":[{"mime":"image/png","b64":"..."}],"value":"..."}`.
-Поле `value` опционально: доверенное значение для `goal:"fill_name"` —
-сервер использует его при заполнении и возвращает в ответе для `fill`, модель
-не может его переопределить (произвольное значение от модели не принимается).
+Поле `value` — доверенное значение для `goal:"fill_name"`: сервер использует
+его при заполнении и возвращает в ответе для `fill`; значение, авторство
+которого модель, не принимается — `fill` без переданного вызывающей стороной
+значения отклоняется (ошибка валидации решения → `502`).
 Допустимые `goal`: `accept_cookies`, `join_from_browser`, `join_meeting`,
 `fill_name`, `audio_route`, `mute_mic`, `leave_meeting`, `confirm_leave`,
 `exit_dialog`. Ответ:
@@ -1248,8 +1263,10 @@ LLM → `502`,
 `{"expectation":"prejoin|joined","dom_hints":"...","images":[{"mime":"image/png","b64":"..."}]}`.
 Ответ: `{"ok":bool,"state":"joined|prejoin|waiting_room|captcha|
 login_required|bot_wall|wrong_password|passcode_required|meeting_ended|
-removed|unknown","confidence":0.0-1.0,"reason":str,"model":str,"vision":bool}`;
-для `expectation:"joined"` состояние не `joined` принудительно даёт `ok:false`.
+ removed|unknown","confidence":0.0-1.0,"reason":str,"model":str,"vision":bool}`;
+для `expectation:"joined"` состояние не `joined`, а для `expectation:"prejoin"`
+состояние не `prejoin` (включая `unknown`) принудительно даёт `ok:false`
+(fail-closed: неразрешимый экран не считается штатным).
 Невалидные изображения (mime/суммарный размер) → `400` (в том числе при
 выключенной проверке/без LLM), превышение схемных лимитов/неверный тип
 полей → `422`. Когда изображений нет или vision

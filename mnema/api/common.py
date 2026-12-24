@@ -66,7 +66,28 @@ def token_ok(request: Request) -> bool:
     # compare_digest по str бросает TypeError на не-ASCII (заголовки
     # декодируются latin-1): байты из X-API-Key давали 500 вместо 401
     return secrets.compare_digest(supplied.encode("utf-8", "replace"),
-                                 token.encode("utf-8", "replace"))
+                                  token.encode("utf-8", "replace"))
+
+
+def machine_token_ok(request: Request) -> bool:
+    """Несёт ли запрос ВАЛИДНЫЙ машинный ключ (API_TOKEN или
+    INTERNAL_API_TOKEN). Аудит 12.2026: CSRF-гейт раньше снимал проверку по
+    одному НАЛИЧИЮ заголовка x-api-key/bearer — даже неверного, что
+    кросс-сайтовой странице с cookie оператора давало бы обход CSRF
+    (подставив мусорный заголовок). Проверка — только по факту совпадения
+    ключа; при не заданных ключах (open-режим) — False (там CSRF и не
+    применяется: сессии пользователей в открытом режиме не заводятся)."""
+    import secrets
+    supplied = header_token(request)
+    if not supplied:
+        return False
+    for env_name in ("API_TOKEN", "INTERNAL_API_TOKEN"):
+        expected = os.environ.get(env_name, "").strip()
+        if expected and secrets.compare_digest(
+                supplied.encode("utf-8", "replace"),
+                expected.encode("utf-8", "replace")):
+            return True
+    return False
 
 
 def authenticated(request: Request) -> bool:
@@ -262,8 +283,46 @@ def request_scheme(request: Request) -> str:
     return request.url.scheme
 
 
+# локальные хосты, для которых Host-заголовка запроса достаточно (dev,
+# TestClient, контейнерное имя api): см. vnc_url()
+_LOCAL_UI_HOSTS = ("localhost", "127.0.0.1", "0.0.0.0", "::1", "api",
+                   "testserver")
+
+
+def _public_url_host() -> str | None:
+    """Хост из MNEMA_PUBLIC_URL, если он задан и указывает не на loopback
+    (в т.ч. не на «api»/«localhost» — тестовые/контейнерные имена).
+    Иначе None: источник — Host-заголовок запроса."""
+    raw = (settings.get("MNEMA_PUBLIC_URL", "") or "").strip()
+    if not raw:
+        return None
+    from urllib.parse import urlsplit
+    try:
+        host = (urlsplit(raw if "//" in raw else "//" + raw).hostname or "")
+    except ValueError:
+        return None
+    host = host.lower()
+    if not host or host in _LOCAL_UI_HOSTS:
+        return None
+    return host
+
+
 def vnc_url(request: Request, port: int) -> str:
-    host = (request.url.hostname if request else None) or "localhost"
+    """noVNC-ссылка для UI (не для писем). Аудит 12.2026: приоритет —
+    MNEMA_PUBLIC_URL (тот же источник, что у ссылок в письмах); Host-заголовок
+    запроса — только fallback для локальной разработки (loopback/локальные
+    имена хостов). Иначе подменённый Host в открытом режиме отражался бы
+    в ссылку на чужой фишинговый noVNC-порт."""
+    host = _public_url_host()
+    if host is None:
+        req_host = (request.url.hostname if request else None) or "localhost"
+        req_host = (req_host or "").lower()
+        if req_host not in _LOCAL_UI_HOSTS:
+            # не локальная разработка и публичный URL не настроен: ссылку на
+            # чужой порт по подменённом Host не отдаём (capabilities уже
+            # предупреждает о незаданном MNEMA_PUBLIC_URL)
+            req_host = "localhost"
+        host = req_host
     return f"http://{host}:{port}/vnc.html"
 
 

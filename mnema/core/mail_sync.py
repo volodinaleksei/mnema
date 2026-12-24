@@ -424,9 +424,19 @@ _warned_plaintext_imap = False
 @contextlib.contextmanager
 def _imap_connection(cfg: MailConfig) -> Iterator[imaplib.IMAP4]:
     global _warned_plaintext_imap
+    if cfg.security == "none" and cfg.user and cfg.password \
+            and not _truthy("MAIL_IMAP_ALLOW_PLAINTEXT"):
+        # Аудит 12.2026: симметрично SMTP (AUTH без STARTTLS запрещён
+        # fail-closed): логин паролем открытым текстом — только с явного
+        # подтверждения оператора, иначе ящик не опрашиваем.
+        raise RuntimeError(
+            f"IMAP {cfg.host}:{cfg.port} без шифрования "
+            "(MAIL_IMAP_SECURITY=none) и заданы MAIL_IMAP_USER/"
+            "MAIL_IMAP_PASSWORD: логин открытым текстом запрещён — "
+            "используйте ssl/starttls или явно разрешите "
+            "MAIL_IMAP_ALLOW_PLAINTEXT=1")
     if cfg.security == "none" and cfg.user and not _warned_plaintext_imap:
-        # асимметрия с SMTP (там AUTH без STARTTLS запрещён fail-closed):
-        # для IMAP plaintext остаётся opt-in оператора — но молча логин
+        # plaintext остаётся opt-in оператора — но молча логин
         # паролем в открытом виде быть не должен
         _warned_plaintext_imap = True
         log.warning("mail: MAIL_IMAP_SECURITY=none — логин %s и письма "
@@ -1139,11 +1149,15 @@ def _empty_result() -> dict:
     return result
 
 
-def _process_message(cfg: MailConfig, mail: dict, result: dict) -> bool:
-    """Обработать письмо. True — письмо наше (можно ставить \\Seen)."""
+def _process_message(cfg: MailConfig, mail: dict, result: dict) -> str:
+    """Обработать письмо. Вернуть: "ok" — письмо наше (можно ставить \\Seen
+    и двигать last_uid), "skip" — не наше (\\Seen не ставим), "failed" —
+    хотя бы одно событие упало с исключением: письмо должно быть повторено,
+    \\Seen и last_uid для него НЕ продвигаем (иначе приглашение теряется,
+    хотя повторные попытки через UID_MAX_ATTEMPTS предусмотрены)."""
     if not _sender_allowed(cfg, mail.get("from", "")):
         result["skipped"] += 1
-        return False
+        return "skip"
     if mail.get("errors"):
         result["errors"] += len(mail["errors"])
         log.warning("mail: broken ICS in message %r: %s",
@@ -1151,13 +1165,15 @@ def _process_message(cfg: MailConfig, mail: dict, result: dict) -> bool:
     events = mail.get("events") or []
     if not events:
         result["skipped"] += 1
-        return True
+        return "ok"
+    failed = False
     for ev in events:
         result["events"] += 1
         try:
             outcome, detail = _apply_event(cfg, mail, ev)
         except Exception as e:  # noqa: BLE001 — одно событие не роняет письмо
             result["errors"] += 1
+            failed = True
             log.warning("mail: event %r not processed: %s: %s",
                         ev.get("uid") or ev.get("topic"),
                         type(e).__name__, e)
@@ -1166,7 +1182,25 @@ def _process_message(cfg: MailConfig, mail: dict, result: dict) -> bool:
             result[outcome] += 1
         log.info("mail: %s %s (%s)", outcome, detail,
                  (ev.get("topic") or "")[:80])
-    return True
+    return "failed" if failed else "ok"
+
+
+def _record_uid_failure(state: dict, uid: int) -> bool:
+    """Учсть сбой обработки UID. True — попытки исчерпаны: UID пропускаем
+    (last_uid сдвинут, опрос продолжается); False — письмо будет повторено
+    (last_uid не трогаем)."""
+    fails = state.setdefault("fail_counts", {})
+    fails[str(uid)] = int(fails.get(str(uid), 0)) + 1
+    if fails[str(uid)] >= UID_MAX_ATTEMPTS:
+        # Аудит 12.2026 (H2): раньше break без продвижения last_uid
+        # навсегда блокировал опрос на одном «ядовитом» письме. После N
+        # попыток пропускаем UID и продолжаем с оставшимися письмами.
+        log.error("mail: UID %s not processed %d times — skipped, "
+                  "polling continues", uid, fails[str(uid)])
+        state["last_uid"] = uid
+        fails.pop(str(uid), None)
+        return True
+    return False
 
 
 def _poll_locked(cfg: MailConfig) -> dict:
@@ -1208,8 +1242,15 @@ def _poll_locked(cfg: MailConfig) -> dict:
                         state["last_uid"] = uid
                         continue
                     mail = parse_email(raw)
-                    ours = _process_message(cfg, mail, result)
-                    if cfg.mark_seen and ours:
+                    outcome = _process_message(cfg, mail, result)
+                    if outcome == "failed":
+                        # Аудит 12.2026: частичный сбой события — не успешная
+                        # обработка: last_uid и \Seen не двигаем, письмо
+                        # повторяется (fail_counts/UID_MAX_ATTEMPTS).
+                        if _record_uid_failure(state, uid):
+                            continue
+                        break
+                    if cfg.mark_seen and outcome != "skip":
                         try:
                             _mark_seen(conn, uid)
                         except Exception as e:  # noqa: BLE001 — флаг не критичен
@@ -1222,18 +1263,7 @@ def _poll_locked(cfg: MailConfig) -> dict:
                     result["errors"] += 1
                     log.warning("mail: UID %s not processed: %s: %s",
                                 uid, type(e).__name__, e)
-                    fails = state.setdefault("fail_counts", {})
-                    fails[str(uid)] = int(fails.get(str(uid), 0)) + 1
-                    if fails[str(uid)] >= UID_MAX_ATTEMPTS:
-                        # Аудит 12.2026 (H2): раньше break без продвижения
-                        # last_uid навсегда блокировал опрос на одном
-                        # «ядовитом» письме. После N попыток пропускаем UID
-                        # и продолжаем с оставшимися письмами.
-                        log.error("mail: UID %s not processed %d times — "
-                                  "skipped, polling continues",
-                                  uid, fails[str(uid)])
-                        state["last_uid"] = uid
-                        fails.pop(str(uid), None)
+                    if _record_uid_failure(state, uid):
                         continue
                     break  # last_uid не двигаем — повторим это письмо
     except Exception as e:  # noqa: BLE001 — сеть/логин/папка

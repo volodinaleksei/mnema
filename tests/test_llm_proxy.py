@@ -54,6 +54,7 @@ def test_template_has_key_placeholder_and_auth_dir():
 
 
 def test_entrypoint_renders_config_with_default_key(tmp_path):
+    # loopback-bind (дефолт compose): fallback-ключ «mnema-local» допустим
     out = tmp_path / "config.yaml"
     env = dict(os.environ, LLM_PROXY_OUT=str(out), LLM_API_KEY="")
     env["LLM_PROXY_TEMPLATE"] = str(ROOT / "config" / "llm-proxy.yaml")
@@ -63,6 +64,53 @@ def test_entrypoint_renders_config_with_default_key(tmp_path):
     text = out.read_text(encoding="utf-8")
     assert "__LLM_API_KEY__" not in text
     assert '    - "mnema-local"' in text
+
+
+def test_entrypoint_renders_config_mode_0600(tmp_path):
+    # Аудит 12.2026: конфиг с ключом — не world-readable
+    out = tmp_path / "config.yaml"
+    env = dict(os.environ, LLM_PROXY_OUT=str(out), LLM_API_KEY="k-3cret")
+    env["LLM_PROXY_TEMPLATE"] = str(ROOT / "config" / "llm-proxy.yaml")
+    r = subprocess.run(["sh", str(ROOT / "scripts" / "llm-proxy-entrypoint.sh"),
+                        "true"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    mode = out.stat().st_mode & 0o777
+    assert mode & 0o077 == 0, oct(mode)
+
+
+def test_entrypoint_refuses_empty_key_on_non_loopback_bind(tmp_path):
+    """Аудит 12.2026: публичный fallback-ключ «mnema-local» + bind не
+    loopback = прокси с OAuth-сессией ChatGPT открыт всем в сети — отказ."""
+    out = tmp_path / "config.yaml"
+    env = dict(os.environ, LLM_PROXY_OUT=str(out), LLM_API_KEY="",
+               LLM_PROXY_BIND="0.0.0.0:")
+    env["LLM_PROXY_TEMPLATE"] = str(ROOT / "config" / "llm-proxy.yaml")
+    r = subprocess.run(["sh", str(ROOT / "scripts" / "llm-proxy-entrypoint.sh"),
+                        "true"], env=env, capture_output=True, text=True)
+    assert r.returncode != 0
+    assert "LLM_API_KEY" in r.stderr
+
+
+def test_entrypoint_allows_empty_key_on_loopback_bind(tmp_path):
+    out = tmp_path / "config.yaml"
+    env = dict(os.environ, LLM_PROXY_OUT=str(out), LLM_API_KEY="",
+               LLM_PROXY_BIND="127.0.0.1:")
+    env["LLM_PROXY_TEMPLATE"] = str(ROOT / "config" / "llm-proxy.yaml")
+    r = subprocess.run(["sh", str(ROOT / "scripts" / "llm-proxy-entrypoint.sh"),
+                        "true"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_entrypoint_script_is_valid_sh():
+    r = subprocess.run(["sh", "-n",
+                        str(ROOT / "scripts" / "llm-proxy-entrypoint.sh")],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_compose_passes_bind_to_llm_proxy_entrypoint():
+    block = _service_block("llm-proxy")
+    assert "LLM_PROXY_BIND=${LLM_PROXY_PUBLISH_BIND:-127.0.0.1:}" in block
 
 
 def test_entrypoint_replaces_key_with_special_chars(tmp_path):

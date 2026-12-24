@@ -8,7 +8,7 @@ import datetime as dt
 import os
 
 import pytest
-from sqlalchemy import StaticPool, create_engine
+from sqlalchemy import StaticPool, create_engine, select
 
 os.environ.setdefault("ZOOM_PROFILE_DIR", "/tmp/test-zp")
 os.environ.setdefault("SMTP_HOST", "localhost")
@@ -167,6 +167,106 @@ def test_orchestrate_fails_when_branch_not_enqueued(monkeypatch):
         tasks.run_orchestrate(jid)
     with get_session() as s:
         assert s.get(Job, jid).status == "failed"
+
+
+def test_orchestrate_cancels_asr_when_speaker_enqueue_fails(monkeypatch):
+    """Регресс аудита: asr уже в очереди, speaker не встал — job помечен
+    failed, но сиротская asr-задача продолжала бы писать text/asr_json.
+    Постановка asr должна отменяться (cancel) до перевода job в failed."""
+    from mnema.worker import tasks
+    jid = _mk_job("processing")
+    monkeypatch.setattr(tasks, "run_prep", lambda job_id: [])
+    monkeypatch.setattr("mnema.core.queue.get_queue",
+                        lambda name: (None, "rq"))
+    cancelled: list[str] = []
+
+    class FakeRQJob:
+        def __init__(self, func):
+            self._func = func
+
+        def cancel(self):
+            cancelled.append(self._func)
+
+    def fake_enqueue(name, func, *args, **kw):
+        if name == "speaker":
+            return None  # redis моргнул на второй постановке
+        return FakeRQJob(func)
+
+    monkeypatch.setattr("mnema.core.queue.enqueue_job", fake_enqueue)
+    with pytest.raises(RuntimeError, match="очеред"):
+        tasks.run_orchestrate(jid)
+    assert "mnema.worker.tasks.run_asr_text" in cancelled
+    with get_session() as s:
+        assert s.get(Job, jid).status == "failed"
+
+
+def test_orchestrate_enqueues_run_join_with_dedupe(monkeypatch):
+    """run_join ставится с dedupe=True: повторный run_orchestrate (retry/
+    sweeper) не должен плодить второй join поверх ожидания первого."""
+    from mnema.worker import tasks
+    jid = _mk_job("processing")
+    monkeypatch.setattr(tasks, "run_prep", lambda job_id: [])
+    monkeypatch.setattr("mnema.core.queue.get_queue",
+                        lambda name: (None, "rq"))
+    captured: list[tuple] = []
+
+    def fake_enqueue(name, func, *args, **kw):
+        captured.append((func, kw))
+        return object()
+
+    monkeypatch.setattr("mnema.core.queue.enqueue_job", fake_enqueue)
+    tasks.run_orchestrate(jid)
+    join_calls = [kw for f, kw in captured
+                  if f == "mnema.worker.tasks.run_join"]
+    assert len(join_calls) == 1
+    assert join_calls[0].get("dedupe") is True
+
+
+def test_asr_branch_skips_non_processing_job():
+    """Статус-гард ветки: job уже failed/cancelled (отмена пришла во время
+    постановки/обработки) — run_asr_text не пишет text и не шлёт asr_done."""
+    from mnema.core.models import Segment
+    from mnema.worker import tasks
+    jid = _mk_job("cancelled")
+    with get_session() as s:
+        s.add(Segment(job_id=jid, t_start=0.0, t_end=1.0, text=""))
+        s.commit()
+    tasks.run_asr_text(jid)  # не бросает, ничего не пишет
+    with get_session() as s:
+        seg = s.scalars(select(Segment).where(Segment.job_id == jid)).first()
+        assert seg.text == ""
+        evs = s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == jid)).all()
+        assert all(e.event != "asr_done" for e in evs)
+
+
+def test_speaker_branch_skips_cancelled_job(monkeypatch):
+    """Статус-гард speaker-ветки: тяжёлую диаризацию для отменённой
+    встречи не запускаем."""
+    from mnema.core.models import Segment
+    from mnema.worker import tasks
+    jid = _mk_job("cancelled")
+    with get_session() as s:
+        s.add(Segment(job_id=jid, t_start=0.0, t_end=1.0, text=""))
+        s.commit()
+    called: list[int] = []
+    import mnema.core.diarize as dz
+    monkeypatch.setattr(dz, "diarize_with_turns",
+                        lambda *a, **k: called.append(1))
+    tasks.run_speaker_id(jid)
+    assert called == []
+
+
+def test_join_branch_skips_cancelled_job(monkeypatch):
+    """Статус-гард join: steno/export для отменённой встречи не пишем
+    (cancelled терминален, P2-8 — на уровне первой записи)."""
+    from mnema.worker import tasks
+    jid = _mk_job("cancelled")
+    called: list[int] = []
+    monkeypatch.setattr(tasks, "_write_steno",
+                        lambda job_id, p: called.append(1))
+    tasks.run_join(jid)
+    assert called == []
 
 
 def test_overlap_ratio_min_from_settings(monkeypatch):

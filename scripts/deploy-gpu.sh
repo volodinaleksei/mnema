@@ -226,11 +226,37 @@ if [ "${FORCE_DEPLOY:-0}" = "1" ] && [ "\$SRV_RC" != "0" ]; then
     guard_audit "server-side check rc=\$SRV_RC branch=$BRANCH sha=\$EXPECTED_SHA active=[\$(printf '%s' "\$SRV_LIST" | tr '\n' ' ')]"
 fi
 
-# Миграции — сразу перед recreate, после финального deploy-гарда: иначе
-# схема обновлялась, пока старые контейнеры ещё работали (и живая встреча
-# могла начаться в этом окне).
+# Миграции — между финальным deploy-гардом и recreate. Аудит 12.2026:
+# тяжёлая миграция (AUTOINCREMENT и т.п.) идёт минуты — окно между гардом и
+# `up -d --force-recreate` открывалось заново (scheduler успевал поднять
+# встречу, а force-recreate убивал бы её браузер). Поэтому гард
+# ПОВТОРЯЕТСЯ после alembic и непосредственно перед up.
 echo "    alembic upgrade head..."
 \$COMPOSE run --rm --no-deps api python -m alembic upgrade head </dev/null
+
+# ПОВТОРНЫЙ гард после миграций, перед force-recreate (та же политика:
+# активные записи или неизвестное состояние — stop; FORCE_DEPLOY — обход
+# с аудитом).
+SRV2_TOKEN="\$(grep -E '^API_TOKEN=' .env 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r' | sed -e 's/^"//' -e 's/"\$//' -e 's/^'"'"'//' -e 's/'"'"'\$//' || true)"
+SRV2_JSON="\$(MNEMA_API_TOKEN="\$SRV2_TOKEN" bash "\$DEST_DIR/scripts/fetch-active-jobs.sh" "http://localhost:8000" || true)"
+SRV2_LIST=""
+SRV2_RC=3
+if [ -n "\$SRV2_JSON" ]; then
+    set +e
+    SRV2_LIST="\$(printf '%s' "\$SRV2_JSON" | bash "\$DEST_DIR/scripts/check-active-jobs.sh" -)"
+    SRV2_RC=\$?
+    set -e
+fi
+if guard_should_stop "\$SRV2_RC" "${FORCE_DEPLOY:-0}"; then
+    echo "ERROR: записи начались во время миграций — останавливаемся перед" >&2
+    echo "force-recreate (схема уже обновлена, контейнеры на СТАРОМ образе):" >&2
+    printf '%s\n' "\$SRV2_LIST" >&2
+    echo "Доканчивайте/отмените встречи и повторите deploy." >&2
+    exit 1
+fi
+if [ "${FORCE_DEPLOY:-0}" = "1" ] && [ "\$SRV2_RC" != "0" ]; then
+    guard_audit "post-alembic check rc=\$SRV2_RC branch=$BRANCH sha=\$EXPECTED_SHA active=[\$(printf '%s' "\$SRV2_LIST" | tr '\n' ' ')]"
+fi
 
 \$COMPOSE up -d --force-recreate --no-deps api worker web-bot
 # ^ --no-deps обязательно: без него \`up\` пересоздаёт ИЗМЕНЁННЫЕ зависимости

@@ -323,6 +323,16 @@ def api_job_finished(jid: int, body: FinishedIn):
         # параллельный writer (cancel/finished retry) уже сменил status —
         # это не 500, а штатное "уже не recording". ValueError — переход
         # стал недопустимым между нашим чтением и UPDATE (напр. cancel).
+        # Аудио выше уже зарегистрировано: если job был failed (recoverable),
+        # событие восстановления не теряем — иначе журнал молчит о том,
+        # что данные на диске, хотя AudioFile-строка есть (аудит 12.2026).
+        if recoverable:
+            with get_session() as s:
+                s.add(SessionEvent(job_id=jid, event="recording_recovered",
+                                   detail="finished после failed — данные на "
+                                          "диске зарегистрированы, но статус "
+                                          "сменил параллельный writer"))
+                s.commit()
         return {"ok": True, "already": True}
     if recoverable:
         with get_session() as s:

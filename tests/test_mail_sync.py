@@ -1103,6 +1103,41 @@ def test_api_status_and_poll_without_config(client, monkeypatch):
     assert r.status_code == 409
 
 
+def test_api_mail_status_requires_admin(tmp_path, monkeypatch):
+    """Аудит 12.2026: /api/mail/status (host/mailbox/senders — конфигурация
+    почтовой интеграции) был открыт роли operator. Теперь admin-only,
+    как /api/mail/test и /api/mail/poll."""
+    import itertools
+    from sqlalchemy import StaticPool, create_engine
+    engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
+                           connect_args={"check_same_thread": False})
+    from mnema.core.db import Base, set_engine_for_test
+    import mnema.core.models  # noqa: F401
+    Base.metadata.create_all(engine)
+    set_engine_for_test(engine)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ARCHIVE_DIR", str(tmp_path / "archive"))
+    monkeypatch.setenv("API_TOKEN", "mail-gate-token")
+    monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
+    monkeypatch.setenv("MAIL_SCAN", "0")
+    from fastapi.testclient import TestClient
+    from mnema.api.main import app
+    from mnema.core import auth_service
+    with TestClient(app) as c:
+        users = itertools.count()
+        op = auth_service.create_user(f"op{next(users)}",
+                                      "correct-passphrase-for-tests",
+                                      "operator")
+        raw = auth_service.create_session(op.id)
+        c.cookies.set("mnema_session", raw)
+        r = c.get("/api/mail/status")
+        assert r.status_code == 403
+        # машинный ключ (admin) — доступен
+        r2 = c.get("/api/mail/status",
+                   headers={"X-API-Key": "mail-gate-token"})
+        assert r2.status_code == 200
+
+
 def test_api_poll_returns_summary(client, monkeypatch):
     from mnema.core import mail_sync
     monkeypatch.setattr(mail_sync, "poll_once",
@@ -1224,6 +1259,109 @@ def test_transient_error_does_not_lose_message(db, conn, monkeypatch):
     assert second["imported"] == 2
     assert len(_jobs()) == 2
     assert mail_sync._read_state()["last_uid"] == 2
+
+
+def test_event_failure_blocks_last_uid_advance(db, conn, monkeypatch):
+    """Аудит 12.2026: исключение в _apply_event не даёт письму «проскочить»
+    с продвижением last_uid и \\Seen — приглашение повторяется."""
+    from mnema.core import mail_sync
+    monkeypatch.setenv("MAIL_MARK_SEEN", "1")
+    conn.messages[1] = make_email(make_ics(uid="u1@example.ru"),
+                                  message_id="<u1@x>")
+    conn.messages[2] = make_email(make_ics(uid="u2@example.ru"),
+                                  message_id="<u2@x>")
+    real = mail_sync._apply_event
+    calls = {"n": 0}
+
+    def flaky_event(cfg, mail, ev):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("db locked")
+        return real(cfg, mail, ev)
+
+    monkeypatch.setattr(mail_sync, "_apply_event", flaky_event)
+    first = mail_sync.poll_once(force=True)
+    assert first["errors"] == 1
+    assert _jobs() == []
+    state = mail_sync._read_state()
+    assert state.get("last_uid") in (None, 0)
+    assert conn.stored == []  # \\Seen не поставлен на сбойном письме
+    assert state.get("fail_counts", {}).get("1") == 1
+
+    monkeypatch.setattr(mail_sync, "_apply_event", real)
+    second = mail_sync.poll_once(force=True)
+    assert second["imported"] == 2
+    assert len(_jobs()) == 2
+    assert mail_sync._read_state()["last_uid"] == 2
+    assert conn.stored == [1, 2]
+
+
+def test_event_failure_gives_up_after_max_attempts(db, conn, monkeypatch):
+    """После UID_MAX_ATTEMPTS сбоев «ядовитый» UID пропускается и опрос
+    продолжается со следующими письмами (тот же путь, что у исключений
+    верхнего уровня)."""
+    from mnema.core import mail_sync
+    conn.messages[1] = make_email(make_ics(uid="bad@example.ru"),
+                                  message_id="<bad@x>")
+    conn.messages[2] = make_email(make_ics(uid="u2@example.ru"),
+                                  message_id="<u2@x>")
+
+    def always_fail(cfg, mail, ev):
+        raise RuntimeError("persistent")
+
+    monkeypatch.setattr(mail_sync, "_apply_event", always_fail)
+    for _ in range(mail_sync.UID_MAX_ATTEMPTS):
+        mail_sync.poll_once(force=True)
+    state = mail_sync._read_state()
+    assert state.get("last_uid") == 1  # UID 1 исчерпал попытки — пропущен
+    assert state.get("fail_counts", {}).get("2") == 1  # UID 2 ждёт повтора
+
+    monkeypatch.setattr(mail_sync, "_apply_event",
+                        lambda cfg, mail, ev: ("imported", "#test"))
+    third = mail_sync.poll_once(force=True)
+    assert third["imported"] == 1
+    assert mail_sync._read_state()["last_uid"] == 2
+
+
+def test_imap_plaintext_login_requires_explicit_ack(db, monkeypatch):
+    """Аудит 12.2026: MAIL_IMAP_SECURITY=none с кредами — fail-closed без
+    MAIL_IMAP_ALLOW_PLAINTEXT=1 (симметрично SMTP_ALLOW_PLAINTEXT)."""
+    from mnema.core import mail_sync
+    monkeypatch.setattr(mail_sync, "_warned_plaintext_imap", False)
+    monkeypatch.setenv("MAIL_IMAP_SECURITY", "none")
+    monkeypatch.setenv("MAIL_IMAP_PORT", "143")
+    cfg = mail_sync.load_config()
+    with pytest.raises(RuntimeError, match="MAIL_IMAP_ALLOW_PLAINTEXT"):
+        with mail_sync._imap_connection(cfg):
+            pass
+
+
+def test_imap_plaintext_allowed_with_explicit_ack(db, monkeypatch):
+    from mnema.core import mail_sync
+    monkeypatch.setattr(mail_sync, "_warned_plaintext_imap", False)
+    monkeypatch.setenv("MAIL_IMAP_SECURITY", "none")
+    monkeypatch.setenv("MAIL_IMAP_PORT", "143")
+    monkeypatch.setenv("MAIL_IMAP_ALLOW_PLAINTEXT", "1")
+    made = []
+
+    class FakePlain:
+        def __init__(self, host, port, timeout=None):
+            made.append((host, port))
+
+        def login(self, user, password):
+            return "OK", [b"ok"]
+
+        def select(self, mailbox, readonly=False):
+            return "OK", [b"1"]
+
+        def logout(self):
+            pass
+
+    monkeypatch.setattr(mail_sync.imaplib, "IMAP4", FakePlain)
+    cfg = mail_sync.load_config()
+    with mail_sync._imap_connection(cfg) as conn:
+        assert conn is not None
+    assert made == [("imap.example.ru", 143)]
 
 
 def test_sender_filter_does_not_match_substring_spoof(db, conn, monkeypatch):
@@ -1376,11 +1514,12 @@ def test_mail_page_marks_partial_errors_without_fatal_error(client, monkeypatch)
 
 
 def test_plaintext_imap_with_login_warns(monkeypatch, caplog):
-    """Аудит 12.2026: MAIL_IMAP_SECURITY=none — opt-in оператора (в отличие от
-    SMTP, где AUTH без TLS запрещён fail-closed), но логин паролем в открытом
-    виде обязан быть слышен в логе, а не молчать."""
+    """Аудит 12.2026: MAIL_IMAP_SECURITY=none с кредами — fail-closed без
+    явного MAIL_IMAP_ALLOW_PLAINTEXT=1 (симметрично SMTP); с подтверждением
+    подключение работает, но логин паролем в открытом виде слышен в логе."""
     import logging as _logging
     from mnema.core import mail_sync
+    monkeypatch.setattr(mail_sync, "_warned_plaintext_imap", False)
     monkeypatch.setenv("MAIL_IMAP_SECURITY", "none")
     monkeypatch.setenv("MAIL_IMAP_PORT", "143")
 
@@ -1398,6 +1537,13 @@ def test_plaintext_imap_with_login_warns(monkeypatch, caplog):
             pass
 
     monkeypatch.setattr("imaplib.IMAP4", FakePlain)
+    # без подтверждения — подключение отклоняется (fail-closed)
+    res = mail_sync.test_connection()
+    assert res["ok"] is False
+    assert "MAIL_IMAP_ALLOW_PLAINTEXT" in res["detail"]
+
+    # с явным подтверждением — работает, но warning в логе остаётся
+    monkeypatch.setenv("MAIL_IMAP_ALLOW_PLAINTEXT", "1")
     with caplog.at_level(_logging.WARNING, logger="mnema.mail"):
         res = mail_sync.test_connection()
     assert res["ok"] is True

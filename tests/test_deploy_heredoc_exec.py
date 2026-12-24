@@ -235,6 +235,45 @@ def test_heredoc_passes_api_token_via_header_file(sandbox):
     assert "X-API-Key: testtoken" in curl_log
 
 
+def test_heredoc_post_alembic_guard_stops_on_active_jobs(sandbox):
+    """Аудит 12.2026: гард ПОВТОРЯЕТСЯ после alembic, перед force-recreate.
+    Первый гард (до build/alembic) проходит чисто, но после миграций
+    «началась запись» — deploy обязан остановиться ДО up -d."""
+    import re as _re
+    src = sandbox["script"].read_text(encoding="utf-8")
+    # второй fetch-active-jobs (после alembic) должен отдать recording:
+    # эмулируем через счётчик вызовов curl-стаба — проще подменить ответ
+    # по номеру обращения к /api/jobs/active
+    body = '[{"id": 9, "status": "recording", "topic": "T", "start_at": null}]'
+    # первый вызов (до build) — пусто; ставим тело в CURL_ACTIVE_BODY и
+    # включаем его только после alembic через CURL_ACTIVE_BODY_SECOND
+    stubs = sandbox["stubs"]
+    curl = (stubs / "curl").read_text(encoding="utf-8")
+    patched = curl.replace(
+        '*/api/jobs/active)\n    emit "${CURL_ACTIVE_CODE:-200}" "${CURL_ACTIVE_BODY:-[]}";;'.replace('*/api/jobs/active)', '  */api/jobs/active)'),
+        '  */api/jobs/active)\n'
+        '    n_file="${CURL_ACTIVE_SEQ_FILE:-/dev/null}"; n=0\n'
+        '    if [ -f "$n_file" ]; then n="$(cat "$n_file")"; fi\n'
+        '    echo $((n + 1)) > "$n_file"\n'
+        '    if [ "$n" -ge 1 ] && [ -n "${CURL_ACTIVE_BODY_SECOND:-}" ]; then\n'
+        '      emit "${CURL_ACTIVE_CODE:-200}" "${CURL_ACTIVE_BODY_SECOND}";\n'
+        '    else\n'
+        '      emit "${CURL_ACTIVE_CODE:-200}" "${CURL_ACTIVE_BODY:-[]}";\n'
+        '    fi;;')
+    assert patched != curl, "curl-стаб не найден для патча"
+    (stubs / "curl").write_text(patched, encoding="utf-8")
+    seq = sandbox["dest"].parent / "active_seq"
+    seq.write_text("0", encoding="utf-8")
+    r = _run(sandbox, CURL_ACTIVE_BODY_SECOND=body,
+             CURL_ACTIVE_SEQ_FILE=str(seq))
+    assert r.returncode != 0
+    assert "во время миграций" in r.stderr
+    calls = _calls(sandbox["log"])
+    # миграции уже прошли (схема обновлена), а recreate — нет
+    assert any("alembic" in c for c in calls), calls
+    assert not any("up -d --force-recreate" in c for c in calls), calls
+
+
 def test_srv_token_strips_optional_quotes(tmp_path):
     """Аудит 12.2026: API_TOKEN="tok" в серверном .env уносил кавычки в
     заголовок -> 401 -> ложный блок деплоя. Извлечение снимает кавычки

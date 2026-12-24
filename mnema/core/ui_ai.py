@@ -347,12 +347,15 @@ def validate_decision(data: dict, candidates: list[dict], goal: str | None = Non
             if (tag != "input" and role != "textbox") or typ == "password":
                 raise LLMError("fill разрешён только для текстового поля")
         trusted = _clip(trusted_value, MAX_VALUE_CHARS)
-        if trusted:
-            value = trusted
-        else:
-            value = _clip(data.get("value"), MAX_VALUE_CHARS)
-            if not value:
-                raise LLMError("value обязателен для fill")
+        if not trusted:
+            # Аудит 12.2026: value принимается только от вызывающей стороны
+            # (web-bot передаёт доверенное botName); значение, написанное
+            # моделью, — недоверенный ввод: принимать его значило бы
+            # возможность подставить произвольную строку в поле ввода
+            # через инъекцию из страницы или стенограммы.
+            raise LLMError(
+                "fill требует доверенное значение от вызывающей стороны")
+        value = trusted
     else:
         value = None
     raw_conf = data.get("confidence", 0.0)
@@ -526,9 +529,11 @@ def validate_observe(data: dict, expectation: str) -> dict:
         elif state in OBSERVE_BLOCKING_STATES:
             ok = False
     elif expectation == "prejoin":
-        if state == "prejoin":
-            pass
-        elif state != "unknown":
+        if state != "prejoin":
+            # Аудит 12.2026: fail-closed, как у joined — «unknown» модели не
+            # подтверждение штатного pre-join экрана (раньше self-reported
+            # ok=True при unknown проходил, асимметрично joined, где unknown
+            # в блокирующих состояниях).
             ok = False
     raw_conf = data.get("confidence", 0.0)
     try:

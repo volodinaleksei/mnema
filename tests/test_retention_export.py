@@ -265,3 +265,29 @@ def test_retention_alert_is_deduplicated(env, monkeypatch, tmp_path):
             Notification.dedup_key == "retention_export_unsafe")))
     assert len(rows) == 1
     assert rows[0].kind == "job_export_failed"
+
+
+def test_retention_deletes_pwd_ref(env, monkeypatch, tmp_path):
+    """Аудит 12.2026: retention удаляет пароль встречи из secrets-store
+    вместе с job (иначе pwd_ref утекает навсегда); delete_job это делал,
+    retention — нет."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    from mnema.core.pipeline import retention_purge
+    from mnema.core.secrets_store import get_pwd, store_pwd
+    ref = store_pwd("123456789", "secret-pwd")
+    jid = _old_job()
+    with get_session() as s:
+        s.get(Job, jid).pwd_ref = ref
+        s.commit()
+    assert retention_purge() == 1
+    assert not _job_exists(jid)
+    assert get_pwd(ref) is None
+
+
+def test_retention_pwd_ref_null_is_safe(env, monkeypatch, tmp_path):
+    """Job без pwd_ref удаляется штатно (null/empty — no-op)."""
+    from mnema.core.pipeline import retention_purge
+    jid = _old_job()
+    assert retention_purge() == 1
+    assert not _job_exists(jid)

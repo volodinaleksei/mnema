@@ -157,23 +157,35 @@ def _exported_paths(job: Job) -> set[str]:
     return {str(v) for v in ej.values() if isinstance(v, str)}
 
 
-def _occupied_audio_stems(day_dir: Path, own_paths: set[str]) -> set[str]:
-    """Базы имён аудиофайлов в папке дня, НЕ принадлежащие этому job'у.
+def _occupied_audio_stems(day_dir: Path, own_paths: set[str],
+                          own_stem: str = "") -> set[str]:
+    """Базы имён файлов в папке дня, НЕ принадлежащие этому job'у.
 
     Протокольные файлы (' - протокол.*') не учитываются: они всегда идут за
-    своим аудио-stem, иначе собственный протокол считался бы занявшим stem."""
+    своим аудио-stem, иначе собственный протокол считался бы занявшим stem.
+    Claim-плейсхолдеры '.claim-<stem>.<uuid>' (атомарная резервация stem'а,
+    _claim_stem) учитываются, КРОМЕ плейсхолдеров собственного stem job'а
+    (own_stem): иначе повторная выгрузка считала бы свой же claim занятым
+    чужим stem'ом. Остальные dotfiles (.part-*, .trim-*) — служебные, не
+    учитываются."""
     stems: set[str] = set()
     if not day_dir.is_dir():
         return stems
     for f in day_dir.iterdir():
         if not f.is_file():
             continue
-        if (" - протокол" in f.name or " - стенограмма" in f.name
-                or f.name.startswith(".")):
+        name = f.name
+        if name.startswith("."):
+            if name.startswith(".claim-"):
+                head = name[len(".claim-"):].rsplit(".", 1)[0]
+                if head and head != own_stem and str(f) not in own_paths:
+                    stems.add(head)
+            continue
+        if (" - протокол" in name or " - стенограмма" in name):
             continue
         if str(f) in own_paths:
             continue
-        stem = f.name
+        stem = name
         for suf in (".mp3", ".wav"):
             if stem.endswith(suf):
                 stem = stem[: -len(suf)]
@@ -185,7 +197,10 @@ def _occupied_audio_stems(day_dir: Path, own_paths: set[str]) -> set[str]:
 def unique_stem(job: Job, day_dir: Path, base_stem: str) -> str:
     """Свободная база имени: коллизия с другим job'ом -> ' (2)', ' (3)'…
     Свой job (path уже в export_json) — тот же stem (перезапись)."""
-    taken = _occupied_audio_stems(day_dir, _exported_paths(job))
+    ej = job.export_json or {}
+    own = _exported_paths(job)
+    own_stem = str(ej.get("stem") or "")
+    taken = _occupied_audio_stems(day_dir, own, own_stem)
     if base_stem not in taken:
         return base_stem
     n = 2
@@ -260,6 +275,70 @@ def _atomic_copy(src: Path, dst: Path, job_id: int) -> None:
             tmp.unlink()
         except OSError:
             pass
+
+
+def _claim_stem(job: Job, day_dir: Path, base_stem: str,
+                suffix: str) -> tuple[str, Path, Path | None]:
+    """Атомарная резервация stem перед долгой подготовкой payload.
+
+    Гонка (аудит 12.2026): две одновременные выгрузки одного топика/дня
+    выбирали один stem (проверка dst.exists() до долгого _trimmed_payload(),
+    затем os.replace Затирает уже готовый чужой файл; retention потом
+    удалял исходники обеих встреч). Коллизию решают атомарно на ФС:
+    O_CREAT|O_EXCL-плейсхолдер «.claim-<stem>.<uuid>» в папке дня;
+    проигравший гонки видит занятый stem и перерегистрирует его через
+    unique_stem (« (2)», « (3)»…). Плейсхолдер — dotfile (не учитывается
+    _occupied_audio_stems) и живёт только окно подготовки payload:
+    _atomic_copy пишет через свой temp + replace, поэтому placeholder
+    удаляется сразу после успешного copy и при любом сбое до copy.
+
+    Возвращает (stem, dst, placeholder); placeholder=None — stem уже
+    зафиксирован за этим job'ом (идемпотентный повтор, ничего не резервируем).
+    Placeholder удаляется вызывающей стороной при ЛЮБОМ сбое до _atomic_copy.
+    """
+    day_dir.mkdir(parents=True, exist_ok=True)
+    own_stem = str((job.export_json or {}).get("stem") or "")
+    # job перечитывается на каждой итерации: конкурент мог уже зафиксировать
+    # свой stem/dir в БД, и «свой» повтор должен сверяться со СВЕЖИМ состоянием
+    stem = base_stem
+    for _attempt in range(10):
+        fresh = _reload(job.id)
+        if fresh is None:
+            raise RuntimeError(f"job {job.id} исчез во время резервации stem'а")
+        ej = fresh.export_json or {}
+        own = _exported_paths(fresh)
+        own_stem = str(ej.get("stem") or "")
+        # свой зафиксированный stem (идемпотентный повтор): перезапись своего
+        # пути, ничего не резервируем
+        if stem == own_stem and str(day_dir) == str(ej.get("dir") or ""):
+            return stem, day_dir / f"{stem}{suffix}", None
+        candidate = day_dir / f"{stem}{suffix}"
+        # ВАЖНО: candidate НЕ добавляем в own_paths — иначе только что
+        # записанный чужой файл «Sinhr.mp3» считался бы своим и stem не
+        # считался бы занятым (проверка own_paths идёт по полному пути).
+        taken = _occupied_audio_stems(day_dir, own, own_stem)
+        if stem in taken:
+            # чужой живой файл или claim-плейсхолдер заняли stem —
+            # суффикс «(2)», « (3)»…
+            stem = unique_stem(fresh, day_dir, stem)
+            continue
+        # атомарная резервация stem'а: конкурент с тем же stem увидит наш
+        # плейсхолдер в _occupied_audio_stems и уйдёт на следующий stem —
+        # уникальность обеспечивается ФС (O_CREAT|O_EXCL), а не памятью
+        ph = day_dir / f".claim-{stem}.{uuid.uuid4().hex}"
+        try:
+            fd = os.open(str(ph), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            continue  # гонка за claim-имя (uuid) — практически невозможна
+        os.close(fd)
+        # stem фиксируем за job'ом (идемпотентный повтор и протоколы
+        # продолжают его использовать). Перечитываем job перед записью:
+        # конкурент мог уже зафиксировать СВОЙ stem/dir в БД — не затираем
+        # его состояние вслепую
+        _update_export_json(job.id, stem=stem, dir=str(day_dir))
+        return stem, candidate, ph
+    raise RuntimeError(f"не удалось зарезервировать stem {base_stem!r} "
+                       f"в {day_dir}")
 
 
 def _is_split_parent(job: Job) -> bool:
@@ -378,16 +457,23 @@ def export_recording(job_id: int) -> bool:
             _clear_attempts_if_complete(job_id)
             return True
         day_dir = export_day_dir(_day_dt(job))
-        stem = _ensure_day_and_stem(job, day_dir)
-        dst = day_dir / f"{stem}{src.suffix.lower()}"
-        if dst.exists() and str(dst) not in _exported_paths(job):
-            # гонка на создание «(2)»: чужой файл занял наш stem — перевыбор
-            stem = unique_stem(job, day_dir, sanitize_topic(job.topic, job.id))
-            _update_export_json(job_id, stem=stem)
-            dst = day_dir / f"{stem}{src.suffix.lower()}"
+        stem, dst, claim = _claim_stem(job, day_dir,
+                                       sanitize_topic(job.topic, job.id),
+                                       src.suffix.lower())
         payload = _trimmed_payload(src, job_id)
         try:
             _atomic_copy(payload or src, dst, job_id)
+            # replace() уже занял место плейсхолдера: убираем остаток, если
+            # имя claim-файла не совпало с dst (защита от рассинхрона)
+            if claim is not None:
+                claim.unlink(missing_ok=True)
+        except BaseException:
+            if claim is not None:
+                try:
+                    claim.unlink()
+                except OSError:
+                    pass
+            raise
         finally:
             if payload is not None:
                 try:
@@ -471,7 +557,19 @@ def export_protocol_files(job_id: int) -> bool:
                     stem = fresh
                     _update_export_json(job_id, stem=stem)
                     dst = day_dir / f"{stem}{suffix}"
-            _atomic_copy(src_path, dst, job_id)
+            job_row = _reload(job_id)
+            _stem, dst, claim = _claim_stem(job_row, day_dir, stem, suffix)
+            try:
+                _atomic_copy(src_path, dst, job_id)
+                if claim is not None:
+                    claim.unlink(missing_ok=True)
+            except BaseException:
+                if claim is not None:
+                    try:
+                        claim.unlink()
+                    except OSError:
+                        pass
+                raise
             _update_export_json(job_id, **{key: str(dst)})
             exported.append(str(dst))
         if exported:

@@ -144,10 +144,59 @@ def test_without_session_cookie_not_enforced(web):
     assert _add(web).status_code == 303
 
 
-def test_api_key_header_exempts_csrf(web):
+def test_valid_api_key_header_exempts_csrf(web, monkeypatch):
+    """Аудит 12.2026: CSRF-гейт снимается только по ВАЛИДНОМУ машинному
+    ключу — presence-only заголовок больше не exempts."""
+    monkeypatch.setenv("API_TOKEN", "real-machine-key")
     session(web)
-    r = _add(web, headers={"Origin": "http://evil.example", "X-API-Key": "k"})
+    r = _add(web, headers={"Origin": "http://evil.example",
+                           "X-API-Key": "real-machine-key"})
     assert r.status_code == 303
+
+
+def test_invalid_api_key_header_does_not_exempt_csrf(web, monkeypatch):
+    """Раньше любое наличие x-api-key (даже неверного) снимало CSRF:
+    кросс-сайтовая страница могла подставить мусорный заголовок и провести
+    мутирующий запрос с cookie оператора. Теперь — fail-closed 403."""
+    monkeypatch.setenv("API_TOKEN", "real-machine-key")
+    session(web)
+    r = _add(web, headers={"Origin": "http://evil.example",
+                           "X-API-Key": "wrong-key"})
+    assert r.status_code == 403
+    from mnema.core.presets_api import list_presets
+    assert list_presets() == []
+
+
+def test_invalid_bearer_header_does_not_exempt_csrf(web, monkeypatch):
+    monkeypatch.setenv("API_TOKEN", "real-machine-key")
+    session(web)
+    r = _add(web, headers={"Origin": "http://evil.example",
+                           "Authorization": "Bearer wrong-key"})
+    assert r.status_code == 403
+
+
+def test_internal_token_header_exempts_csrf(web, monkeypatch):
+    """Валидный INTERNAL_API_TOKEN — тоже машинный ключ: exemption
+    (защита от ложных 403 у web-bot, если он шлёт ключ вместе с cookie)."""
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "bot-key")
+    session(web)
+    r = _add(web, headers={"Origin": "http://evil.example",
+                           "X-API-Key": "bot-key"})
+    assert r.status_code == 303
+
+
+def test_presence_only_api_key_header_open_mode_still_rejected(web,
+                                                                monkeypatch):
+    """Открытый режим (ключей нет): machine_token_ok() == False, поэтому
+    запрос с cookie сессии и мусорным x-api-key CSRF-гейту НЕ exempts.
+    (В открытом режиме учётки не заводятся — cookie сессии здесь
+    синтетические; поведение fail-closed.)"""
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
+    session(web)
+    r = _add(web, headers={"Origin": "http://evil.example",
+                           "X-API-Key": "whatever"})
+    assert r.status_code == 403
 
 
 def test_api_post_with_session_cross_origin_rejected(web):

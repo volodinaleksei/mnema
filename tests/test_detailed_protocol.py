@@ -196,6 +196,27 @@ def test_render_markdown_sections():
     assert "**Не подтверждено.**" in md and "Рассрочка НДС" in md
 
 
+def test_render_markdown_survives_coerced_nested_types():
+    """Аудит 12.2026: числа/None во вложенных полях протокола раньше доходили
+    до render_markdown и роняли job (llm_invalid_json); после
+    validate_protocol рендер проходит и поля нормализованы."""
+    import json
+    from mnema.core.llm_client import validate_protocol
+    from mnema.core.protocol_md import render_markdown
+    data = validate_protocol(json.loads(_protocol_json(
+        topic=42, date=None,
+        attendees=[{"name": 7}],
+        topic_summaries=[{"topic": 1, "summary": None, "source_ts": 2}],
+        action_items=[{"task": 9, "owner": None, "due": 3,
+                       "source_ts": None}])))
+    md = render_markdown(_Job(), data, [])
+    assert "# Протокол: 42" in md
+    assert "- **Дата:** " in md
+    assert "**Говорящие (по голосу):** 7" in md
+    assert "**1.**" in md and "[2]" in md
+    assert "| 9 | — | 3 |  |" in md
+
+
 def test_render_markdown_duration_humane():
     from mnema.core.protocol_md import render_markdown
     md = render_markdown(_Job(), _data(), [])

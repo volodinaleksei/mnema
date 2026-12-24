@@ -22,7 +22,8 @@
 //     передаточный замок withLock: в нём же так может быть только одна
 //     операция allocation — это исключает TOCTOU двух `open` команд.
 import { chromium } from "playwright";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import net from "node:net";
 import fs from "node:fs";
 import path from "node:path";
@@ -41,6 +42,7 @@ export const VNC_QUEUE = "mnema:vnc";
 const log = createLogger("vnc");
 const VNC_HASH = "mnema:vnc_sessions";
 const SETUP_KEY = "setup";
+const execFileP = promisify(execFile);
 
 const NOVNC_WEB = process.env.NOVNC_DIR || "/usr/share/novnc";
 const ZOOM_HOME = "https://app.zoom.us/wc/home";
@@ -148,11 +150,15 @@ export function cleanSingletonLocks(profileDir) {
 // Всегда с нуля: печеньки/отпечатки базового профиля, но без ключей
 // (Login Data), кэшей и остаточных блокировок — индивидуальная «личность»
 // встречи не пересечётся с setup-браузером.
-export function freshProfileCopy(srcDir, dstDir) {
+// Аудит: cp был синхронным (execFileSync) и блокировал event-loop на всё
+// время копирования профиля (сотни МБ) — redis-опрос очереди и flush-таймеры
+// живых записей останавливались. Теперь async (как webm_fix.js); вызывающий
+// код awaits-ом сохраняет прежний порядок (копия завершена до запуска браузера).
+export async function freshProfileCopy(srcDir, dstDir) {
   fs.rmSync(dstDir, { recursive: true, force: true });
   fs.mkdirSync(dstDir, { recursive: true });
   if (srcDir !== dstDir && fs.existsSync(srcDir)) {
-    execFileSync("cp", ["-a", `${srcDir}/.`, dstDir], { stdio: "pipe" });
+    await execFileP("cp", ["-a", `${srcDir}/.`, dstDir]);
     fs.rmSync(path.join(dstDir, "Default", "Login Data"), { force: true });
     fs.rmSync(path.join(dstDir, "Default", "Login Data-journal"), { force: true });
     for (const junk of ["Default/Cache", "Default/Code Cache", "Default/GPUCache",
@@ -341,7 +347,7 @@ async function ensureJobVncInner(jobId) {
   try {
     await ensureDisplayStack(sess);
     fs.mkdirSync(profilesRoot(), { recursive: true });
-    freshProfileCopy(_cfg.zoomProfileDir, sess.profileDir);
+    await freshProfileCopy(_cfg.zoomProfileDir, sess.profileDir);
     sess.startedTs = nowIso();
     await publish(sess, "ready");
     log.info(`job ${jobId}: slot ${slot}, ${sess.display}, profile ${sess.profileDir}`);

@@ -20,5 +20,21 @@ def test_write_probe_runs_as_container_uid():
 
 def test_smb_mount_script_is_valid_bash():
     res = subprocess.run(["bash", "-n", str(SCRIPT)],
-                         capture_output=True, text=True)
+                          capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
+
+
+def test_marker_requires_real_cifs_mountpoint():
+    """Аудит 12.2026: если fstab не отредактирован (mount -a no-op), точка
+    монтирования остаётся локальным каталогом — маркер .mnema-export в нём
+    ложно подтвердил бы шару и открыл бы retention к удалению исходников.
+    Скрипт обязан проверять mountpoint/findmnt ДО создания маркера."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert 'mountpoint -q "$MOUNT_POINT"' in text
+    assert 'findmnt -n -o FSTYPE --mount-point "$MOUNT_POINT"' in text
+    # отказ до маркера: exit 1 в ветке не-маунта
+    mountpoint_idx = text.index('mountpoint -q "$MOUNT_POINT"')
+    marker_idx = text.index('MARKER="$MOUNT_POINT/.mnema-export"')
+    assert mountpoint_idx < marker_idx
+    # fstype-проверка: не cifs — отказ
+    assert '"$FSTYPE" != "cifs"' in text

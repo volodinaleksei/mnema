@@ -421,6 +421,13 @@ REGISTRY: tuple[Block, ...] = (
         Key("MAIL_IMAP_SECURITY", DEFAULTED, "ssl",
             readers="api (mail_sync)", when="шифрование IMAP",
             if_empty="ssl (варианты: ssl | starttls | none)"),
+        Key("MAIL_IMAP_ALLOW_PLAINTEXT", DEFAULTED, "0",
+            readers="api (mail_sync)", when="IMAP без шифрования "
+            "(MAIL_IMAP_SECURITY=none) с MAIL_IMAP_USER/MAIL_IMAP_PASSWORD",
+            if_empty="0: при security=none и заданных кредах ящик не "
+                     "опрашивается (fail-closed, симметрично "
+                     "SMTP_ALLOW_PLAINTEXT); 1: разрешить логин открытым "
+                     "текстом"),
         Key("MAIL_IMAP_USER", DEFAULTED, "",
             readers="api (mail_sync)", when="учётка ящика для расписания",
             if_empty="логин без авторизации (редко)"),

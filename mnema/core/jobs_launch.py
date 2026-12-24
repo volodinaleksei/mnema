@@ -32,7 +32,13 @@ STOP_GRACE_S = 180
 
 
 def room_stop_grace_remaining(job_id: int) -> int:
-    """Сколько секунд grace ещё действует для комнаты job_id (0 — нет)."""
+    """Сколько секунд grace ещё действует для комнаты job_id (0 — нет).
+
+    Fail-closed при сбое БД: возвращает полный STOP_GRACE_S, а не 0.
+    Вызывающие при grace>0 не гасят встречу, а откладывают push
+    (_reschedule_push / pending drain): одна отложенная попытка лучше
+    риска пустить второй Chromium в комнату, где stop отменённой
+    встречи ещё не подтверждён."""
     from sqlalchemy import select
     try:
         with get_session() as s:
@@ -66,8 +72,11 @@ def room_stop_grace_remaining(job_id: int) -> int:
                 ts = ts.replace(tzinfo=dt.timezone.utc)
             elapsed = (now - ts).total_seconds()
             return max(0, int(STOP_GRACE_S - elapsed))
-    except Exception:  # noqa: BLE001 — сбой БД: не блокируем запуск
-        return 0
+    except Exception:  # noqa: BLE001 — сбой БД: fail-closed, grace полный
+        # 0 означало бы «grace нет — пушим»; при неизвестном состоянии
+        # комнаты лучше отложить push на STOP_GRACE_S (вызывающие
+        # перепланируют, встреча не теряется)
+        return STOP_GRACE_S
 
 
 def room_busy_gate_enabled() -> bool:

@@ -189,6 +189,49 @@ def test_turn_release_on_exception(gate_env):
     assert r.llen(QUEUE_KEY) == 0
 
 
+def test_turn_requeues_ticket_pruned_while_paused(gate_env):
+    """Аудит 12.2026: билет, выметенный чужим prune пока ожидающий стоял
+    дольше heartbeat TTL, возвращается в очередь — CLAIM проходит после
+    освобождения владельца, а не висит до таймаута."""
+    from mnema.core.llm_gate import QUEUE_KEY, llm_turn
+    r = gate_env
+    entered = threading.Event()
+    release = threading.Event()
+    got = threading.Event()
+
+    def holder():
+        with llm_turn():
+            entered.set()
+            release.wait(timeout=10)
+
+    def waiter():
+        with llm_turn():
+            got.set()
+
+    th = threading.Thread(target=holder)
+    th.start()
+    assert entered.wait(timeout=5)
+    tw = threading.Thread(target=waiter)
+    tw.start()
+    for _ in range(200):  # ждём, пока билет ожидающего окажется в очереди
+        if r.llen(QUEUE_KEY) >= 1:
+            break
+        time.sleep(0.01)
+    else:
+        pytest.fail("waiter не встал в очередь за 2 c")
+    ticket = r.lindex(QUEUE_KEY, 0).decode()
+    # Симуляция: ожидающий приостановлен дольше HB TTL, чужой prune
+    # выметает его билет (heartbeat мёртв).
+    r.delete("mnema:llm:hb:" + ticket)
+    r.lrem(QUEUE_KEY, 0, ticket)
+    release.set()
+    th.join(timeout=5)
+    tw.join(timeout=15)
+    assert not tw.is_alive()
+    assert got.is_set(), "ожидающий не получил токен после re-queue"
+    assert r.lrange(QUEUE_KEY, 0, -1) == []
+
+
 # ------------------------------------------------------------------ think
 @pytest.fixture(autouse=True)
 def _think_flag_clean(monkeypatch):
@@ -282,6 +325,43 @@ def test_http_error_still_raises(monkeypatch):
     from mnema.core.llm_client import LLMError, _chat
     with pytest.raises(LLMError, match="500"):
         _chat([{"role": "user", "content": "x"}], retries=0)
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_chat_does_not_retry_fatal_http(monkeypatch, status):
+    """Аудит 12.2026: 401/403/404 (ключ/модель/endpoint) — фатально:
+    один запрос, без ретраев (каждый ретрай ждёт LLM-замок до часа)."""
+    calls = []
+
+    def fake_post(payload):
+        calls.append(payload)
+        return _Resp(status, text="denied")
+
+    monkeypatch.setattr("mnema.core.llm_client._post_chat", fake_post)
+    from mnema.core.llm_client import LLMError, LLMFatalError, _chat
+    with pytest.raises(LLMFatalError, match=str(status)):
+        _chat([{"role": "user", "content": "x"}], retries=2)
+    assert len(calls) == 1
+    # LLMFatalError — потомок LLMError: существующие обработчики
+    # (awaiting_llm и т.п.) продолжают его ловить.
+    assert issubclass(LLMFatalError, LLMError)
+
+
+def test_chat_retries_retryable_http(monkeypatch):
+    """429/5xx остаются ретраибельными (повтор после backoff)."""
+    calls = []
+
+    def fake_post(payload):
+        calls.append(payload)
+        if len(calls) == 1:
+            return _Resp(429, text="slow down")
+        return _Resp(payload={"choices": [{"message": {"content": "ok"}}]})
+
+    monkeypatch.setattr("mnema.core.llm_client._post_chat", fake_post)
+    monkeypatch.setattr("time.sleep", lambda *_a, **_k: None)
+    from mnema.core.llm_client import _chat
+    assert _chat([{"role": "user", "content": "x"}], retries=1) == "ok"
+    assert len(calls) == 2
 
 
 def test_native_ollama_route_and_unwrap(monkeypatch):

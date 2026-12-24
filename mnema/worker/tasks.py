@@ -47,7 +47,15 @@ def run_orchestrate(job_id: int) -> None:
         if mode == "rq":
             from ..core.queue import enqueue_job
             ja = enqueue_job("asr", "mnema.worker.tasks.run_asr_text", job_id)
-            js = enqueue_job("speaker", "mnema.worker.tasks.run_speaker_id", job_id)
+            try:
+                js = enqueue_job("speaker",
+                                 "mnema.worker.tasks.run_speaker_id", job_id)
+            except Exception:
+                js = None
+            if ja is not None and js is None:
+                # частичная постановка: asr уже в очереди — снимаем её,
+                # иначе сиротская ветка допишет text/asr_json в уже failed job
+                _cancel_rq_job(ja)
             if ja is None or js is None:
                 raise RuntimeError(
                     "не удалось поставить asr/speaker в очередь (redis?)")
@@ -62,8 +70,11 @@ def run_orchestrate(job_id: int) -> None:
                 # поведению, но факт должен быть виден в журнале (аудит 12.2026)
                 _log_event(job_id, "phrase_backfill_enqueue_failed",
                            "run_phrase_backfill не поставлен в очередь")
+            # dedupe: повторный run_orchestrate (retry/sweeper) не должен
+            # ставить второй run_join поверх ожидания первого — двойной
+            # join дважды гонял split/LLM по одной стенограмме
             enqueue_job("structure", "mnema.worker.tasks.run_join", job_id,
-                        depends_on=deps)
+                        depends_on=deps, dedupe=True)
         else:
             run_asr_text(job_id)
             run_speaker_id(job_id)
@@ -137,6 +148,31 @@ def _job_segments(job_id: int) -> list:
                          .order_by(Segment.t_start, Segment.id)).all()
 
 
+def _cancel_rq_job(j) -> None:
+    """Снять поставленную в очередь RQ-задачу (best-effort): частичный
+    сбой enqueue не должен оставлять сиротскую ветку над failed job'ом."""
+    try:
+        if j is not None:
+            j.cancel()
+    except Exception as e:  # noqa: BLE001 — отмена не удалась: статус-гард
+        # веток всё равно не даст записи (job уже failed), логируем для
+        # разбора вместо тихого проглатывания
+        log.warning("cancel queued task failed: %s", e)
+
+
+def _job_still_processing(job_id: int) -> bool:
+    """Гард записи веток: job существует и в статусе processing.
+
+    Ветки asr/speaker/join пишут в сегменты и протокол только живой
+    обработки. Отмена (cancelled) или удаление job во время длинной
+    транскрибации/диаризации/LLM не должны приводить к записи в
+    терминальную встречу — повторный прогон пересоздаёт результат с нуля.
+    """
+    with get_session() as s:
+        job = s.get(Job, job_id)
+        return job is not None and job.status == "processing"
+
+
 def _fail_branch(job_id: int, e: Exception, event: str) -> None:
     from ..core.pipeline import ALLOWED_TRANSITIONS, TransitionRace, transition
     from ..core.db import get_session as _gs
@@ -167,6 +203,10 @@ def run_asr_text(job_id: int) -> None:
     """Ветка транскрибирования: VAD-сегменты -> text (gigastt/faster-whisper)."""
     settings.refresh_if_stale()
     try:
+        if not _job_still_processing(job_id):
+            # отмена/удаление во время обработки: в терминальную встречу
+            # результат ветки не пишем (повторный прогон пересоздаст всё)
+            return
         p = _job_paths(job_id)
         wav = p["wav"]
         segs = _job_segments(job_id)
@@ -182,12 +222,20 @@ def run_asr_text(job_id: int) -> None:
                                detail=f"движок: {engine}"))
             s.commit()
         vad = [{"t_start": s.t_start, "t_end": s.t_end} for s in segs]
+        seg_ids = [s.id for s in segs]
         degraded: list[float] = []
         results = transcribe_segments(wav, vad, degraded)
         _ensure_asr_text(results)
         with get_session() as s:
             rows = s.scalars(select(Segment).where(Segment.job_id == job_id)
                              .order_by(Segment.t_start, Segment.id)).all()
+            if [r.id for r in rows] != seg_ids:
+                # набор сегментов изменился, пока шла транскрибация
+                # (параллельный prep/результат): zip молча обрезал бы или
+                # смешал строки — лучше уронить ветку, чем записать чужой текст
+                raise RuntimeError(
+                    f"сегменты job {job_id} изменились во время ASR — "
+                    "результат не привязывается к строкам")
             for row, txt in zip(rows, results):
                 row.text = txt.get("text", "")
                 row.lang = txt.get("lang")
@@ -215,6 +263,10 @@ def run_speaker_id(job_id: int) -> None:
     """Ветка говорящих: диаризация (как говорил) + voiceprint-матчинг (кто)."""
     settings.refresh_if_stale()
     try:
+        if not _job_still_processing(job_id):
+            # отмена/удаление во время обработки: тяжёлую диаризацию для
+            # терминальной встречи не запускаем и ничего не пишем
+            return
         p = _job_paths(job_id)
         wav = p["wav"]
         segs = _job_segments(job_id)
@@ -335,6 +387,11 @@ def run_join(job_id: int) -> None:
     а НЕ здесь: RQ запускает этот join через depends_on после обоих веток."""
     settings.refresh_if_stale()
     try:
+        # статус-гард до первой записи: отмена, пришедшая пока ветки
+        # считались, не должна получить steno/export поверх cancelled
+        # (cancelled терминален; см. также _structure_stopped ниже)
+        if not _job_still_processing(job_id):
+            return
         p = _job_paths(job_id)
         _write_steno(job_id, p)
         if _route_awaiting_review_if_unresolved(job_id):
@@ -595,6 +652,10 @@ def run_structure(job_id: int) -> None:
     Тот же путь для resume/review-timeout/rerun: попытка разделения внутри."""
     settings.refresh_if_stale()
     try:
+        # статус-гард до первой записи: отмена, пришедшая после постановки
+        # run_structure в очередь, не должна получить steno/export
+        if not _job_still_processing(job_id):
+            return
         _write_steno(job_id, _job_paths(job_id))
         _run_split_and_structure(job_id)
     except Exception as e:  # noqa: BLE001

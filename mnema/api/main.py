@@ -29,7 +29,8 @@ from ..core.db import Base, get_engine
 from ..core.log_setup import install_access_log_redaction, setup_logging
 from ..core.planer_sync import PlanerError
 from .common import (CSRF_COOKIE, SESSION_COOKIE, csrf_match, header_token,
-                     request_scheme, same_origin, token_ok,
+                     request_scheme, same_origin, machine_token_ok,
+                     token_ok,
                      human_duration,  # noqa: F401 — совместимость импортов тестов
                      human_size,  # noqa: F401
                      sidebar_counts as _sidebar_counts,  # noqa: F401
@@ -81,6 +82,18 @@ async def _lifespan(_app: FastAPI):
             log.error("preflight error: %s", e)
         raise SystemExit(1)
     _alembic_upgrade_head()
+    # Аудит 12.2026 (open mode): при пустых API_TOKEN и INTERNAL_API_TOKEN
+    # весь API открыт — внутренние ручки web-bot (пароли Zoom, смена статусов
+    # конвейера) доступны любому в сети. Это документированный режим
+    # локальной разработки, но на снаружи видимом хосте он опасен: явно
+    # предупреждаем в лог при каждом старте.
+    if not os.environ.get("API_TOKEN", "").strip() \
+            and not os.environ.get("INTERNAL_API_TOKEN", "").strip():
+        log.warning(
+            "ОТКРЫТЫЙ РЕЖИМ: API_TOKEN и INTERNAL_API_TOKEN не заданы — весь "
+            "API (включая join-info с паролями Zoom и смену статусов) открыт "
+            "без аутентификации. Для наружного доступа задайте API_TOKEN в "
+            ".env и перезапустите api.")
     engine = get_engine()
     Base.metadata.create_all(engine)  # для SQLite-старта; дальше Alembic
     # первый админ из env, пока таблица users пуста (ошибка — валит старт:
@@ -206,8 +219,8 @@ AUTH_EXEMPT_PREFIXES = ("/health", "/static/", "/auth/", "/confirm-end/")
 # учётки, интеграции и управление VNC-стеком.
 ADMIN_ONLY_PREFIXES = ("/settings", "/users", "/presets",
                        "/api/settings", "/api/planer/",
-                       "/api/mail/test", "/api/mail/poll",
-                       "/api/vnc/setup/")
+                       "/api/mail/test", "/api/mail/poll", "/api/mail/status",
+                       "/api/vnc/setup/", "/api/vnc/sessions")
 
 # внутренние ручки web-bot: доступны ТОЛЬКО машинными ключами (API_TOKEN или
 # INTERNAL_API_TOKEN), но не пользовательскими сессиями (join-info = пароли
@@ -254,9 +267,9 @@ async def csrf_middleware(request: Request, call_next):
     # а 403 только маскирует уже выполненное действие.
     if (method not in ("GET", "HEAD", "OPTIONS")
             and not path.startswith(AUTH_EXEMPT_PREFIXES)
-            and not request.headers.get("x-api-key")
-            and not request.headers.get("authorization", "").lower()
-                .startswith("bearer ")
+            # Аудит 12.2026: exemption only for a VALID machine key — mere
+            # presence of x-api-key/bearer (even invalid) used to bypass CSRF.
+            and not machine_token_ok(request)
             and (request.cookies.get(SESSION_COOKIE)
                  or request.cookies.get("mnema_token"))
             and not same_origin(request)

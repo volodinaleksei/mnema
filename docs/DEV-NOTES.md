@@ -183,7 +183,10 @@
   `docker compose -f docker-compose.yml -f docker-compose.gpu.yml -f docker-compose.override.yml build` +
   повторная проверка активных записей на сервере +
   `run --rm --no-deps api python -m alembic upgrade head` (миграции после
-  финального guard, непосредственно перед up) +
+  первого guard) + ПОВТОРНЫЙ guard активных записей (аудит 12.2026: тяжёлая
+  миграция занимает минуты — окно между первым guard и `up` открывалось
+  заново; повторный гард стоит непосредственно перед up, обход — тот же
+  `FORCE_DEPLOY=1` с записью в syslog) +
   `up -d --force-recreate --no-deps api worker web-bot` (`--no-deps` обязательно —
   иначе up пересоздаст изменённые зависимости, напр. redis, и сбросит очередь).
   После up скрипт проверяет `/health`; если он не поднялся — выход с ошибкой.
@@ -446,7 +449,11 @@
   `scripts/smb-mount.sh`): `export_target_safe()` отличает живой маунт от
   локального writable-каталога на точке монтирования. `export_configured()`
   по-прежнему решает «запускать ли выгрузку» (задан + каталог + writable), а
-  retention удаляет исходники только при наличии маркера.
+  retention удаляет исходники только при наличии маркера. Аудит 12.2026:
+  `scripts/smb-mount.sh` создаёт маркер только если `mountpoint -q`
+  подтверждает точку монтирования и `findmnt` показывает fstype `cifs` —
+  иначе (fstab не отредактирован, `mount -a` no-op) скрипт отказывается и
+  retention остаётся fail-closed.
 - **Раскатка fail-closed retention (первый деплой с P1-1):** если `EXPORT_DIR`
   задан, а маркера ещё нет (его не было до этой версии), retention
   приостановится и придёт alert «Retention приостановлен: цель выгрузки
@@ -676,7 +683,10 @@ split по расписанию. Два края, закрытых правко�
   `/tmp/.cli-proxy-api` с токенами). Конфиг-шаблон
   `config/llm-proxy.yaml` (`auth-dir: /tmp/.cli-proxy-api`,
   маркер `__LLM_API_KEY__`), рендер — `scripts/llm-proxy-entrypoint.sh`
-  (берёт `LLM_API_KEY` из env, пусто → `mnema-local`, затем `exec "$@"`).
+  (берёт `LLM_API_KEY` из env; пусто + loopback-bind → `mnema-local`, пусто
+  + не loopback-bind → отказ стартовать; config пишется с режимом 0600;
+  затем `exec "$@"`). Bind для решения передаёт compose через
+  `LLM_PROXY_BIND=${LLM_PROXY_PUBLISH_BIND:-127.0.0.1:}`.
 - Настройка Mnema — только существующие env: `LLM_BASE_URL=http://llm-proxy:8317/v1`,
   `LLM_API_KEY` (= ключ прокси), `LLM_MODEL` (из `/v1/models` после логина),
   опционально `LLM_MODEL_ALLOWLIST`. Логин: `docker compose --profile

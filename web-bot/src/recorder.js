@@ -59,7 +59,7 @@ export async function healthCheckSession(cfg) {
   const tmpDir = path.join(profilesRoot(), "healthcheck-tmp");
   let ctx;
   try {
-    freshProfileCopy(cfg.zoomProfileDir, tmpDir);
+    await freshProfileCopy(cfg.zoomProfileDir, tmpDir);
     ctx = await chromium.launchPersistentContext(tmpDir, {
       headless: true,
       // P2-13: браузеру не нужны секреты web-bot (API_TOKEN, REDIS_URL, ...)
@@ -124,7 +124,7 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
     profileDir = path.join(profilesRoot(), `headless-${jobId}`);
     try {
       fs.mkdirSync(profilesRoot(), { recursive: true });
-      freshProfileCopy(cfg.zoomProfileDir, profileDir);
+      await freshProfileCopy(cfg.zoomProfileDir, profileDir);
     } catch (e) {
       // Раньше при этом деградировали на cfg.zoomProfileDir: снимали
       // SingletonLock и запускали ВТОРОЙ Chromium на том же базовом профиле,
@@ -522,6 +522,13 @@ export async function launchAndRecord(jobId, cfg, holder, onEvent, vnc = null) {
 
     // оставшиеся чанки из всех пайплайнов (route по окнам, окно 0 в корзинку)
     await drainAllFrames();
+
+    // Аудит: recording гасится СРАЗУ после финального drain-а на всех путях
+    // завершения (не только silent_leave внутри waitForEnd): иначе flushTimer
+    // продолжал тикать во время drain/close/finalize — CDP-evaluate под
+    // умирающей страницей, EBADF-запись в уже закрытые fd и новые raw-сегменты
+    // посреди сборки микса. Финальный досбор выше уже сделан.
+    recording = false;
 
     if (end.reason === "reload_exhausted") {
       // страница умерла, но часть записи уже на диске — частичная запись

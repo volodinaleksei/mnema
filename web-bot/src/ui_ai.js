@@ -24,6 +24,13 @@ export const GOAL_ALLOW = {
 const BANNED_LABEL = /captcha|recaptcha|robot|verify you are human|i'?m not a robot|sign in|log in|login|войти в аккаунт|забыли пароль/i;
 const DANGEROUS_END = /end for all|end all meetings|end meeting for all|завершить.*всех|закончить.*всех/i;
 const MIC_UNMUTE = /unmute|start audio|включить микрофон|подключить микрофон/i;
+// Атрибуты поля имени для fill_name-fallback (аудит): одного голого
+// текстового input недостаточно — на экране «введите код доступа» passcode
+// часто type=text, и его подпись не совпадает с regex имени. Разрешаем
+// только name-признаки (autocomplete="name", name/id с name); логин/
+// парольные поля исключаем явно — username/email тоже матчат /name/.
+const NAME_FIELD_OK = /name|имя|display/i;
+const NAME_FIELD_BAN = /user|login|log_?in|e-?mail|pass|code|search|comment|topic|message/i;
 
 const MAX_CANDIDATES = 60;
 const MAX_LABEL_CHARS = 160;
@@ -48,12 +55,18 @@ export function goalAllows(goal, candidate) {
   const re = GOAL_ALLOW[goal];
   if (!re) return false;
   if (fields.some((label) => re.test(label))) return true;
-  // Поля ввода имени могут иметь пустую подпись, но role/tag=input+text.
+  // Поля ввода имени могут иметь пустую подпись, но только при name-
+  // атрибутах: голый текстовый input (passcode/поиск/тема) не принимаем.
   if (goal === "fill_name") {
     const tag = String(candidate.tag || "").toLowerCase();
     const type = String(candidate.type || "").toLowerCase();
-    return (tag === "input" || candidate.role === "textbox")
-      && type !== "password";
+    if (!((tag === "input" || candidate.role === "textbox") && type !== "password"))
+      return false;
+    const attrs = `${candidate.autocomplete || ""} ${candidate.name || ""} ${candidate.id || ""}`;
+    if (NAME_FIELD_BAN.test(attrs)
+        || NAME_FIELD_BAN.test(normalizeLabel(candidate.label))
+        || NAME_FIELD_BAN.test(normalizeLabel(candidate.text))) return false;
+    return NAME_FIELD_OK.test(attrs);
   }
   return false;
 }
@@ -103,12 +116,13 @@ export function validateDecision(
     const trusted = typeof trustedValue === "string"
       ? trustedValue.trim()
       : "";
-    if (trusted) {
-      value = trusted;
-    } else {
-      value = String(decision.value || "").trim();
-      if (!value) return { ok: false, reason: "empty_fill_value" };
+    if (!trusted) {
+      // Аудит 12.2026: значение принимается только от вызывающей стороны
+      // (cfg.botName); value от модели — недоверенный ввод (инъекция со
+      // страницы/стенограммы), симметрично серверному validate_decision.
+      return { ok: false, reason: "untrusted_fill_value" };
     }
+    value = trusted;
   }
   return {
     ok: true,
@@ -185,6 +199,11 @@ async function collectFrameCandidates(frame, frameIndex, startId) {
         type: (el.getAttribute("type") || "").toLowerCase(),
         label: label.replace(/\s+/g, " ").trim().slice(0, 160),
         text: text.slice(0, 160),
+        // name-атрибуты для fill_name-fallback: по одному input без подписи
+        // поле имени не опознаётся (аудит)
+        autocomplete: (el.getAttribute("autocomplete") || "").toLowerCase(),
+        name: el.getAttribute("name") || "",
+        id: el.id || "",
         x: r.left, y: r.top, w: r.width, h: r.height,
       });
     }

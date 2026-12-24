@@ -167,9 +167,11 @@ test("validateDecision отклоняет boolean/дробный/массивн�
 });
 
 test("validateDecision fill только для текстового поля имени", () => {
-  const cands = [{ id: 2, tag: "input", type: "text", role: "", label: "" }];
+  const cands = [{ id: 2, tag: "input", type: "text", role: "", label: "",
+    autocomplete: "name" }];
   const ok = validateDecision(
-    { action: "fill", candidate_id: 2, value: "Mnema" }, cands, "fill_name");
+    { action: "fill", candidate_id: 2, value: "MODEL" }, cands, "fill_name",
+    "Mnema");
   assert.equal(ok.ok, true);
   assert.equal(ok.decision.value, "Mnema");
   assert.equal(validateDecision(
@@ -177,12 +179,55 @@ test("validateDecision fill только для текстового поля и
     "join_meeting").ok, false);
   const pwd = [{ id: 3, tag: "input", type: "password", label: "Passcode" }];
   assert.equal(validateDecision(
-    { action: "fill", candidate_id: 3, value: "x" }, pwd, "fill_name").ok,
-    false);
+    { action: "fill", candidate_id: 3, value: "x" }, pwd, "fill_name",
+    "Mnema").ok, false);
+});
+
+test("goalAllows: fill_name-fallback принимает только name-атрибуты", () => {
+  assert.equal(goalAllows("fill_name",
+    { tag: "input", type: "text", autocomplete: "name" }), true);
+  assert.equal(goalAllows("fill_name",
+    { tag: "input", type: "text", name: "displayName" }), true);
+  assert.equal(goalAllows("fill_name",
+    { tag: "input", type: "text", id: "name-input" }), true);
+  // голый текстовый input без name-атрибутов больше не принимается
+  assert.equal(goalAllows("fill_name", { tag: "input", type: "text" }), false);
+  assert.equal(goalAllows("fill_name",
+    { tag: "input", type: "text", role: "textbox" }), false);
+  // passcode (type=text с подписью) и логин-поля — отклоняются
+  assert.equal(goalAllows("fill_name",
+    { tag: "input", type: "text", label: "Passcode" }), false);
+  assert.equal(goalAllows("fill_name",
+    { tag: "input", type: "text", autocomplete: "username" }), false);
+  assert.equal(goalAllows("fill_name",
+    { tag: "input", type: "text", name: "email" }), false);
+  assert.equal(goalAllows("fill_name",
+    { tag: "input", type: "password", autocomplete: "name" }), false);
+  // подпись, совпадающая с regex имени, — основной путь, он не сломан
+  assert.equal(goalAllows("fill_name",
+    { tag: "input", type: "text", label: "Your Name" }), true);
+});
+
+test("validateDecision: fill отклоняет голый текстовый input и passcode", () => {
+  const cands = [
+    { id: 1, tag: "input", type: "text", role: "", label: "" },
+    { id: 2, tag: "input", type: "text", role: "", label: "Passcode" },
+    { id: 3, tag: "input", type: "text", role: "", label: "", name: "displayName" },
+  ];
+  assert.equal(validateDecision(
+    { action: "fill", candidate_id: 1, value: "X" }, cands,
+    "fill_name", "X").reason, "candidate_not_allowed");
+  assert.equal(validateDecision(
+    { action: "fill", candidate_id: 2, value: "X" }, cands,
+    "fill_name", "X").reason, "candidate_not_allowed");
+  assert.equal(validateDecision(
+    { action: "fill", candidate_id: 3, value: "X" }, cands,
+    "fill_name", "X").ok, true);
 });
 
 test("validateDecision fill использует доверенное значение и игнорирует значение модели", () => {
-  const cands = [{ id: 2, tag: "input", type: "text", role: "", label: "" }];
+  const cands = [{ id: 2, tag: "input", type: "text", role: "", label: "",
+    autocomplete: "name" }];
   const pinned = validateDecision(
     { action: "fill", candidate_id: 2, value: "MODEL" }, cands,
     "fill_name", "  Mnema  ");
@@ -194,10 +239,10 @@ test("validateDecision fill использует доверенное значе
     "fill_name", "Mnema");
   assert.equal(emptyModel.ok, true);
   assert.equal(emptyModel.decision.value, "Mnema");
-  // без доверенного значения сохраняется старое поведение
+  // без доверенного значения модель не может подставить своё значение
   assert.equal(validateDecision(
     { action: "fill", candidate_id: 2, value: "  Model  " }, cands,
-    "fill_name", "   ").decision.value, "Model");
+    "fill_name", "   ").ok, false);
   assert.equal(validateDecision(
     { action: "fill", candidate_id: 2, value: "" }, cands,
     "fill_name", "   ").ok, false);
@@ -239,7 +284,8 @@ test("aiUiFallback передаёт доверенное значение и н�
   let body = null;
   let fetches = 0;
   const frame = fakeFrameForCandidates([
-    { id: 5, frame: 0, tag: "input", type: "text", role: "", label: "" },
+    { id: 5, frame: 0, tag: "input", type: "text", role: "", label: "",
+      autocomplete: "name" },
   ], { onFill: (v) => filled.push(v) });
   const { page } = fakePage({ frames: [frame] });
   const cfg = {

@@ -53,20 +53,28 @@ function makeSandbox() {
     confirmLaunch: async () => ({ ok: true }),
     launchAndRecord: async () => ({ ok: true, webm: "/d/1/raw.webm" }),
     salvageFromDisk: async () => ({ ok: false }),
+    handleSalvage: async (task) => { calls.salvage.push(task.job_id); },
+    sleep: async () => {},
   };
   const sandbox = {
     console, Date, JSON, Math, Promise, Set, Map, Error, Number, String,
     isFinite, parseInt, Boolean, Array, Object,
+    fs, path,
     MAX_CONCURRENT: 2,
     inFlight, recorders, pendingStops,
+    salvaging: new Set(),
+    SALVAGE_LAUNCH_WAIT_MS: 10 * 60 * 1000,
+    SALVAGE_WAIT_POLL_MS: 1,
+    STARTUP_SALVAGE_WORKERS: 3,
+    STARTUP_SALVAGE_BUDGET_MS: 60 * 1000,
     PENDING_STOP_TTL_MS: 2 * 60 * 60 * 1000,
     draining: false,
     cfg: { dataDir: "/tmp/fake-data" },
     VNC_QUEUE: "mnema:vnc",
-    sleep: async () => {},
+    sleep: (...a) => hooks.sleep(...a),
     log: { info() {}, warn() {}, error() {} },
     runTask: (t, r) => hooks.runTask(t, r),
-    handleSalvage: async (task) => { calls.salvage.push(task.job_id); },
+    handleSalvage: async (task) => hooks.handleSalvage(task),
     handleVncCommand: async (obj) => { calls.vnc.push(obj); },
     shouldIgnoreVncClose: (...a) => hooks.shouldIgnoreVncClose(...a),
     healthCheckSession: (...a) => hooks.healthCheckSession(...a),
@@ -85,18 +93,25 @@ function makeSandbox() {
     postFinished: async (jobId, run) => { calls.finished.push([jobId, run]); },
   };
   vm.createContext(sandbox);
-  const names = ["validJobId", "parseJob", "makePollState", "pollOnce", "classifyFatal", "gcPendingStops"];
+  const names = ["validJobId", "parseJob", "makePollState", "pollOnce", "classifyFatal",
+    "gcPendingStops", "salvageJob", "startupSalvageScan"];
   for (const n of names) vm.runInContext(extractFn(n), sandbox, { filename: `${n}.js` });
   // настоящий runTask объявляем под другим именем: иначе его function-
   // declaration перетирает заглушку sandbox.runTask, которую вызывает pollOnce
   const realRunTaskSrc = extractFn("runTask").replace(
     "async function runTask", "async function __realRunTask");
   vm.runInContext(realRunTaskSrc, sandbox, { filename: "runTask.js" });
+  // то же для handleSalvage: pollOnce должен остаться на заглушке
+  const realHandleSalvageSrc = extractFn("handleSalvage").replace(
+    "async function handleSalvage", "async function __realHandleSalvage");
+  vm.runInContext(realHandleSalvageSrc, sandbox, { filename: "handleSalvage.js" });
   sandbox.parseJob = vm.runInContext("parseJob", sandbox);
   sandbox.classifyFatal = vm.runInContext("classifyFatal", sandbox);
   sandbox.pollOnce = vm.runInContext("pollOnce", sandbox);
   sandbox.makePollState = vm.runInContext("makePollState", sandbox);
   sandbox.realRunTask = vm.runInContext("__realRunTask", sandbox);
+  sandbox.realHandleSalvage = vm.runInContext("__realHandleSalvage", sandbox);
+  sandbox.startupSalvageScan = vm.runInContext("startupSalvageScan", sandbox);
   sandbox.hooks = hooks;
   sandbox.calls = calls;
   return sandbox;
@@ -266,11 +281,18 @@ test("pollOnce: healthcheck асинхронный, повторный не за
   const state = sb.makePollState();
   await sb.pollOnce(redis, state);
   redis.queues["mnema:session_healthcheck"] = ["2"];
-  await sb.pollOnce(redis, state); // hcBusy -> пропущен
+  await sb.pollOnce(redis, state); // hcBusy -> команда возвращается в очередь
   assert.equal(sb.calls.hc, 1);
+  assert.ok(redis.queues["mnema:session_healthcheck"].includes("2"),
+    "команда healthcheck не должна молча пропадать при hcBusy");
   release(true);
   await flush();
   assert.ok(redis.queues["mnema:session_health"][0].includes('"ok":true'));
+  // после освобождения hcBusy команда из очереди выполняется
+  sb.hooks.healthCheckSession = async () => { sb.calls.hc = (sb.calls.hc || 0) + 1; return true; };
+  await sb.pollOnce(redis, sb.makePollState());
+  assert.equal(sb.calls.hc, 2);
+  assert.ok(!redis.queues["mnema:session_healthcheck"].includes("2"));
 });
 
 // --- runTask: жизненный цикл записи -----------------------------------------
@@ -357,6 +379,129 @@ test("runTask: сброс без сохранённого -> failed по кла�
   assert.ok(failed);
   assert.equal(failed[2], "auth_session_missing");
   assert.ok(!sb.recorders.has(6));
+});
+
+// --- runTask/handleSalvage: гонка salvage vs новый запуск (аудит) -----------
+
+test("runTask: ждёт завершившийся salvage той же job перед запуском", async () => {
+  const sb = makeSandbox();
+  let waits = 0;
+  sb.hooks.sleep = async () => { waits++; if (waits >= 2) sb.salvaging.delete(9); };
+  sb.salvaging.add(9);
+  await sb.realRunTask({ job_id: 9 }, new FakeRedis());
+  await flush();
+  assert.ok(waits >= 2, "запуск должен дождаться salvage, а не идти наперевес");
+  assert.equal(sb.calls.finished.length, 1, "после освобождения запуск состоялся");
+  assert.ok(!sb.salvaging.has(9));
+});
+
+test("runTask: salvage не завершился в окне — запуск пропущен (failed)", async () => {
+  const sb = makeSandbox();
+  let now = 1_000_000;
+  sb.Date = { now: () => now };
+  sb.SALVAGE_LAUNCH_WAIT_MS = 5000;
+  sb.hooks.sleep = async () => { now += 1000; };
+  let confirms = 0;
+  sb.hooks.confirmLaunch = async () => { confirms++; return { ok: true }; };
+  sb.salvaging.add(9);
+  await sb.realRunTask({ job_id: 9 }, new FakeRedis());
+  await flush();
+  assert.equal(confirms, 0, "до решения о запуске confirmLaunch не вызывается");
+  const failed = sb.calls.status.find((s) => s[1] === "failed");
+  assert.ok(failed, "job закрыта видимой причиной, а не молча пропущена");
+  assert.equal(failed[2], "salvage_in_progress");
+  assert.equal(sb.calls.finished.length, 0);
+  assert.ok(sb.calls.event.some((e) => e[1] === "launch_deferred"));
+  assert.ok(!sb.recorders.has(9), "holder вычищен в finally");
+});
+
+test("handleSalvage: активный рекордер — salvage не запускается", async () => {
+  const sb = makeSandbox();
+  let salvCalls = 0;
+  sb.hooks.salvageFromDisk = async () => { salvCalls++; return { ok: false }; };
+  sb.recorders.set(5, {});
+  await sb.realHandleSalvage({ job_id: 5 });
+  await flush();
+  assert.equal(salvCalls, 0, "сырьё живой записи не трогаем");
+  assert.ok(!sb.salvaging.has(5));
+});
+
+test("handleSalvage: два salvage одной job не идут параллельно", async () => {
+  const sb = makeSandbox();
+  let salvCalls = 0;
+  let release;
+  sb.hooks.salvageFromDisk = () => {
+    salvCalls++;
+    return new Promise((res) => { release = res; });
+  };
+  const first = sb.realHandleSalvage({ job_id: 6 });
+  await flush();
+  const second = sb.realHandleSalvage({ job_id: 6 });
+  await flush();
+  assert.equal(salvCalls, 1, "второй salvage дедуплицируется salvaging-множеством");
+  release({ ok: false, fail_reason: "no_raw_segments" });
+  await Promise.all([first, second]);
+  assert.ok(!sb.salvaging.has(6), "запись снимается после завершения");
+});
+
+// --- startupSalvageScan: параллельность и бюджет (аудит) --------------------
+
+function fakeJobsFs(dirs) {
+  return {
+    readdirSync: (p) => {
+      if (p === "/jobs-root/jobs") return Object.keys(dirs);
+      const key = p.split("/").pop();
+      if (!Object.prototype.hasOwnProperty.call(dirs, key)) {
+        const e = new Error("ENOENT"); e.code = "ENOENT"; throw e;
+      }
+      return dirs[key];
+    },
+  };
+}
+
+test("startupSalvageScan: каталоги-сироты обрабатываются параллельно", async () => {
+  const sb = makeSandbox();
+  sb.cfg = { dataDir: "/jobs-root" };
+  sb.fs = fakeJobsFs({
+    "1": ["raw.0_w1.webm"],
+    "2": ["raw.0_w1.webm", "raw.1_w1.webm"],
+    "3": ["raw.0_w1.webm"],
+    "4": ["raw.0_w1.webm", "raw.webm"],  // уже finalize — пропуск
+    "x": ["raw.0_w1.webm"],              // не число — пропуск
+    "5": [],                             // нет сырых — пропуск
+  });
+  sb.hooks.sleep = async (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 50)));
+  let active = 0, maxActive = 0;
+  const done = [];
+  sb.hooks.handleSalvage = async (task) => {
+    done.push(task.job_id);
+    active++;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    active--;
+  };
+  await sb.startupSalvageScan();
+  assert.deepEqual(done.sort(), [1, 2, 3], "только каталоги с сырьём без raw.webm");
+  assert.ok(maxActive >= 2,
+    `сироты разных каталогов идут параллельно (maxActive=${maxActive}), а не по очереди`);
+});
+
+test("startupSalvageScan: бюджет выбран — скан выходит, salvage дожимает в фоне", async () => {
+  const sb = makeSandbox();
+  sb.cfg = { dataDir: "/jobs-root" };
+  sb.fs = fakeJobsFs({ "7": ["raw.0_w1.webm"] });
+  sb.STARTUP_SALVAGE_BUDGET_MS = 5;
+  sb.hooks.sleep = async (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 50)));
+  let started = 0;
+  sb.hooks.handleSalvage = async () => { started++; await new Promise((r) => setTimeout(r, 30)); };
+  const warns = [];
+  sb.log = { info() {}, warn: (m) => warns.push(String(m)), error() {} };
+  await sb.startupSalvageScan();
+  assert.equal(started, 1, "salvage запущен, но скан не ждёт его завершения");
+  assert.ok(warns.some((w) => w.includes("бюджет")), "о выбранном бюджете — warning");
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(started, 1, "фоновый salvage дожал свою job");
 });
 
 // --- classifyFatal -----------------------------------------------------------

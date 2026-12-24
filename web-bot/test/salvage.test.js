@@ -48,7 +48,7 @@ function fileWebm(p, seconds) {
   return p;
 }
 
-test("rawSegsFromDisk: порядок по n, epoch по байтам, прочие файлы игнор", async () => {
+test("rawSegsFromDisk: последовательные сегменты — эпоха со сдвигом на байты, прочие файлы игнор", async () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "salv-"));
   // <256b сегменты filterUsableSegs отбрасывает — делаем >1KiB каждому
   fs.writeFileSync(path.join(d, "raw.0_w1.webm"), Buffer.alloc(8000));
@@ -56,11 +56,37 @@ test("rawSegsFromDisk: порядок по n, epoch по байтам, проч�
   fs.writeFileSync(path.join(d, "raw.1_w2.webm.p0.webm"), Buffer.alloc(100));
   fs.writeFileSync(path.join(d, "meeting.wav"), Buffer.alloc(50));
   fs.writeFileSync(path.join(d, "raw.webm"), Buffer.alloc(999));
+  // последовательная запись (reload/revive): интервалы не должны перекрываться
+  const T = 1_700_000_000_000;
+  fs.utimesSync(path.join(d, "raw.0_w1.webm"), new Date(T), new Date(T));
+  fs.utimesSync(path.join(d, "raw.2_w2.webm"), new Date(T + 60_000), new Date(T + 60_000));
   const segs = rawSegsFromDisk(d);
   assert.deepEqual(segs.map((s) => s.n), [0, 2], "только сырые сегменты без нарезки/результата");
   assert.equal(segs[0].bytes, 8000);
   assert.equal(segs[0].epochMs, 0);
   assert.equal(segs[1].epochMs, Math.round(8000 / 8), "оценка эпох: +bytes/8 ms");
+});
+
+test("rawSegsFromDisk: параллельные окна (перекрывающиеся mtime) делят эпоху кластера", async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "salv-"));
+  // два фрейма пишут одно время: интервалы [T-1с, T] и [T-2с, T] перекрываются
+  fs.writeFileSync(path.join(d, "raw.0_w1.webm"), Buffer.alloc(8000));
+  fs.writeFileSync(path.join(d, "raw.1_w2.webm"), Buffer.alloc(16000));
+  const T = 1_700_000_000_000;
+  fs.utimesSync(path.join(d, "raw.0_w1.webm"), new Date(T), new Date(T));
+  fs.utimesSync(path.join(d, "raw.1_w2.webm"), new Date(T), new Date(T));
+  const segs = rawSegsFromDisk(d);
+  assert.deepEqual(segs.map((s) => s.n), [0, 1]);
+  assert.equal(segs[0].epochMs, 0);
+  assert.equal(segs[1].epochMs, 0, "параллельная ветка не уезжает на байты первой");
+});
+
+test("rawSegsFromDisk: один сегмент — эпоха 0", async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "salv-"));
+  fs.writeFileSync(path.join(d, "raw.0_w1.webm"), Buffer.alloc(8000));
+  const segs = rawSegsFromDisk(d);
+  assert.equal(segs.length, 1);
+  assert.equal(segs[0].epochMs, 0);
 });
 
 test("rawSegsFromDisk: пустой/отсутствующий каталог — [], не падение", async () => {
@@ -142,6 +168,48 @@ test("salvage: два читаемых сегмента — микс жив, с�
   assert.equal(res.ok, true);
   assert.ok(fs.existsSync(path.join(jobDir, "raw.webm")));
   assert.ok(!fs.existsSync(path.join(jobDir, "raw.0_w1.webm")), "сырые после успешного микса удалены");
+});
+
+test("salvage: два последовательных сегмента — микс со сдвигом adelay, а не наложение в t=0",
+  { skip: !haveFfmpeg() }, async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "salv-"));
+  const jobDir = path.join(d, "jobs", "51");
+  fs.mkdirSync(jobDir, { recursive: true });
+  const a = path.join(jobDir, "raw.0_w1.webm");
+  const b = path.join(jobDir, "raw.1_w1.webm");
+  streamedWebm(a, 4);
+  streamedWebm(b, 4);
+  // последовательная запись (revive/reload): интервалы записи не перекрываются
+  const T = Date.now() - 120_000;
+  fs.utimesSync(a, new Date(T), new Date(T));
+  fs.utimesSync(b, new Date(T + 20_000), new Date(T + 20_000));
+  const expectedDelayS = Math.round(fs.statSync(a).size / 8) / 1000;
+  const res = await salvageFromDisk(51, { dataDir: d });
+  assert.equal(res.ok, true, `fail=${res.fail_reason}`);
+  // сдвиг второй ветки применён: итог ≈ длине первой + задержка, а не наложение
+  // в t=0 (база через || Date.now() обнуляла все adelay — регрессия аудита)
+  assert.ok(res.duration_s >= 4 + expectedDelayS * 0.7,
+    `adelay применён: ${res.duration_s} с при ожидании ` +
+    `>= ${(4 + expectedDelayS * 0.7).toFixed(1)} с`);
+});
+
+test("salvage: два параллельных окна — общая эпоха, итог ≈ длине одной ветки",
+  { skip: !haveFfmpeg() }, async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "salv-"));
+  const jobDir = path.join(d, "jobs", "52");
+  fs.mkdirSync(jobDir, { recursive: true });
+  const a = path.join(jobDir, "raw.0_w1.webm");
+  const b = path.join(jobDir, "raw.1_w2.webm");
+  streamedWebm(a, 4);
+  streamedWebm(b, 4);
+  // параллельные фреймы пишут одно время: mtime в пределах полусекунды
+  const T = Date.now() - 60_000;
+  fs.utimesSync(a, new Date(T), new Date(T));
+  fs.utimesSync(b, new Date(T + 500), new Date(T + 500));
+  const res = await salvageFromDisk(52, { dataDir: d });
+  assert.equal(res.ok, true, `fail=${res.fail_reason}`);
+  assert.ok(res.duration_s >= 3 && res.duration_s <= 5.5,
+    `параллельные ветки в одной шкале (итог ≈ 4 с, а не сумма ~8 с): ${res.duration_s}`);
 });
 
 test("salvage: старые leftover-ы прошлого проц-а не включаются в сборку (audit 28ac08e)",

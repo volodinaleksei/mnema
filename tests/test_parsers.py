@@ -101,6 +101,48 @@ def test_validate_normalizes_unexpected_types():
     assert out["agenda"] == ["A"]
 
 
+def test_validate_coerces_nested_fields():
+    """Аудит 12.2026: кривые вложенные типы (числа/None) нормализуются в
+    строки так же, как верхний уровень и блок changes — иначе
+    render_markdown/write_docx падали на не-str и job умирал с
+    llm_invalid_json."""
+    import json
+    data = json.loads(VALID)
+    data["topic"] = 42
+    data["date"] = None
+    data["attendees"] = [{"name": 7, "first_seen": None}, {"name": None},
+                         "Petrov"]
+    data["topic_summaries"] = [{"topic": 1, "summary": None,
+                                "source_ts": 2.5}, "plain", ""]
+    data["action_items"] = [{"task": 9, "owner": None, "due": 3,
+                             "source_ts": None}, {}, "sdelat X"]
+    out = validate_protocol(data)
+    assert out["topic"] == "42"
+    assert out["date"] == ""
+    assert out["attendees"] == [{"name": "7", "first_seen": ""},
+                                {"name": "Petrov"}]
+    assert out["topic_summaries"] == [
+        {"topic": "1", "summary": "", "source_ts": "2.5"}, "plain"]
+    assert out["action_items"] == [
+        {"task": "9", "owner": "", "due": "3", "source_ts": ""},
+        {"task": "sdelat X"}]
+
+
+def test_validate_keeps_nested_dict_extra_fields():
+    """Лишние ключи вложенных словарей не затираются: нормализуются только
+    известные строковые поля."""
+    import json
+    data = json.loads(VALID)
+    data["attendees"] = [{"name": "Ivan", "extra": {"a": 1}}]
+    data["action_items"] = [{"task": "X", "meta": "m"}]
+    data["topic_summaries"] = [{"topic": "T", "summary": "s",
+                                "note": 5}]
+    out = validate_protocol(data)
+    assert out["attendees"][0]["extra"] == {"a": 1}
+    assert out["action_items"][0]["meta"] == "m"
+    assert out["topic_summaries"][0]["note"] == 5
+
+
 def test_chat_bad_response_shape_is_llm_error(monkeypatch):
     import mnema.core.llm_client as lc
 

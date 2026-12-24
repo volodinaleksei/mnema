@@ -135,6 +135,50 @@ export function coverageBaseBytes(segs) {
   return Math.max(...sums.values());
 }
 
+// Эпохи salvage-сегментов по дискам (аудит): параллельные окна (фрейм x окно)
+// пишут ОДНО время — аккумулировать байты в порядке n нельзя, иначе каждая
+// ветка микса уезжает на длину всех предыдущих. Параллельные сегменты
+// заканчиваются почти одновременно (mtime-разрыв мал относительно их
+// длительности), поэтом кластеризуем по близости mtime: |Δmtime| меньше
+// max(1 с, 25% меньшей оценки длительности bytes/8). Для последовательных
+// сегментов mtime-разрыв ≈ их реальной длительности — при оценке ~64 kbps
+// это ≥ span, и они остаются разными кластерами даже при завышенной
+// оценке байт/сек. Кластеры упорядочены по mtime; внутри кластер делит
+// стартовую эпоху, следующий кластер сдвигается на длительность
+// предыдущего (max байт кластера / 8 — параллельные ветки пишут одно время,
+// тот же принцип, что у max по окнам в coverageBaseBytes).
+// segs: [{bytes, mtimeMs, n, ...}] — мутирует epochMs, возврат: тот же список
+// в порядке (кластер по mtime, внутри — по n).
+export function assignSalvageEpochs(segs, bytesPerMs = 8) {
+  const list = (segs || []).filter(Boolean);
+  if (!list.length) return [];
+  const spanMs = (s) => Math.max(0, Math.round((Number(s.bytes) || 0) / bytesPerMs));
+  const mt = (s) => (Number.isFinite(s.mtimeMs) ? s.mtimeMs : 0);
+  const ordered = [...list].sort((a, b) => mt(a) - mt(b) || (a.n || 0) - (b.n || 0));
+  const clusters = [];
+  let cur = null;
+  for (const s of ordered) {
+    const span = spanMs(s);
+    const tol = Math.max(1000, 0.25 * Math.min(span, cur ? cur.minSpan : span));
+    if (cur && mt(s) - cur.lastMtime <= tol) {
+      cur.members.push(s);
+      cur.lastMtime = Math.max(cur.lastMtime, mt(s));
+      cur.minSpan = Math.min(cur.minSpan, span);
+    } else {
+      cur = { lastMtime: mt(s), minSpan: span, members: [s] };
+      clusters.push(cur);
+    }
+  }
+  let epoch = 0;
+  const out = [];
+  for (const c of clusters) {
+    for (const m of c.members) m.epochMs = epoch;
+    out.push(...c.members.sort((a, b) => (a.n || 0) - (b.n || 0)));
+    epoch += Math.round(Math.max(...c.members.map((m) => Number(m.bytes) || 0)) / bytesPerMs);
+  }
+  return out;
+}
+
 // Оффсеты всех EBML-заголовков в буфер. >1 = в одном файле склеены
 // несколько MediaRecorder-потоков (шва без шклы, декодер теряет чтение
 // за первым потоком — pattern job 16). Файл такого вида режем по

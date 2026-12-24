@@ -147,6 +147,24 @@ def test_validate_decision_trusted_fill_value_overrides_model():
             join_input, goal="join_meeting")
 
 
+def test_validate_decision_fill_requires_trusted_value():
+    """Аудит 12.2026: без доверенного значения от вызывающей стороны fill
+    отклоняется — значение, авторство которого модель, недоверенный ввод
+    (инъекция из страницы/стенограммы могла бы подставить строку)."""
+    cands = ui_ai.normalize_candidates([
+        {"id": 1, "tag": "input", "type": "text", "role": "textbox"},
+    ])
+    with pytest.raises(LLMError):
+        ui_ai.validate_decision(
+            {"action": "fill", "candidate_id": 1, "value": "Hacked"},
+            cands, goal="fill_name")
+    # пустое trusted-значение не спасает: нужен непустой value вызова
+    with pytest.raises(LLMError):
+        ui_ai.validate_decision(
+            {"action": "fill", "candidate_id": 1, "value": "Hacked"},
+            cands, goal="fill_name", trusted_value="   ")
+
+
 def test_decide_disabled_and_llm_not_configured(monkeypatch):
     monkeypatch.setenv("UI_AI_FALLBACK", "0")
     r = ui_ai.decide_ui_action("prejoin", "join_meeting",
@@ -316,6 +334,26 @@ def test_observe_prejoin_blocker_and_skipped(llm_env, monkeypatch):
     r2 = ui_ai.observe_ui_screen("joined", [])
     assert r2["ok"] is True and r2["skipped"] is True
     assert r2["reason"] == "ui_ai_verify_disabled"
+
+
+def test_observe_prejoin_unknown_fail_closed(llm_env, monkeypatch):
+    """Аудит 12.2026: prejoin fail-closed, как joined — self-reported
+    ok=True при state=unknown больше не проходит."""
+    monkeypatch.setattr(
+        lc.httpx, "post",
+        lambda *a, **k: FakeResp(content='{"ok":true,"state":"unknown",'
+                                         '"confidence":0.9}'))
+    r = ui_ai.observe_ui_screen(
+        "prejoin", [{"mime": "image/png", "b64": "AAAA"}])
+    assert r["ok"] is False and r["state"] == "unknown"
+
+    # штатный pre-join по-прежнему подтверждается
+    monkeypatch.setattr(
+        lc.httpx, "post",
+        lambda *a, **k: FakeResp(content='{"ok":true,"state":"prejoin"}'))
+    r2 = ui_ai.observe_ui_screen(
+        "prejoin", [{"mime": "image/png", "b64": "AAAA"}])
+    assert r2["ok"] is True and r2["state"] == "prejoin"
 
 
 def test_observe_skips_without_image_or_vision(llm_env, monkeypatch):

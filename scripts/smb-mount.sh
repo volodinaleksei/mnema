@@ -55,6 +55,29 @@ read -r -p "Выполнить mkdir + mount -a сейчас? [y/N] " ans
 if [[ "${ans,,}" == "y" ]]; then
   mkdir -p "$MOUNT_POINT"
   mount -a
+  # Аудит 12.2026: без проверки mountpoint маркер .mnema-export ложно
+  # подтверждал бы «шара смонтирована», даже если fstab не отредактирован
+  # (mount -a no-op) и точка монтирования осталась обычным локальным
+  # каталогом — retention тогда удалял бы исходники, «выгруженные» на диск.
+  if ! mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
+    echo "ОШИБКА: $MOUNT_POINT НЕ является точкой монтирования — fstab не" >&2
+    echo "отредактирован или mount -a не примонтировал запись). Маркер" >&2
+    echo ".mnema-export не создаю: retention должен остаться fail-closed." >&2
+    echo "Добавьте строку в /etc/fstab и выполните: sudo mount $MOUNT_POINT" >&2
+    exit 1
+  fi
+  # fstype cifs: findmnt есть в util-linux (обычно на хосте); если его нет —
+  # пропускаем проверку типа (mountpoint уже исключил локальный каталог).
+  if command -v findmnt >/dev/null 2>&1; then
+    FSTYPE="$(findmnt -n -o FSTYPE --mount-point "$MOUNT_POINT" 2>/dev/null || true)"
+    if [[ -n "$FSTYPE" && "$FSTYPE" != "cifs" ]]; then
+      echo "ОШИБКА: $MOUNT_POINT смонтирована как '$FSTYPE', а не cifs —" >&2
+      echo "маркер .mnema-export не создаю (fail-closed retention)." >&2
+      exit 1
+    fi
+  else
+    echo "ВНИМАНИЕ: findmnt не найден — тип ФС не проверен (только mountpoint)" >&2
+  fi
   TEST_FILE="$MOUNT_POINT/.mnema-write-test.$$"
   MARKER="$MOUNT_POINT/.mnema-export"
   if command -v setpriv >/dev/null 2>&1; then

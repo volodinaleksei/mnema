@@ -301,6 +301,36 @@ def _cluster_embedding_for(s, job_id: int, cluster_label: str) -> list[float] | 
         return None
 
 
+def answered_cluster_name(s, review) -> str | None:
+    """Имя, назначенное кластеру оператором: профиль реестра (выбран по id
+    или создан ответом) либо имя гостя, сохранённое в answered_name."""
+    if review.candidate_profile_id:
+        profile = s.get(VoiceProfile, review.candidate_profile_id)
+        if profile is not None and profile.employee_name:
+            return profile.employee_name
+    return review.answered_name or None
+
+
+def apply_cluster_name(s, job_id: int, cluster: str, name: str | None) -> None:
+    """Перемечает сегменты кластера именем ответа оператора. multi_voice
+    (два голоса в фрагменте) имени не получает — в нём второй человек, его
+    фразы не должны писаться под подтверждённым именем; voice_mix/voice_skip
+    (оператор сказал «микс» или «пропустить») — тоже без имени, снято с review."""
+    for seg in s.scalars(select(Segment).where(
+            Segment.job_id == job_id, Segment.speaker_id == cluster)).all():
+        if seg.speaker_source in ("voice_mix", "voice_skip"):
+            seg.needs_review = False
+            seg.speaker_name = None  # под миксом два человека — имя не держим
+            continue
+        if seg.speaker_source == "multi_voice":
+            seg.needs_review = True
+            continue
+        if name:
+            seg.speaker_name = name
+            seg.speaker_source = "voiceprint"
+        seg.needs_review = False
+
+
 def apply_review_answer(rid: int, employee_id: int | None, employee_name: str | None,
                         create_new: bool, answered_by: str) -> str | None:
     """Ответ применяется ко всему кластеру + доклеивает профиль."""
@@ -353,25 +383,14 @@ def apply_review_answer(rid: int, employee_id: int | None, employee_name: str | 
             r.similarity = None
         name = clip_str(name, SPEAKER_NAME_MAX, field="segment.speaker_name")
         r.status = "confirmed"
+        r.answered_name = name or None
         r.answered_by = answered_by
         r.answered_ts = dt.datetime.now(dt.timezone.utc)
         # перемечать сегменты кластера; multi_voice (два голоса в фрагменте)
         # имени не присваивается — в фрагменте второй человек, его фразы не
         # должны писаться под подтверждённым именем (как и в _run_speaker);
         # voice_mix (оператор подтвердил микс) — то же, но снято с review
-        for seg in s.scalars(select(Segment).where(
-                Segment.job_id == job_id, Segment.speaker_id == cluster)).all():
-            if seg.speaker_source in ("voice_mix", "voice_skip"):
-                seg.needs_review = False
-                seg.speaker_name = None  # под миксом два человека — имя не держим
-                continue
-            if seg.speaker_source == "multi_voice":
-                seg.needs_review = True
-                continue
-            if name:
-                seg.speaker_name = name
-                seg.speaker_source = "voiceprint"
-            seg.needs_review = False
+        apply_cluster_name(s, job_id, cluster, name)
         # update match_stats
         if r.candidate_profile_id:
             v = s.get(VoiceProfile, r.candidate_profile_id)

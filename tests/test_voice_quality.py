@@ -592,6 +592,74 @@ def test_operator_locked_cluster_not_renamed_by_rematch(db, monkeypatch):
         assert rr.candidate_profile_id == human
 
 
+def test_reprocess_restores_locked_profile_name(db, monkeypatch):
+    """Переработка (run_prep пересоздаёт сегменты) не должна терять имя,
+    подтверждённое оператором: run_speaker восстанавливает его из профиля."""
+    pid = _mkprofile("Operator V.V.")
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, ReviewRequest, Segment
+    with get_session() as s:
+        s.add(Job(id=22, topic="t", status="processing", source="upload"))
+        s.add(Segment(job_id=22, speaker_id="S0", diar_label="S0", t_start=0,
+                      t_end=5, text="x", speaker_name=None,
+                      speaker_source="unresolved", needs_review=False))
+        s.add(ReviewRequest(job_id=22, cluster_label="S0",
+                            candidate_profile_id=pid, status="confirmed",
+                            answered_by="web"))
+        s.commit()
+    _speaker_cluster_env(monkeypatch, "auto", pid, 0.95)
+    from mnema.worker.tasks import _run_speaker
+    _run_speaker(22)
+    with get_session() as s:
+        seg = s.scalars(select(Segment).where(Segment.job_id == 22)).first()
+        assert seg.speaker_name == "Operator V.V."
+        assert seg.speaker_source == "voiceprint"
+
+
+def test_reprocess_restores_locked_guest_name(db, monkeypatch):
+    """Гостевой ответ (без профиля) тоже переживает переработку: имя берётся
+    из сохранённого answered_name."""
+    pid = _mkprofile("Avtomat G.G.")
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, ReviewRequest, Segment
+    with get_session() as s:
+        s.add(Job(id=23, topic="t", status="processing", source="upload"))
+        s.add(Segment(job_id=23, speaker_id="S0", diar_label="S0", t_start=0,
+                      t_end=5, text="x", speaker_name=None,
+                      speaker_source="unresolved", needs_review=False))
+        s.add(ReviewRequest(job_id=23, cluster_label="S0",
+                            candidate_profile_id=None, similarity=None,
+                            answered_name="Гость", status="confirmed",
+                            answered_by="web"))
+        s.commit()
+    _speaker_cluster_env(monkeypatch, "auto", pid, 0.95)
+    from mnema.worker.tasks import _run_speaker
+    _run_speaker(23)
+    with get_session() as s:
+        seg = s.scalars(select(Segment).where(Segment.job_id == 23)).first()
+        assert seg.speaker_name == "Гость"
+
+
+def test_apply_review_answer_persists_answered_name(db):
+    """apply_review_answer сохраняет имя ответа в review — источник для
+    восстановления имени подтверждённого кластера после переработки."""
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, ReviewRequest, Segment
+    from mnema.core.speaker import apply_review_answer
+    with get_session() as s:
+        s.add(Job(id=32, topic="t", status="awaiting_review", source="upload"))
+        rv = ReviewRequest(job_id=32, cluster_label="S0", status="pending")
+        s.add(rv)
+        s.add(Segment(job_id=32, speaker_id="S0", diar_label="S0", t_start=0,
+                      t_end=5, text="x", speaker_source="unresolved",
+                      needs_review=True))
+        s.commit()
+        rid = rv.id
+    apply_review_answer(rid, None, "Гость", False, "web")
+    with get_session() as s:
+        assert s.get(ReviewRequest, rid).answered_name == "Гость"
+
+
 # ---- V2: max-cosine по ref-эталонам --------------------------------------------
 def test_profile_similarity_uses_max_over_refs():
     import math as _m

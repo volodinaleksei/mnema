@@ -204,6 +204,10 @@ class ReviewRequest(Base):
     candidate_profile_id: Mapped[int | None] = mapped_column(
         ForeignKey("voice_profiles.id"), nullable=True)
     similarity: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # имя, назначенное оператором (в т.ч. гостю без профиля): переживает
+    # пересоздание сегментов при переработке встречи (run_prep), иначе
+    # подтверждённый человеком кластер оставался бы после rerun безымянным
+    answered_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="pending")
     answered_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     answered_ts: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

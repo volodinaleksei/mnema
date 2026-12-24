@@ -23,7 +23,8 @@ from .embedding import cluster_embedding
 from .log_setup import setup_logging
 from .models import Job, ReviewRequest, Segment, SessionEvent, VoiceProfile
 from .paths import job_paths
-from .speaker import (compute_embedding_for_file, cosine, match_cluster)
+from .speaker import (answered_cluster_name, apply_cluster_name,
+                      compute_embedding_for_file, cosine, match_cluster)
 from .vad import extract_wav_slice
 
 log = setup_logging("speaker")
@@ -249,9 +250,15 @@ def run_speaker(job_id: int) -> None:
                     verdict = "unresolved"
             if operator_locked:
                 locked_labels.add(label)
+                # ответ человека вернее любого нового вердикта; на
+                # пересозданных run_prep сегментах имя из ответа
+                # восстанавливаем (иначе после переработки встречи
+                # подтверждённый кластер снова становился безымянным)
+                apply_cluster_name(s, job_id, label,
+                                   answered_cluster_name(s, existing))
+                s.commit()
+                continue
             for seg in cl:
-                if operator_locked:
-                    continue  # ответ человека вернее любого нового вердикта
                 if seg.speaker_source in ("voice_mix", "voice_skip"):
                     # оператор сказал: микс двух голосов или пропускаем —
                     # имя не присваиваем, в embedding не берём,

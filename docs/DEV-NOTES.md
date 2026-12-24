@@ -760,6 +760,16 @@ split по расписанию. Два края, закрытых правко�
   отфильтровывался, эмбеддинга кластера не существовало вовсе — голос было
   невозможно опознать никогда. Вклад фрагментов в центроид взвешен по
   длительности, поэтому мелкие куски не портят эталон целых кластеров.
+- **Ответ оператора переживает переработку встречи.** `run_prep` пересоздаёт
+  сегменты с нуля, а `run_speaker` для замоченных ответом человека кластеров
+  (`operator_locked`) пропускал их — после повторного прогона подтверждённые
+  имена (напр. у job 88: SPEAKER_01/04/02) терялись. В `review_requests`
+  добавлен `answered_name` (миграция `a7d2e4f81c39`), `apply_review_answer`
+  его пишет; `run_speaker` восстанавливает имя из профиля (`candidate_profile_id`)
+  или из `answered_name` (гостевой ответ, в т.ч. `-p`/`-x`-фрагменты) через
+  `apply_cluster_name`. `multi_voice`/`voice_mix`/`voice_skip` имя по-прежнему
+  не получают. Тесты: `test_voice_quality.py::test_reprocess_restores_locked_*`,
+  `test_apply_review_answer_persists_answered_name`.
 - **Категории писем о сбоях.** `FAIL_CATEGORIES`/`FAIL_CATEGORY` в
   `email_render`: join/lost/processing/upload/silent; `upload_failed` —
   отдельная категория «Ошибка загрузки архивной записи». `run_prep` без аудио

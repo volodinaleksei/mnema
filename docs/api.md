@@ -378,6 +378,26 @@ ROOM_HOLD_LOOKAHEAD_MIN` (событие `room_busy_retry`); ошибки рел
 `LAUNCH_MAX_LATE_MIN` (они остаются `failed(room_busy)` для split'а, без
 лишнего перехода в `launch_missed`).
 
+Причины сбоя (`fail_reason`) локализованы: письмо и панель показывают
+русский текст (`reason_ru`) и рекомендацию (`action_ru`), сырой код —
+в скобках для диагностики. Тема, заголовок и вводный абзац письма
+выбираются по категории кода, а не единым «не удалось подключиться»:
+сбои входа (`zoom_requires_rtms`, `auth_session_missing`,
+`waiting_room_stuck`, `not_started`, `wrong_password`, `launch_failed`,
+`launch_timeout`, `launch_missed`, `timeout`, `room_busy` и т.п.) —
+«Не удалось подключиться»; потеря записи (`recording_lost`, `page_crash`,
+`no_output`, `salvage_error`) — «Запись потеряна»; сбои
+обработки уже записанной встречи (`asr_error`, `speaker_error`,
+`split_error`, `llm_invalid_json`, `stalled_processing`, `processing_error`)
+— «Ошибка обработки записанного совещания»; полная тишина (`silent_meeting`)
+— «В совещании никто не говорил».
+
+Worker больше не угадывает причину по подстрокам текста исключения: каждая
+известная точка подъёма несёт код явно (`TaskFailure`; `processing_error` —
+лишь код ветки-фолбэка). Тишина в совещании: VAD даёт 0 сегментов на
+непустом аудио → `failed(silent_meeting)`; непустая запись есть, а ASR не
+выдал ни одной реплики → `failed(asr_error)`.
+
 ### `POST /api/jobs/{jid}/finished`
 
 Сообщение web-bot о завершении записи. Тело:

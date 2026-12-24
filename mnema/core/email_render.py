@@ -250,8 +250,11 @@ _GENERIC_TXT = """{{ title }}
 
 
 def _nl2br(value) -> Markup:
+    # str(escape(...)) — уже экранированный ТЕКСТ обычным str: Markup.replace
+    # экранирует свои аргументы, из-за чего вставляемый "<br>" превращался бы
+    # в &lt;br&gt; и письмо показывало тег буквально (баг рассылки 12.2026)
     from markupsafe import escape
-    return Markup(escape(str(value)).replace("\n", "<br>"))
+    return Markup(str(escape(str(value))).replace("\n", "<br>"))
 
 
 _env = Environment(

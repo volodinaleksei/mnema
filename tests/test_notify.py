@@ -314,6 +314,21 @@ def test_render_escapes_html_injection(env_base, session):
     assert "&lt;script&gt;" in html
 
 
+def test_nl2br_renders_real_breaks_not_literal_tag():
+    from mnema.core.email_render import render_email
+    _, html, _ = render_email(_RenderN("alert", {
+        "message": "Встреча: В\nОжидают уточнения кластеров: 2",
+        "topic": "В", "job_id": 88}))
+    assert "В<br>Ожидают уточнения кластеров: 2" in html
+    assert "&lt;br&gt;" not in html
+
+
+def test_nl2br_keeps_escaping_of_value():
+    from mnema.core.email_render import render_email
+    _, html, _ = render_email(_RenderN("alert", {"message": "a <b>\nc"}))
+    assert "a &lt;b&gt;<br>c" in html
+
+
 def test_render_every_kind_has_russian_fields():
     from mnema.core.email_render import render_email
 

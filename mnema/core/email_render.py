@@ -20,6 +20,53 @@ FOOTER = "Автоматическое уведомление системы Mne
 #: http(s)-адрес в тексте письма -> ссылка (Outlook plain-URL не линкует)
 _URL_RE = re.compile(r"https?://[^\s<>\"']+")
 
+#: Категории сбоев: у прежнего единственного шаблона («не удалось
+#: подключиться — запись не началась») вводный абзац врал для сбоев
+#: обработки УЖЕ записанной встречи (job 86). Заголовок/вступление/цвет
+#: выбираются по категории fail_reason.
+FAIL_CATEGORIES = {
+    "join": {
+        "color": "#c0392b",
+        "subject": "Не удалось подключиться",
+        "title": "Не удалось подключиться к совещанию",
+        "intro": "Mnema не смогла подключиться к совещанию — запись не началась.",
+    },
+    "lost": {
+        "color": "#c0392b",
+        "subject": "Запись потеряна",
+        "title": "Аудиозапись совещания потеряна",
+        "intro": "Совещание началось, но аудио записи не дошло до обработки — "
+                 "протокол не сформирован.",
+    },
+    "processing": {
+        "color": "#c0392b",
+        "subject": "Не удалось обработать запись",
+        "title": "Ошибка обработки записанного совещания",
+        "intro": "Mnema записала совещание, но не смогла его обработать — "
+                 "протокол не сформирован.",
+    },
+    "silent": {
+        "color": "#e67e22",
+        "subject": "Совещание без речи",
+        "title": "В совещании никто не говорил",
+        "intro": "Mnema записала совещание, но ни одной реплики не распознано "
+                 "— встреча прошла молча.",
+    },
+}
+
+#: fail_reason -> категория; неизвестный код = join (запись не начиналась)
+FAIL_CATEGORY = {
+    "silent_meeting": "silent",
+    "recording_lost": "lost", "page_crash": "lost", "no_output": "lost",
+    "salvage_error": "lost",
+    "asr_error": "processing", "speaker_error": "processing",
+    "split_error": "processing", "llm_invalid_json": "processing",
+    "stalled_processing": "processing", "processing_error": "processing",
+    "upload_failed": "processing",
+}
+
+#: Известные коды fail_reason -> русская причина (сырой код в письме/панели
+#: показывать нельзя — job 86 показывал «processing_error (processing_error)»).
 FAIL_REASON_RU = {
     "zoom_requires_rtms": "Хозяин встречи разрешает вход только из приложения "
                           "(вход из браузера заблокирован)",
@@ -33,17 +80,34 @@ FAIL_REASON_RU = {
     "launch_failed": "Не удалось подтвердить запуск: API не принял статус "
                      "launching за отведённое окно повторов (web-bot не "
                      "начал запись, чтобы не писать вслепую)",
+    "launch_timeout": "Вход в Zoom не подтвердился за отведённое окно "
+                      "повторов",
+    "launch_missed": "Встреча не запущена: время старта вышло, пока сервис "
+                     "был недоступен",
     "timeout": "Тайм-аут входа / недоступность Zoom",
     "cancelled": "Запись остановлена вручную",
+    "silent_meeting": "В совещании не прозвучало ни одной реплики — полная "
+                      "тишина",
+    "asr_error": "ASR не расшифровал речь: стенограмма пуста или недоступна",
+    "speaker_error": "Не удалось определить говорящих (диаризация)",
+    "split_error": "Не удалось разделить запись на отдельные встречи",
+    "processing_error": "Внутренняя ошибка обработки — детали в журнале "
+                        "задачи",
     "llm_invalid_json": "LLM вернул некорректный JSON протокола",
     "recording_lost": "Аудиозапись потеряна: на диске нет ни сырых сегментов, "
                       "ни финального файла (web-bot не успел записать)",
+    "no_output": "Итоговый аудиофайл не собран: запись пуста или повреждена",
+    "salvage_error": "Не удалось восстановить запись из сырых сегментов",
     "room_busy": "Комната занята: в этом же Zoom-ID уже идёт запись другой "
                  "встречи (второй агент в созвон не заходит)",
     "stalled_processing": "Обработка встречи зависла и не завершилась "
                           "за отведённое время",
     "llm_screen_mismatch": "LLM/VLM не подтвердил по скриншоту окно "
                            "идущей встречи Zoom после входа",
+    "profile_copy_failed": "Не удалось подготовить профиль браузера web-bot",
+    "meta_unavailable": "Мета встречи недоступна: web-bot не получил данные "
+                        "встречи из API",
+    "upload_failed": "Файл архивной записи не принят (загрузка не удалась)",
 }
 
 RECOMMENDED_ACTION = {
@@ -59,16 +123,51 @@ RECOMMENDED_ACTION = {
     "page_crash": "проверьте логи контейнера web-bot",
     "launch_failed": "проверьте доступность api (рестарт/перегрузка/прокси), "
                      "затем перезапустите запись встречи из панели",
+    "launch_timeout": "проверьте ссылку встречи и доступность Zoom, затем "
+                      "перезапустите запись",
+    "launch_missed": "перезапустите запись вручную, если совещание ещё идёт",
     "timeout": "проверьте сетевую доступность Zoom",
-    "room_busy": "предыдущая запись в этой комнате ещё идёт (бот ждёт тишину). "
-                 "Дождитесь её завершения и перезапустите встречу, либо "
-                 "завершите предыдущую вручную, если созвон на самом деле кончился",
+    "silent_meeting": "проверьте, проводилось ли совещание и включены ли "
+                      "микрофоны участников — записывать было нечего",
+    "asr_error": "проверьте доступность ASR-сервиса (ASR_BASE_URL) и "
+                 "перезапустите обработку задачи",
+    "speaker_error": "перезапустите обработку встречи; если повторяется — "
+                     "смотрите логи worker (диаризация/pyannote)",
+    "split_error": "разметьте границу встреч вручную или перезапустите "
+                   "обработку",
+    "processing_error": "смотрите журнал задачи в панели Mnema; при "
+                        "необходимости перезапустите обработку",
+    "recording_lost": "проверьте логи web-bot и доступность Zoom; если "
+                      "совещание ещё идёт — перезапустите запись вручную",
+    "llm_invalid_json": "перезапустите обработку; если повторяется — проверьте "
+                        "LLM-сервис",
     "stalled_processing": "повторите обработку встречи (перезапуск задачи) — "
                           "если повторяется, проверьте доступность ASR/LLM-сервисов",
     "llm_screen_mismatch": "Проверьте настройки UI_AI/LLM/vision и логи "
                            "web-bot; при нестабильной проверке отключите "
                            "UI_AI_VERIFY или включите только проверенный VLM",
+    "room_busy": "предыдущая запись в этой комнате ещё идёт (бот ждёт тишину). "
+                 "Дождитесь её завершения и перезапустите встречу, либо "
+                 "завершите предыдущую вручную, если созвон на самом деле кончился",
+    "no_output": "проверьте логи web-bot: аудио не было записано",
+    "salvage_error": "проверьте логи web-bot; при живой встрече перезапустите "
+                     "запись вручную",
+    "profile_copy_failed": "проверьте каталог профилей Zoom, права на volume "
+                           "и логи web-bot",
+    "meta_unavailable": "проверьте доступность API из web-bot (API_URL) и "
+                        "перезапустите встречу",
+    "upload_failed": "перезалейте файл записи",
 }
+
+
+def failure_category(code: str | None) -> str:
+    """Категория сбоя по коду причины; неизвестный код — join."""
+    return FAIL_CATEGORY.get(code or "", "join")
+
+
+def failure_copy(code: str | None) -> dict:
+    """Цвет/заголовок/вступление/тема для карточки сбоя."""
+    return FAIL_CATEGORIES[failure_category(code)]
 
 _MACROS = """
 {% macro page(color, title) -%}
@@ -134,8 +233,8 @@ _MACROS = """
 
 _JOB_FAILED_HTML = """
 {% from "_macros.html" import page, fields, button_row %}
-{% call page('#c0392b', 'Не удалось подключиться к совещанию') %}
-<p style="margin:0 0 14px;">Mnema не смогла подключиться к совещанию — запись не началась.</p>
+{% call page(color, title) %}
+<p style="margin:0 0 14px;">{{ intro }}</p>
 {{ fields(rows) }}
 <div style="margin-top:18px;background-color:#fdf3f2;border:1px solid #f0c8c4;border-radius:6px;padding:12px 14px;color:#2c3e50;">
 <span style="color:#c0392b;font-weight:bold;">Рекомендуемое действие:</span> {{ action }}
@@ -153,7 +252,7 @@ _JOB_FAILED_HTML = """
 {% endcall %}
 """
 
-_JOB_FAILED_TXT = """Mnema: не удалось подключиться к совещанию.
+_JOB_FAILED_TXT = """Mnema: {{ title }}.
 
 Встреча: {{ topic }}
 meeting_id: {{ meeting_id }}
@@ -364,6 +463,7 @@ def render_email(n) -> tuple[str, str, str]:
     try:
         if kind == "job_failed" and data:
             code = data.get("fail_reason") or ""
+            copy = failure_copy(code)
             ctx = dict(
                 topic=_topic(data),
                 meeting_id=data.get("meeting_id") or "—",
@@ -376,6 +476,9 @@ def render_email(n) -> tuple[str, str, str]:
                 job_url=data.get("job_url") or "",
                 vnc_url=data.get("vnc_url") or "",
                 screenshot_ok=screenshot_exists(n),
+                color=copy["color"],
+                title=copy["title"],
+                intro=copy["intro"],
             )
             html = _env.get_template("job_failed.html").render(
                 rows=[
@@ -387,7 +490,8 @@ def render_email(n) -> tuple[str, str, str]:
                 ],
                 action=ctx["action"], job_url=ctx["job_url"],
                 vnc_url=ctx["vnc_url"],
-                screenshot_ok=ctx["screenshot_ok"])
+                screenshot_ok=ctx["screenshot_ok"],
+                color=ctx["color"], title=ctx["title"], intro=ctx["intro"])
             text = _env.get_template("job_failed.txt").render(**ctx)
             return subject, html, text
         if kind == "protocol_ready":

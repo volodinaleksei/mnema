@@ -31,9 +31,10 @@ def _mkjob():
 
 
 def test_asr_empty_result_raises():
-    from mnema.worker.tasks import _ensure_asr_text
-    with pytest.raises(RuntimeError, match="не распознал"):
+    from mnema.worker.tasks import TaskFailure, _ensure_asr_text
+    with pytest.raises(TaskFailure, match="не распознал") as e:
         _ensure_asr_text([{"text": ""}, {"text": "  "}])
+    assert e.value.code == "asr_error"
 
 
 def test_asr_nonempty_result_is_ok():
@@ -51,10 +52,11 @@ def test_faster_whisper_unavailable_raises(monkeypatch, tmp_path):
 
 
 def test_prep_without_audio_raises(db):
-    from mnema.worker.tasks import run_prep
+    from mnema.worker.tasks import TaskFailure, run_prep
     jid = _mkjob()
-    with pytest.raises(RuntimeError, match="аудио"):
+    with pytest.raises(TaskFailure, match="аудио") as e:
         run_prep(jid)
+    assert e.value.code == "recording_lost"
 
 
 def test_prep_clears_stale_pipeline_events(db, monkeypatch):
@@ -88,6 +90,8 @@ def test_prep_clears_stale_pipeline_events(db, monkeypatch):
 
 
 def test_prep_zero_vad_segments_raises(db, monkeypatch):
+    """Тишина в совещании: 0 сегментов VAD на непустом аудио — причина
+    silent_meeting (job 86), а не безликий processing_error."""
     from mnema.core import vad
     from mnema.worker import tasks
     jid = _mkjob()
@@ -95,8 +99,9 @@ def test_prep_zero_vad_segments_raises(db, monkeypatch):
     job_dir.mkdir(parents=True)
     (job_dir / "meeting.wav").write_bytes(b"RIFF" + b"\0" * 100)
     monkeypatch.setattr(vad, "segment_speech", lambda wav: [])
-    with pytest.raises(RuntimeError, match="VAD"):
+    with pytest.raises(tasks.TaskFailure, match="VAD") as e:
         tasks.run_prep(jid)
+    assert e.value.code == "silent_meeting"
 
 
 def test_ensure_mp3_rebuilds_truncated_file(tmp_path, monkeypatch):

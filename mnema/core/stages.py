@@ -219,7 +219,8 @@ def build_stages(job_id: int) -> list[dict]:
                 ts = ev["ts"]
         elif st == "failed":
             ev = _pick(first, ("asr_error", "speaker_error", "structure_error",
-                               "llm_error", "split_error"))
+                               "llm_error", "split_error", "silent_meeting",
+                               "recording_lost", "processing_error"))
             if ev:
                 ts, detail = ev["ts"], (ev["detail"] or None)
         stages.append({"key": key, "title": title, "description": desc,
@@ -267,6 +268,7 @@ def _failed_stage(fail_reason: str | None, ev: dict) -> str | None:
               "llm_unavailable": "llm", "llm_error": "llm",
               "speaker_error": "speaker", "voiceprint_error": "voiceprint",
               "vad_error": "prep", "audio_error": "prep",
+              "silent_meeting": "prep",
               "upload_failed": "upload",
               "launch_failed": "recording", "join_failed": "recording",
               "wrong_password": "recording",

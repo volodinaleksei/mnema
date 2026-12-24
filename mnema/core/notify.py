@@ -32,8 +32,8 @@ from .db import get_session
 from .models import Notification
 from .tz import app_tz_label, fmt_local
 from . import vnc as vnc_svc
-from .email_render import (RECOMMENDED_ACTION, action_ru, reason_ru,
-                           render_email, subject_title)
+from .email_render import (RECOMMENDED_ACTION, action_ru, failure_copy,
+                           reason_ru, render_email, subject_title)
 
 log = logging.getLogger("mnema.notify")
 
@@ -122,8 +122,11 @@ def sanitize_subject(value: str | None, *, max_chars: int = SUBJECT_MAX_CHARS,
     return cleaned
 
 
-def job_failed_subject(topic: str) -> str:
-    return f"[Mnema] Не удалось подключиться: {topic or 'встреча без темы'}"
+def job_failed_subject(topic: str, fail_reason: str | None = None) -> str:
+    """Тема письма о сбое: короткая категория причины вместо единого
+    «не удалось подключиться» для сбоев уже состоявшейся записи."""
+    return (f"[Mnema] {failure_copy(fail_reason)['subject']}: "
+            f"{topic or 'встреча без темы'}")
 
 
 def build_job_failed_body(*, topic: str, meeting_id: str, job_id: int,
@@ -205,7 +208,7 @@ class NotifyService:
                     n = Notification(
                         kind="job_failed", dedup_key=dedup,
                         subject=sanitize_subject(
-                            f"[repeat] {job_failed_subject(topic)}"),
+                            f"[repeat] {job_failed_subject(topic, fail_reason)}"),
                         body="повтор сбоя в пределах cooldown — отнесён в digest",
                         data_json=json.dumps(data, ensure_ascii=False),
                         screenshot_path=shot,
@@ -221,7 +224,8 @@ class NotifyService:
             crit = fail_reason == "auth_session_missing"
             n = Notification(
                 kind="job_failed", dedup_key=dedup,
-                subject=sanitize_subject(job_failed_subject(topic)), body=body,
+                subject=sanitize_subject(job_failed_subject(topic, fail_reason)),
+                body=body,
                 data_json=json.dumps(data, ensure_ascii=False),
                 screenshot_path=shot,
                 to_addr=env("NOTIFY_EMAIL_TO"),

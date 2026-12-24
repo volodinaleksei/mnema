@@ -96,6 +96,48 @@ def test_subject_format():
     assert job_failed_subject("X") == "[Mnema] Не удалось подключиться: X"
 
 
+def test_subject_format_by_category():
+    """Тема отражает категорию сбоя: для уже записанной встречи — не
+    «не удалось подключиться»."""
+    assert job_failed_subject("X", "asr_error") == \
+        "[Mnema] Не удалось обработать запись: X"
+    assert job_failed_subject("X", "silent_meeting") == \
+        "[Mnema] Совещание без речи: X"
+    assert job_failed_subject("X", "recording_lost") == \
+        "[Mnema] Запись потеряна: X"
+
+
+def test_silent_meeting_email_says_silence_not_connect_failure(env_base, session):
+    """Регресс job 86: тихая встреча больше не письма «не удалось
+    подключиться — запись не началась» с сырым processing_error."""
+    ns = NotifyService(sender=lambda m: None)
+    n = ns.enqueue_job_failed(job_id=86, topic="Т", meeting_id="my/corp.vip",
+                              fail_reason="silent_meeting", attempts=0)
+    html = _walk(ns.build_message(n), "text/html")[0].get_content()
+    assert "В совещании никто не говорил" in html
+    assert "полная тишина" in html.lower()
+    assert "запись не началась" not in html
+    assert "processing_error" not in html
+
+
+def test_processing_failure_email_body_not_join_wording(env_base, session):
+    ns = NotifyService(sender=lambda m: None)
+    n = ns.enqueue_job_failed(job_id=1, topic="Т", meeting_id="111",
+                              fail_reason="asr_error", attempts=0)
+    html = _walk(ns.build_message(n), "text/html")[0].get_content()
+    assert "Ошибка обработки записанного совещания" in html
+    assert "запись не началась" not in html
+
+
+def test_every_known_fail_reason_has_ru_text_and_action():
+    """Ни один известный код не должен показываться оператору сырым."""
+    from mnema.core.email_render import (FAIL_CATEGORY, FAIL_REASON_RU,
+                                         RECOMMENDED_ACTION)
+    for code in FAIL_CATEGORY:
+        assert code in FAIL_REASON_RU, code
+        assert code in RECOMMENDED_ACTION, code
+
+
 def test_enqueue_first_is_pending(env_base, session):
     ns = NotifyService(sender=lambda m: None)
     n = ns.enqueue_job_failed(job_id=1, topic="T", meeting_id="111",

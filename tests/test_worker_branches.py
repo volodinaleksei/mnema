@@ -1,6 +1,6 @@
 """Непокрытые ветки worker-конвейера (аудит 12.2026).
 
-_classify / _fail_branch / _route_awaiting_review_if_unresolved /
+_fail_reason / _fail_branch / _route_awaiting_review_if_unresolved /
 _overlap_ratio_min из mnema/worker/tasks.py — детерминированная логика
 обработки ошибок и маршрутизации, чинится без ffmpeg/ASR.
 """
@@ -59,22 +59,20 @@ def _mk_job(status="processing") -> int:
         return j.id
 
 
-# --------------------------------------------------------------- _classify
-def test_classify_split_error():
-    from mnema.worker.tasks import _classify
-    assert _classify(Exception("split failed badly")) == "split_error"
+# --------------------------------------------------------------- _fail_reason
+def test_fail_reason_prefers_task_failure_code():
+    from mnema.worker.tasks import TaskFailure, _fail_reason
+    e = TaskFailure("silent_meeting", "VAD вернул 0 сегментов")
+    assert _fail_reason(e, "processing_error") == "silent_meeting"
 
 
-def test_classify_asr_error():
-    from mnema.worker.tasks import _classify
-    assert _classify(Exception("ASR returned garbage")) == "asr_error"
-    assert _classify(Exception("transcription offline")) == "asr_error"
-
-
-def test_classify_default_processing_error():
-    from mnema.worker.tasks import _classify
-    assert _classify(Exception("что-то ещё")) == "processing_error"
-    assert _classify(Exception("")) == "processing_error"
+def test_fail_reason_fallback_is_branch_code_not_text():
+    """Регресс job 86: причина больше не угадывается по подстрокам текста —
+    message про ASR в ветке speaker не должен менять причину на asr_error."""
+    from mnema.worker.tasks import _fail_reason
+    assert _fail_reason(Exception("ASR exploded"), "speaker_error") == "speaker_error"
+    assert _fail_reason(Exception("что-то ещё"), "processing_error") == "processing_error"
+    assert _fail_reason(Exception(""), "processing_error") == "processing_error"
 
 
 # ------------------------------------------------------------ _fail_branch
@@ -91,6 +89,19 @@ def test_fail_branch_transitions_to_failed():
         ev = s.scalars(select(SessionEvent).where(
             SessionEvent.job_id == jid)).first()
         assert ev is not None and ev.event == "asr_error"
+
+
+def test_fail_branch_task_failure_overrides_branch_code():
+    """Тишина на VAD (TaskFailure silent_meeting), поднятая из ветки с
+    fallback-кодом processing_error, обязана дать причину silent_meeting."""
+    from mnema.worker.tasks import _fail_branch, TaskFailure
+    jid = _mk_job("processing")
+    _fail_branch(jid, TaskFailure("silent_meeting", "VAD вернул 0 сегментов"),
+                 "processing_error")
+    with get_session() as s:
+        job = s.get(Job, jid)
+        assert job.status == "failed"
+        assert job.fail_reason == "silent_meeting"
 
 
 def test_fail_branch_noop_on_terminal_statuses():

@@ -32,7 +32,14 @@ from .models import Job, ReviewRequest, Segment, SessionEvent, VoiceProfile
 _SYNTH_LABEL_RE = re.compile(r"-(?:p|x)\d+$")
 
 
-def is_synth_cluster_label(label: str | None) -> bool:
+def is_fragment_cluster_label(label: str | None) -> bool:
+    """Подкластер-фрагмент (-p — фразовая резка, -x — выделение сегмента
+    оператором): не источник эталона голоса.
+
+    Не путать с `speaker_match.is_synthetic_label`: там `-p`-подкластер —
+    самостоятельный голос для маршрутизации review и tiny-skip, а `-x` к
+    синтетическим не относится; здесь же оба вида отвергаются как шумные
+    источники пересборки эталона."""
     return bool(label) and _SYNTH_LABEL_RE.search(str(label)) is not None
 
 
@@ -75,7 +82,7 @@ def profile_backfill_sources(profile_id: int, max_jobs: int = 10) -> list[tuple[
     seen: set[tuple[int, str]] = set()
     out: list[tuple[int, str]] = []
     for r in rows:
-        if is_synth_cluster_label(r.cluster_label):
+        if is_fragment_cluster_label(r.cluster_label):
             continue
         key = (r.job_id, r.cluster_label)
         if key in seen:
@@ -281,7 +288,7 @@ def profile_repair_source_keys(s, v: VoiceProfile) -> list[str]:
                             ReviewRequest.status == "confirmed",
                             ReviewRequest.answered_by != "voiceprint")).all()
     for job_id, cluster in rows:
-        if is_synth_cluster_label(cluster):
+        if is_fragment_cluster_label(cluster):
             continue
         try:
             wav = job_paths(int(job_id), ensure=False)["wav"]

@@ -777,8 +777,10 @@ def run_voice_enroll(job_id: int, cluster_label: str) -> None:
     from ..core.speaker import _embedding_backend
     if _embedding_backend() != "pyannote":
         return
-    from ..core.speaker_backfill import is_synth_cluster_label
-    if is_synth_cluster_label(cluster_label):
+    from ..core.speaker_backfill import is_fragment_cluster_label
+    if is_fragment_cluster_label(cluster_label):
+        _log_event(job_id, "voice_enroll_skipped",
+                   f"фрагмент {cluster_label}: не источник эталона")
         return
     with get_session() as s:
         r = s.scalars(select(ReviewRequest).where(

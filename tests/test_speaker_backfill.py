@@ -533,6 +533,16 @@ def test_voice_enroll_skips_synthetic_fragment(db, monkeypatch):
     run_voice_enroll(10, "SPEAKER_00-x777")
     assert not calls
     from mnema.core.db import get_session
-    from mnema.core.models import VoiceProfile
+    from mnema.core.models import SessionEvent, VoiceProfile
     with get_session() as s:
         assert s.get(VoiceProfile, pid).embedding is None
+        evs = [e.event for e in s.query(SessionEvent).filter_by(job_id=10).all()]
+    assert "voice_enroll_skipped" in evs
+
+
+def test_fragment_cluster_label_predicate():
+    from mnema.core.speaker_backfill import is_fragment_cluster_label
+    assert is_fragment_cluster_label("SPEAKER_00-x12") is True
+    assert is_fragment_cluster_label("SPEAKER_00-p1") is True
+    assert is_fragment_cluster_label("SPEAKER_00") is False
+    assert is_fragment_cluster_label(None) is False

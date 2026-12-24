@@ -21,6 +21,24 @@ from ..core.models import (AudioFile, Job, Protocol, ReviewRequest, Segment,
 log = logging.getLogger("mnema.tasks")
 
 
+class TaskFailure(RuntimeError):
+    """Сбой конвейера с явным кодом причины (fail_reason).
+
+    Прежняя классификация по подстрокам текста ошибки молча путала причины:
+    тишина на VAD («0 сегментов») становилась безликим processing_error,
+    а сбой постановки в очередь (redis) — asr_error. Теперь каждый известный
+    сайт подъёма несёт код явно; текст больше не разбирается."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _fail_reason(e: Exception, fallback: str) -> str:
+    """Причина сбоя: явный код TaskFailure, иначе код ветки (fallback)."""
+    return e.code if isinstance(e, TaskFailure) else fallback
+
+
 def _data_dir() -> Path:
     from ..core.paths import data_dir
     return data_dir()
@@ -62,7 +80,8 @@ def run_orchestrate(job_id: int) -> None:
                 # (статус-гард ветки подстрахует, если cancel не успел)
                 _cancel_rq_job(js)
             if ja is None or js is None:
-                raise RuntimeError(
+                raise TaskFailure(
+                    "processing_error",
                     "не удалось поставить asr/speaker в очередь (redis?)")
             # H3: backfill phrase_resort после ОБЕИХ веток (см. комментарий
             # в run_speaker_id); если гонки не было — no-op по wait-событию.
@@ -85,12 +104,9 @@ def run_orchestrate(job_id: int) -> None:
             run_speaker_id(job_id)
             run_join(job_id)
     except Exception as e:  # noqa: BLE001
-        from ..core.pipeline import TransitionRace, transition
-        try:
-            transition(job_id, "failed", fail_reason=_classify(e),
-                       error=str(e)[:1000], event="asr_error")
-        except (TransitionRace, ValueError):
-            pass  # ветка уже упала/статус сменился — сохраняем исходную ошибку
+        # run_prep поднимает TaskFailure с явным кодом (тишина, потеря записи);
+        # для прочего — код ветки processing_error
+        _fail_branch(job_id, e, "processing_error")
         raise
 
 
@@ -124,15 +140,18 @@ def run_prep(job_id: int) -> list[dict]:
     from ..core.vad import segment_speech
     wav = p["wav"]
     if not wav.exists() or wav.stat().st_size <= 44:
-        raise RuntimeError(
+        raise TaskFailure(
+            "recording_lost",
             f"аудио для job {job_id} отсутствует: нет ни raw, ни wav")
     raw_segs = segment_speech(wav)
     if not raw_segs:
-        # Ноль сегментов на реальном аудио — это не «пустая встреча», а
-        # сбой VAD/очень тихая запись. Иначе job дошёл бы до done с пустым
-        # протоколом, а старые сегменты были бы уже удалены.
-        raise RuntimeError(
-            f"VAD вернул 0 сегментов на непустом аудио (job {job_id})")
+        # Полная тишина: непустая запись, но VAD не нашёл ни одной реплики —
+        # совещание прошло молча (микрофоны выключены или встречи не было).
+        # Причина явная: оператор должен видеть «тишину», а не безликий
+        # processing_error (job 86).
+        raise TaskFailure(
+            "silent_meeting",
+            f"речи нет: VAD вернул 0 сегментов на непустом аудио (job {job_id})")
     with get_session() as s:
         s.query(Segment).filter(Segment.job_id == job_id).delete()
         for seg in raw_segs:
@@ -178,7 +197,9 @@ def _job_still_processing(job_id: int) -> bool:
         return job is not None and job.status == "processing"
 
 
-def _fail_branch(job_id: int, e: Exception, event: str) -> None:
+def _fail_branch(job_id: int, e: Exception, code: str) -> None:
+    """Перевод встречи в failed с явной причиной: код TaskFailure важнее кода
+    ветки (иначе тишина/потеря записи становились безликим code ветки)."""
     from ..core.pipeline import ALLOWED_TRANSITIONS, TransitionRace, transition
     from ..core.db import get_session as _gs
     with _gs() as s:
@@ -189,9 +210,10 @@ def _fail_branch(job_id: int, e: Exception, event: str) -> None:
         if job is None or job.status != "processing" \
                 or "failed" not in ALLOWED_TRANSITIONS.get(job.status, set()):
             return
+    reason = _fail_reason(e, code)
     try:
-        transition(job_id, "failed", fail_reason=_classify(e),
-                   error=str(e)[:1000], event=event)
+        transition(job_id, "failed", fail_reason=reason,
+                   error=str(e)[:1000], event=reason)
     except (TransitionRace, ValueError):
         # параллельный writer уже сменил статус — не маскируем исходную ошибку
         pass
@@ -200,7 +222,8 @@ def _fail_branch(job_id: int, e: Exception, event: str) -> None:
 def _ensure_asr_text(results: list[dict]) -> None:
     """Полностью пустой ASR-результат — сбой, а не «успешная» стенограмма."""
     if results and not any((r.get("text") or "").strip() for r in results):
-        raise RuntimeError(
+        raise TaskFailure(
+            "asr_error",
             "ASR не распознал ни одной реплики: стенограмма пуста")
 
 
@@ -242,7 +265,8 @@ def run_asr_text(job_id: int) -> None:
                 # набор сегментов изменился, пока шла транскрибация
                 # (параллельный prep/результат): zip молча обрезал бы или
                 # смешал строки — лучше уронить ветку, чем записать чужой текст
-                raise RuntimeError(
+                raise TaskFailure(
+                    "asr_error",
                     f"сегменты job {job_id} изменились во время ASR — "
                     "результат не привязывается к строкам")
             for row, txt in zip(rows, results):
@@ -447,15 +471,6 @@ def run_asr_pipeline(job_id: int) -> None:
     except Exception as e:  # noqa: BLE001
         _fail_branch(job_id, e, "asr_error")
         raise
-
-
-def _classify(e: Exception) -> str:
-    txt = str(e).lower()
-    if "split" in txt:
-        return "split_error"
-    if "asr" in txt or "transcription" in txt:
-        return "asr_error"
-    return "processing_error"
 
 
 def _maybe_drop_raw_source(job_id: int, p: dict) -> None:
@@ -714,8 +729,10 @@ def _run_split_and_structure(job_id: int) -> None:
                     # _fail_branch сам упал). Фиксируем в log.
                     log.warning("split child %s structure failed: %r", cid, ce)
     if apply_failed:
-        raise RuntimeError("split: применение границ не завершено, "
-                           "родительская стенограмма может быть неполной")
+        raise TaskFailure(
+            "split_error",
+            "split: применение границ не завершено, "
+            "родительская стенограмма может быть неполной")
     _run_structure(job_id)
 
 
@@ -750,7 +767,8 @@ def run_voice_enroll(job_id: int, cluster_label: str) -> None:
     """Реестр голоса: уточнение кластера оператором (или тайм-автом) докачивает
     профиль новым эталоном-эмбом кластера. Только в worker (есть pyannote);
     в api с backends=None выход без hash-мусора. Авто-ответы voiceprint
-    исключены, чтобы не усиливать обратную связи.
+    исключены, чтобы не усиливать обратную связи. Синтетический фрагмент
+    (`-p`/`-x`) не докачивается: кусок чужой строки — шумный эталон.
 
     Ref-set вместо EMA: каждый источник — отдельный эталон (ref_embeddings),
     матчинг идёт по max cosine; среднее embedding — продюсировано кеш.
@@ -758,6 +776,9 @@ def run_voice_enroll(job_id: int, cluster_label: str) -> None:
     settings.refresh_if_stale()
     from ..core.speaker import _embedding_backend
     if _embedding_backend() != "pyannote":
+        return
+    from ..core.speaker_backfill import is_synth_cluster_label
+    if is_synth_cluster_label(cluster_label):
         return
     with get_session() as s:
         r = s.scalars(select(ReviewRequest).where(
@@ -1084,7 +1105,9 @@ def _run_structure(job_id: int) -> None:
         if _structure_stopped(job_id, "во время LLM"):
             return  # отменённая встреча не должна получить даже transcript-only
         if not isinstance(e, LLMError):
-            transition(job_id, "failed", fail_reason="llm_invalid_json",
+            # не ошибка LLM (диск, шаблоны, сборка протокола): честный
+            # processing_error вместо вводящего в заблуждение llm_invalid_json
+            transition(job_id, "failed", fail_reason="processing_error",
                        error=str(e)[:1000], event="structure_error")
             raise
         _log_event(job_id, "llm_error", f"LLM не вернул протокол: {str(e)[:300]}")

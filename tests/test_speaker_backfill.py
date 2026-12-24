@@ -475,3 +475,64 @@ def test_api_answer_review_enqueues_voice_enroll(db, tmp_path, monkeypatch):
     assert len(enr) == 1
     assert enr[0][0] == "speaker"
     assert enr[0][2] == (915, "SPEAKER_00")
+
+
+# ---- синтетические фрагменты не дают источников эталона -----------------------
+def test_sources_skip_synthetic_fragment_labels(db):
+    """-x/-p подкластеры (фрагменты чужих строк) не источники эталона."""
+    pid = _add_profile("Скидан С.С.")
+    _add_review(10, "SPEAKER_00", pid)
+    _add_review(11, "SPEAKER_02-x123", pid)
+    _add_review(12, "SPEAKER_01-p456", pid)
+    from mnema.core.speaker_backfill import profile_backfill_sources
+    assert profile_backfill_sources(pid) == [(10, "SPEAKER_00")]
+
+
+def test_repair_source_keys_skip_synthetic(db, tmp_path):
+    """Профиль, подтверждённый только на фрагментах, — nonrepairable."""
+    from mnema.core.db import get_session
+    from mnema.core.models import VoiceProfile
+    pid = _add_profile("Ночиняев Н.Н.")
+    _add_review(10, "SPEAKER_00-x1", pid)
+    d = tmp_path / "jobs" / "10"
+    d.mkdir(parents=True)
+    (d / "meeting.wav").write_bytes(b"RIFF")
+    from mnema.core.speaker_backfill import profile_repair_source_keys
+    with get_session() as s:
+        v = s.get(VoiceProfile, pid)
+        assert profile_repair_source_keys(s, v) == []
+
+
+def test_repair_source_keys_whole_cluster_counts(db, tmp_path):
+    """Целый человеческий кластер с живым wav — валидный источник ремонта."""
+    from mnema.core.db import get_session
+    from mnema.core.models import VoiceProfile
+    pid = _add_profile("Целый Ц.Ц.")
+    _add_review(10, "SPEAKER_00", pid)
+    d = tmp_path / "jobs" / "10"
+    d.mkdir(parents=True)
+    (d / "meeting.wav").write_bytes(b"RIFF")
+    from mnema.core.speaker_backfill import profile_repair_source_keys
+    with get_session() as s:
+        v = s.get(VoiceProfile, pid)
+        assert profile_repair_source_keys(s, v) == ["job:10"]
+
+
+def test_voice_enroll_skips_synthetic_fragment(db, monkeypatch):
+    """Ответ оператора на фрагмент помечает сегменты, но эталон не двигает."""
+    monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: "pyannote")
+    calls: list = []
+
+    def _spy(job_id, cluster):
+        calls.append((job_id, cluster))
+        return [1.0, 0.0]
+    monkeypatch.setattr("mnema.core.speaker_backfill.cluster_embedding_for", _spy)
+    pid = _add_profile("Енрол Е.Е.")
+    _add_review(10, "SPEAKER_00-x777", pid)
+    from mnema.worker.tasks import run_voice_enroll
+    run_voice_enroll(10, "SPEAKER_00-x777")
+    assert not calls
+    from mnema.core.db import get_session
+    from mnema.core.models import VoiceProfile
+    with get_session() as s:
+        assert s.get(VoiceProfile, pid).embedding is None

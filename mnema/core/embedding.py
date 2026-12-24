@@ -20,11 +20,17 @@ EMBED_MAX_SEGS = 10        # лучших фрагментов на класте
 
 
 def embed_min_s() -> float:
-    """EMBED_MIN_S: минимальная длительность фрагмента для embedding (s)."""
+    """EMBED_MIN_S: минимальная длительность фрагмента для embedding (s).
+
+    Дефолт снижен 1.5 -> 0.8 (12.2026): короткие реплики-вставки («да», «ну»)
+    образуют собственные кластеры диаризации; при пороге 1.5 с весь их материал
+    отфильтровывался, эмбеддинга не было вовсе и кластер было невозможно
+    опознать никогда. Взвешивание по длительности (cluster_embedding) гасит
+    возросший шум от мелких фрагментов."""
     try:
-        return float(settings.get("EMBED_MIN_S", "1.5") or 1.5)
+        return float(settings.get("EMBED_MIN_S", "0.8") or 0.8)
     except ValueError:
-        return 1.5
+        return 0.8
 
 
 def turn_subrange(turns: list, t0: float, t1: float, label: str
@@ -78,8 +84,8 @@ def cluster_embedding(wav: Path, segs: list, turns: list | None = None
             vec = compute_embedding_for_file(Path(tf.name))
         if vec:
             # длинные чистые фрагменты дают более устойчивый эмбеддинг:
-            # вклад взвешен длительностью (короткие 1.5-с реплики не
-            # перетягивают среднее наравне с 10-с)
+            # вклад взвешен длительностью (короткие реплики не перетягивают
+            # среднее наравне с десятисекундными)
             vecs.append((vec, max(0.1, float(dur or 0.0))))
     if not vecs:
         return None

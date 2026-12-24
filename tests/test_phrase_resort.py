@@ -417,11 +417,11 @@ def test_seg_step_value_and_garbage(monkeypatch):
 def test_embed_min_s(monkeypatch):
     from mnema.worker.tasks import _embed_min_s
     monkeypatch.delenv("EMBED_MIN_S", raising=False)
-    assert _embed_min_s() == 1.5
+    assert _embed_min_s() == 0.8
     monkeypatch.setenv("EMBED_MIN_S", "1.0")
     assert _embed_min_s() == 1.0
     monkeypatch.setenv("EMBED_MIN_S", "x")
-    assert _embed_min_s() == 1.5
+    assert _embed_min_s() == 0.8
 
 
 def test_phrase_threshold_env(monkeypatch):

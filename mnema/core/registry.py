@@ -626,10 +626,10 @@ REGISTRY: tuple[Block, ...] = (
             readers="worker:speaker",
             when="мелкие обрывки не выносим на уточнение",
             if_empty="4 s (0 — выключить)"),
-        Key("EMBED_MIN_S", DEFAULTED, "1.5",
+        Key("EMBED_MIN_S", DEFAULTED, "0.8",
             readers="worker:speaker", when="минимальная длительность фрагмента для "
             "эмбеддинга кластера",
-            if_empty="1.5 s"),
+            if_empty="0.8 s"),
         Key("PHRASE_VERIFY", DEFAULTED, "1",
             readers="worker:speaker",
             when="фразы, звучащие не как говорящий кластера, переносятся в другой/подкластер",

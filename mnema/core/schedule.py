@@ -200,7 +200,10 @@ def build_view(items: list[dict], selected: dt.date,
     for d in week_dates:
         di = sorted(by_day.get(d, []), key=lambda it: (it["start_l"], it["id"]))
         grid.append({
-            "date": d, "evs": di[:cell_max],
+            "date": d,
+            # видимые чипы и спрятанные сверх cell_max («ещё N» раскрывает их
+            # на месте; href у ссылки остаётся навигацией на случай без JS)
+            "evs": di[:cell_max], "extra": di[cell_max:],
             "more": max(0, len(di) - cell_max),
             "count": len(di),
             "is_today": d == today,

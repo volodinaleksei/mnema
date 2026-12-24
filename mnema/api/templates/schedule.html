@@ -100,8 +100,16 @@
           <span class="sched-event-topic">{{ it.topic or 'Встреча #' ~ it.id }}</span>
         </a>
         {% endfor %}
+        {% for it in cell.extra %}
+        <a class="sched-event st-{{ it.status }} is-extra" href="/jobs/{{ it.id }}" style="display:none"
+           title="{{ it.topic or 'Без темы' }} · {{ it.start_l|hm }}{% if it.end_l %}–{{ it.end_l|hm }}{% endif %} · {{ status_label(it.status) }}">
+          <span class="sched-event-time">{{ it.start_l|hm }}</span>
+          <span class="sched-event-topic">{{ it.topic or 'Встреча #' ~ it.id }}</span>
+        </a>
+        {% endfor %}
         {% if cell.more %}
-        <a class="sched-more" href="/schedule?day={{ cell.date.isoformat() }}&week={{ view.week_start.isoformat() }}">ещё {{ cell.more }}</a>
+        <a class="sched-more" href="/schedule?day={{ cell.date.isoformat() }}&week={{ view.week_start.isoformat() }}"
+           title="Показать встречи за {{ sched_date(cell.date) }}">ещё {{ cell.more }}</a>
         {% endif %}
       </div>
     </div>
@@ -121,7 +129,7 @@
   // двойной клик — сброс к вписанным встречам. Подписи часов и сетка
   // перегенерируются под окно (шаг 60/30/15/10 мин по крупности).
   var tl=document.getElementById('schedTimeline');
-  if(!tl) return;
+  if(tl){
   var now=document.getElementById('schedNow'),
       scale=tl.querySelector('.sched-scale'),
       lanes=tl.querySelector('.sched-lanes');
@@ -230,6 +238,20 @@
   fitView();
   render();
   setInterval(tickNow,30000);
+  }
+
+  // «ещё N» в календаре: раскрываем спрятанные встречи прямо в ячейке;
+  // href остаётся навигацией на день на случай без JS
+  [].slice.call(document.querySelectorAll('.sched-more')).forEach(function(m){
+    m.addEventListener('click',function(ev){
+      ev.preventDefault();
+      var body=m.closest('.sched-cell-body'),
+          extras=[].slice.call(body.querySelectorAll('.sched-event.is-extra')),
+          open=m.textContent.indexOf('свернуть')===0;
+      extras.forEach(function(e){e.style.display=open?'none':'';});
+      m.textContent=open?('ещё '+extras.length):'свернуть';
+    });
+  });
 })();
 </script>
 {% endblock %}

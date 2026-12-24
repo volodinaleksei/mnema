@@ -209,6 +209,25 @@ def test_build_view_cell_max_truncates_with_more_count():
     assert len(view["day_items"]) == 5
 
 
+def test_build_view_cell_extra_holds_hidden_items():
+    items = [_item(i, dt.datetime(2026, 12, 10, 8 + i, 0)) for i in range(5)]
+    view = build_view(items, dt.date(2026, 12, 10), dt.date(2026, 12, 7),
+                      dt.date(2026, 12, 10), cell_max=3)
+    cell = view["grid"][3]
+    assert [it["id"] for it in cell["extra"]] == [3, 4]
+    # evs и extra вместе покрывают весь день без дубликатов
+    ids = {it["id"] for it in cell["evs"]} | {it["id"] for it in cell["extra"]}
+    assert ids == {0, 1, 2, 3, 4}
+
+
+def test_build_view_cell_extra_empty_when_under_limit():
+    items = [_item(1, dt.datetime(2026, 12, 10, 9, 0))]
+    view = build_view(items, dt.date(2026, 12, 10), dt.date(2026, 12, 7),
+                      dt.date(2026, 12, 10))
+    assert view["grid"][3]["extra"] == []
+    assert view["grid"][3]["more"] == 0
+
+
 def test_build_view_day_scheduled_counts_only_scheduled():
     items = [
         _item(1, dt.datetime(2026, 12, 10, 9, 0)),

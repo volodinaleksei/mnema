@@ -777,8 +777,7 @@ def run_voice_enroll(job_id: int, cluster_label: str) -> None:
     """Реестр голоса: уточнение кластера оператором (или тайм-автом) докачивает
     профиль новым эталоном-эмбом кластера. Только в worker (есть pyannote);
     в api с backends=None выход без hash-мусора. Авто-ответы voiceprint
-    исключены, чтобы не усиливать обратную связи. Синтетический фрагмент
-    (`-p`/`-x`) не докачивается: кусок чужой строки — шумный эталон.
+    исключены, чтобы не усиливать обратную связи.
 
     Ref-set вместо EMA: каждый источник — отдельный эталон (ref_embeddings),
     матчинг идёт по max cosine; среднее embedding — продюсировано кеш.
@@ -786,11 +785,6 @@ def run_voice_enroll(job_id: int, cluster_label: str) -> None:
     settings.refresh_if_stale()
     from ..core.speaker import _embedding_backend
     if _embedding_backend() != "pyannote":
-        return
-    from ..core.speaker_backfill import is_fragment_cluster_label
-    if is_fragment_cluster_label(cluster_label):
-        _log_event(job_id, "voice_enroll_skipped",
-                   f"фрагмент {cluster_label}: не источник эталона")
         return
     with get_session() as s:
         r = s.scalars(select(ReviewRequest).where(

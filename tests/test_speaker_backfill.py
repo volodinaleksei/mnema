@@ -475,51 +475,22 @@ def test_api_answer_review_enqueues_voice_enroll(db, tmp_path, monkeypatch):
     assert len(enr) == 1
     assert enr[0][0] == "speaker"
     assert enr[0][2] == (915, "SPEAKER_00")
-
-
-# ---- синтетические фрагменты не дают источников эталона -----------------------
-def test_sources_skip_synthetic_fragment_labels(db):
-    """-x/-p подкластеры (фрагменты чужих строк) не источники эталона."""
+# ---- человеческие фрагменты-кластеры остаются источниками эталона ------------
+def test_sources_keep_human_confirmed_fragment_labels(db):
+    """-x/-p подкластеры с человеческим ответом — источники эталона: на
+    коротких репликах сравнение фрагмент-против-фрагмента и работает
+    (эксперимент с их запретом обрушил опознавание ролевых обменов)."""
     pid = _add_profile("Скидан С.С.")
     _add_review(10, "SPEAKER_00", pid)
     _add_review(11, "SPEAKER_02-x123", pid)
     _add_review(12, "SPEAKER_01-p456", pid)
     from mnema.core.speaker_backfill import profile_backfill_sources
-    assert profile_backfill_sources(pid) == [(10, "SPEAKER_00")]
+    assert set(profile_backfill_sources(pid)) == {
+        (10, "SPEAKER_00"), (11, "SPEAKER_02-x123"), (12, "SPEAKER_01-p456")}
 
 
-def test_repair_source_keys_skip_synthetic(db, tmp_path):
-    """Профиль, подтверждённый только на фрагментах, — nonrepairable."""
-    from mnema.core.db import get_session
-    from mnema.core.models import VoiceProfile
-    pid = _add_profile("Ночиняев Н.Н.")
-    _add_review(10, "SPEAKER_00-x1", pid)
-    d = tmp_path / "jobs" / "10"
-    d.mkdir(parents=True)
-    (d / "meeting.wav").write_bytes(b"RIFF")
-    from mnema.core.speaker_backfill import profile_repair_source_keys
-    with get_session() as s:
-        v = s.get(VoiceProfile, pid)
-        assert profile_repair_source_keys(s, v) == []
-
-
-def test_repair_source_keys_whole_cluster_counts(db, tmp_path):
-    """Целый человеческий кластер с живым wav — валидный источник ремонта."""
-    from mnema.core.db import get_session
-    from mnema.core.models import VoiceProfile
-    pid = _add_profile("Целый Ц.Ц.")
-    _add_review(10, "SPEAKER_00", pid)
-    d = tmp_path / "jobs" / "10"
-    d.mkdir(parents=True)
-    (d / "meeting.wav").write_bytes(b"RIFF")
-    from mnema.core.speaker_backfill import profile_repair_source_keys
-    with get_session() as s:
-        v = s.get(VoiceProfile, pid)
-        assert profile_repair_source_keys(s, v) == ["job:10"]
-
-
-def test_voice_enroll_skips_synthetic_fragment(db, monkeypatch):
-    """Ответ оператора на фрагмент помечает сегменты, но эталон не двигает."""
+def test_voice_enroll_enrolls_human_confirmed_fragment(db, monkeypatch):
+    """Ответ оператора на фрагмент-кластер докачивает профиль как обычно."""
     monkeypatch.setattr("mnema.core.speaker._embedding_backend", lambda: "pyannote")
     calls: list = []
 
@@ -531,18 +502,8 @@ def test_voice_enroll_skips_synthetic_fragment(db, monkeypatch):
     _add_review(10, "SPEAKER_00-x777", pid)
     from mnema.worker.tasks import run_voice_enroll
     run_voice_enroll(10, "SPEAKER_00-x777")
-    assert not calls
+    assert calls == [(10, "SPEAKER_00-x777")]
     from mnema.core.db import get_session
-    from mnema.core.models import SessionEvent, VoiceProfile
+    from mnema.core.models import VoiceProfile
     with get_session() as s:
-        assert s.get(VoiceProfile, pid).embedding is None
-        evs = [e.event for e in s.query(SessionEvent).filter_by(job_id=10).all()]
-    assert "voice_enroll_skipped" in evs
-
-
-def test_fragment_cluster_label_predicate():
-    from mnema.core.speaker_backfill import is_fragment_cluster_label
-    assert is_fragment_cluster_label("SPEAKER_00-x12") is True
-    assert is_fragment_cluster_label("SPEAKER_00-p1") is True
-    assert is_fragment_cluster_label("SPEAKER_00") is False
-    assert is_fragment_cluster_label(None) is False
+        assert s.get(VoiceProfile, pid).embedding == [1.0, 0.0]

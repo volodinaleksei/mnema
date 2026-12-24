@@ -389,14 +389,17 @@ ROOM_HOLD_LOOKAHEAD_MIN` (событие `room_busy_retry`); ошибки рел
 `no_output`, `salvage_error`) — «Запись потеряна»; сбои
 обработки уже записанной встречи (`asr_error`, `speaker_error`,
 `split_error`, `llm_invalid_json`, `stalled_processing`, `processing_error`)
-— «Ошибка обработки записанного совещания»; полная тишина (`silent_meeting`)
-— «В совещании никто не говорил».
+— «Ошибка обработки записанного совещания»; ошибка архивной загрузки
+(`upload_failed`) — «Ошибка загрузки архивной записи»; полная тишина
+(`silent_meeting`) — «В совещании никто не говорил».
 
 Worker больше не угадывает причину по подстрокам текста исключения: каждая
 известная точка подъёма несёт код явно (`TaskFailure`; `processing_error` —
 лишь код ветки-фолбэка). Тишина в совещании: VAD даёт 0 сегментов на
 непустом аудио → `failed(silent_meeting)`; непустая запись есть, а ASR не
-выдал ни одной реплики → `failed(asr_error)`.
+выдал ни одной реплики → `failed(asr_error)`. Отсутствие аудио на prep:
+`failed(upload_failed)` для `source=upload`, `failed(recording_lost)` для
+zoom-записи.
 
 ### `POST /api/jobs/{jid}/finished`
 

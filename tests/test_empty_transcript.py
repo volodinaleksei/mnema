@@ -19,12 +19,14 @@ def db(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _mkjob():
+def _mkjob(source=None):
     from mnema.core.db import get_session
     from mnema.core.models import Job
     with get_session() as s:
         j = Job(topic="Empty", status="processing",
                 start_at=dt.datetime.now(dt.timezone.utc))
+        if source:
+            j.source = source
         s.add(j)
         s.commit()
         return j.id
@@ -57,6 +59,44 @@ def test_prep_without_audio_raises(db):
     with pytest.raises(TaskFailure, match="аудио") as e:
         run_prep(jid)
     assert e.value.code == "recording_lost"
+
+
+def test_prep_without_audio_upload_raises_upload_failed(db):
+    """Архивная загрузка без аудио: код upload_failed, а не recording_lost
+    (иначе письмо советует проверять web-bot/zoom для загруженного архива)."""
+    from mnema.worker.tasks import TaskFailure, run_prep
+    jid = _mkjob(source="upload")
+    with pytest.raises(TaskFailure, match="архивной загрузки") as e:
+        run_prep(jid)
+    assert e.value.code == "upload_failed"
+
+
+def test_prep_clears_stale_failure_events(db, monkeypatch):
+    """Повторный prep убирает события прошлого сбоя (silent_meeting и т.п.):
+    иначе stages._pick показал бы старый silent_meeting вместо нового
+    processing_error при следующей ошибке."""
+    from mnema.core import vad
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+    from mnema.worker import tasks
+    jid = _mkjob()
+    job_dir = Path(db) / "jobs" / str(jid)
+    job_dir.mkdir(parents=True)
+    (job_dir / "meeting.wav").write_bytes(b"RIFF" + b"\0" * 100)
+    with get_session() as s:
+        for ev in ("silent_meeting", "processing_error", "asr_error",
+                   "recording_lost"):
+            s.add(SessionEvent(job_id=jid, event=ev, detail="прошлый сбой"))
+        s.commit()
+    monkeypatch.setattr(vad, "segment_speech",
+                        lambda wav: [{"t_start": 0.0, "t_end": 1.0}])
+    tasks.run_prep(jid)
+    with get_session() as s:
+        evs = [e.event for e in s.query(SessionEvent).filter_by(job_id=jid).all()]
+    for stale in ("silent_meeting", "processing_error", "asr_error",
+                  "recording_lost"):
+        assert stale not in evs
+    assert "vad_done" in evs
 
 
 def test_prep_clears_stale_pipeline_events(db, monkeypatch):

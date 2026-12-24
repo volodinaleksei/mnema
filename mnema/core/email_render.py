@@ -45,6 +45,13 @@ FAIL_CATEGORIES = {
         "intro": "Mnema записала совещание, но не смогла его обработать — "
                  "протокол не сформирован.",
     },
+    "upload": {
+        "color": "#c0392b",
+        "subject": "Не удалось загрузить запись",
+        "title": "Ошибка загрузки архивной записи",
+        "intro": "Mnema не смогла принять или обработать загруженный архив — "
+                 "протокол не сформирован.",
+    },
     "silent": {
         "color": "#e67e22",
         "subject": "Совещание без речи",
@@ -62,7 +69,7 @@ FAIL_CATEGORY = {
     "asr_error": "processing", "speaker_error": "processing",
     "split_error": "processing", "llm_invalid_json": "processing",
     "stalled_processing": "processing", "processing_error": "processing",
-    "upload_failed": "processing",
+    "upload_failed": "upload",
 }
 
 #: Известные коды fail_reason -> русская причина (сырой код в письме/панели
@@ -127,6 +134,7 @@ RECOMMENDED_ACTION = {
                       "перезапустите запись",
     "launch_missed": "перезапустите запись вручную, если совещание ещё идёт",
     "timeout": "проверьте сетевую доступность Zoom",
+    "cancelled": "если встреча ещё нужна — запустите запись заново из панели",
     "silent_meeting": "проверьте, проводилось ли совещание и включены ли "
                       "микрофоны участников — записывать было нечего",
     "asr_error": "проверьте доступность ASR-сервиса (ASR_BASE_URL) и "

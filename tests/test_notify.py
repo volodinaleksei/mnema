@@ -105,6 +105,17 @@ def test_subject_format_by_category():
         "[Mnema] Совещание без речи: X"
     assert job_failed_subject("X", "recording_lost") == \
         "[Mnema] Запись потеряна: X"
+    assert job_failed_subject("X", "upload_failed") == \
+        "[Mnema] Не удалось загрузить запись: X"
+
+
+def test_upload_failed_email_says_archive_upload_not_processing(env_base, session):
+    ns = NotifyService(sender=lambda m: None)
+    n = ns.enqueue_job_failed(job_id=1, topic="Т", meeting_id="111",
+                              fail_reason="upload_failed", attempts=0)
+    html = _walk(ns.build_message(n), "text/html")[0].get_content()
+    assert "Ошибка загрузки архивной записи" in html
+    assert "Mnema записала совещание" not in html
 
 
 def test_silent_meeting_email_says_silence_not_connect_failure(env_base, session):
@@ -136,6 +147,32 @@ def test_every_known_fail_reason_has_ru_text_and_action():
     for code in FAIL_CATEGORY:
         assert code in FAIL_REASON_RU, code
         assert code in RECOMMENDED_ACTION, code
+
+
+def test_all_producer_fail_reasons_localized_and_categorized():
+    """Явный перечень кодов, которые реально ставят worker/web-bot: любой
+    новый код обязан получить русский текст, рекомендацию и категорию письма
+    (иначе он молча падал бы в join-текст «запись не началась»)."""
+    from mnema.core.email_render import (FAIL_REASON_RU, RECOMMENDED_ACTION,
+                                         failure_category)
+    producers = {
+        "zoom_requires_rtms", "auth_session_missing", "waiting_room_stuck",
+        "not_started", "wrong_password", "page_crash", "launch_failed",
+        "launch_timeout", "launch_missed", "timeout", "cancelled",
+        "silent_meeting", "asr_error", "speaker_error", "split_error",
+        "processing_error", "llm_invalid_json", "recording_lost",
+        "no_output", "salvage_error", "room_busy", "stalled_processing",
+        "llm_screen_mismatch", "profile_copy_failed", "meta_unavailable",
+        "upload_failed",
+    }
+    for code in producers:
+        assert code in FAIL_REASON_RU, code
+        assert code in RECOMMENDED_ACTION, code
+    assert failure_category("upload_failed") == "upload"
+    assert failure_category("silent_meeting") == "silent"
+    assert failure_category("recording_lost") == "lost"
+    assert failure_category("processing_error") == "processing"
+    assert failure_category("auth_session_missing") == "join"
 
 
 def test_enqueue_first_is_pending(env_base, session):

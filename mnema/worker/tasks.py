@@ -121,7 +121,11 @@ _STALE_PIPELINE_EVENTS = ("vad_start", "vad_done", "asr_start", "asr_done",
                           "diar_failed", "diar_merge", "voiceprint_start",
                           "voiceprint_done", "phrase_resort_wait",
                           "phrase_resort", "phrase_backfill_error",
-                          "phrase_backfill_enqueue_failed")
+                          "phrase_backfill_enqueue_failed",
+                          "asr_error", "speaker_error", "structure_error",
+                          "llm_error", "split_error", "silent_meeting",
+                          "recording_lost", "processing_error",
+                          "upload_failed")
 
 
 def run_prep(job_id: int) -> list[dict]:
@@ -140,9 +144,15 @@ def run_prep(job_id: int) -> list[dict]:
     from ..core.vad import segment_speech
     wav = p["wav"]
     if not wav.exists() or wav.stat().st_size <= 44:
+        with get_session() as s:
+            job = s.get(Job, job_id)
+        upload = job is not None and job.source == "upload"
         raise TaskFailure(
-            "recording_lost",
-            f"аудио для job {job_id} отсутствует: нет ни raw, ни wav")
+            "upload_failed" if upload else "recording_lost",
+            (f"аудио архивной загрузки job {job_id} отсутствует: "
+             "файл не принят или удалён"
+             if upload else
+             f"аудио для job {job_id} отсутствует: нет ни raw, ни wav"))
     raw_segs = segment_speech(wav)
     if not raw_segs:
         # Полная тишина: непустая запись, но VAD не нашёл ни одной реплики —

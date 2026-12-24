@@ -17,6 +17,9 @@ from markupsafe import Markup
 
 FOOTER = "Автоматическое уведомление системы Mnema"
 
+#: http(s)-адрес в тексте письма -> ссылка (Outlook plain-URL не линкует)
+_URL_RE = re.compile(r"https?://[^\s<>\"']+")
+
 FAIL_REASON_RU = {
     "zoom_requires_rtms": "Хозяин встречи разрешает вход только из приложения "
                           "(вход из браузера заблокирован)",
@@ -130,15 +133,17 @@ _MACROS = """
 """
 
 _JOB_FAILED_HTML = """
-{% from "_macros.html" import page, fields, button %}
+{% from "_macros.html" import page, fields, button_row %}
 {% call page('#c0392b', 'Не удалось подключиться к совещанию') %}
 <p style="margin:0 0 14px;">Mnema не смогла подключиться к совещанию — запись не началась.</p>
 {{ fields(rows) }}
 <div style="margin-top:18px;background-color:#fdf3f2;border:1px solid #f0c8c4;border-radius:6px;padding:12px 14px;color:#2c3e50;">
 <span style="color:#c0392b;font-weight:bold;">Рекомендуемое действие:</span> {{ action }}
 </div>
-{{ button('Открыть задачу', job_url) }}
-{% if vnc_url %}{{ button('Посмотреть экран совещания (noVNC)', vnc_url, '#c0392b') }}{% endif %}
+{{ button_row([
+  ('Открыть задачу', job_url, '#2e6fd8'),
+  ('Посмотреть экран совещания (noVNC)', vnc_url, '#c0392b')
+]) }}
 {% if screenshot_ok %}
 <div style="margin-top:20px;">
 <div style="color:#8a95a5;font-size:12px;margin-bottom:6px;">Скриншот страницы в момент сбоя:</div>
@@ -250,11 +255,37 @@ _GENERIC_TXT = """{{ title }}
 
 
 def _nl2br(value) -> Markup:
-    # str(escape(...)) — уже экранированный ТЕКСТ обычным str: Markup.replace
-    # экранирует свои аргументы, из-за чего вставляемый "<br>" превращался бы
-    # в &lt;br&gt; и письмо показывало тег буквально (баг рассылки 12.2026)
+    """Экранирует текст, делает http(s)-URL ссылками и \\n -> <br>.
+
+    Экранирование и разметка делаются здесь, результат помечается Markup:
+    Markup.replace экранирует свои аргументы, поэтому подмешивать теги в
+    уже-Markup было нельзя (баг рассылки 12.2026: письма показывали
+    &lt;br&gt; текстом). Хвостовая пунктуация URL остаётся текстом."""
     from markupsafe import escape
-    return Markup(str(escape(str(value))).replace("\n", "<br>"))
+    raw = str(value)
+    out: list[str] = []
+    pos = 0
+    for m in _URL_RE.finditer(raw):
+        url = m.group(0)
+        trail = ""
+        while url and url[-1] in ".,;:!?»”":
+            trail = url[-1] + trail
+            url = url[:-1]
+        esc = str(escape(url))
+        out.append(str(escape(raw[pos:m.start()])))
+        out.append(f'<a href="{esc}" style="color:#2e6fd8;'
+                   f'text-decoration:underline;">{esc}</a>')
+        if trail:
+            out.append(str(escape(trail)))
+        pos = m.end()
+    out.append(str(escape(raw[pos:])))
+    return Markup("".join(out).replace("\n", "<br>"))
+
+
+def subject_title(subject: str | None) -> str:
+    """Тема письма -> заголовок карточки: без служебных префиксов."""
+    return (str(subject or "").replace("[Mnema] ", "", 1)
+            .replace("[repeat] ", "", 1).strip())
 
 
 _env = Environment(
@@ -329,8 +360,7 @@ def render_email(n) -> tuple[str, str, str]:
     subject = getattr(n, "subject", "") or "Уведомление Mnema"
     body = getattr(n, "body", "") or ""
     data = parse_notification_data(n) or {}
-    title = (subject.replace("[Mnema] ", "", 1).replace("[repeat] ", "", 1)
-             .strip() or "Уведомление Mnema")
+    title = subject_title(subject) or "Уведомление Mnema"
     try:
         if kind == "job_failed" and data:
             code = data.get("fail_reason") or ""
@@ -424,6 +454,8 @@ def render_email(n) -> tuple[str, str, str]:
                 message=message, rows=rows, job_url=data.get("job_url") or "",
                 vnc_url=data.get("vnc_url") or "")
             text = f"{title}\n\n{message}\n"
+            if data.get("job_url"):
+                text += f"Ссылка: {data['job_url']}\n"
             if data.get("vnc_url"):
                 text += f"Экран совещания (noVNC): {data['vnc_url']}\n"
             return subject, html, text

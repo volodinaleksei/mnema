@@ -32,7 +32,8 @@ from .db import get_session
 from .models import Notification
 from .tz import app_tz_label, fmt_local
 from . import vnc as vnc_svc
-from .email_render import RECOMMENDED_ACTION, action_ru, reason_ru, render_email
+from .email_render import (RECOMMENDED_ACTION, action_ru, reason_ru,
+                           render_email, subject_title)
 
 log = logging.getLogger("mnema.notify")
 
@@ -379,7 +380,7 @@ class NotifyService:
                 return None
             items: list[dict] = []
             for r in rows:
-                items.append({"subject": r.subject,
+                items.append({"subject": subject_title(r.subject),
                               "body": (r.body or "").strip()})
                 r.status = "sent"
                 r.sent_ts = dt.datetime.now(dt.timezone.utc)

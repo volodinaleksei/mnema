@@ -329,6 +329,32 @@ def test_nl2br_keeps_escaping_of_value():
     assert "a &lt;b&gt;<br>c" in html
 
 
+def test_nl2br_linkifies_url_and_keeps_trailing_punctuation_out_of_link():
+    from mnema.core.email_render import render_email
+    _, html, _ = render_email(_RenderN("alert", {
+        "message": "См. http://h/r?a=1&b=2."}))
+    assert 'href="http://h/r?a=1&amp;b=2"' in html
+    assert ">http://h/r?a=1&amp;b=2</a>." in html
+
+
+def test_alert_text_alt_includes_job_url():
+    from mnema.core.email_render import render_email
+    _, _, text = render_email(_RenderN("alert", {
+        "message": "m", "job_url": "http://h/reviews?job_id=1"}))
+    assert "Ссылка: http://h/reviews?job_id=1" in text
+
+
+def test_digest_items_subject_without_mail_prefix(env_base, session):
+    ns = NotifyService(sender=lambda m: None)
+    for _ in range(2):
+        ns.enqueue_job_failed(job_id=1, topic="Т", meeting_id="111",
+                              fail_reason="timeout", attempts=1)
+    d = ns.build_digest()
+    html = _walk(ns.build_message(d), "text/html")[0].get_content()
+    assert "[Mnema]" not in html
+    assert "Не удалось подключиться: Т" in html
+
+
 def test_render_every_kind_has_russian_fields():
     from mnema.core.email_render import render_email
 
@@ -495,7 +521,7 @@ def test_single_button_uses_bulletproof_table():
         "topic": "T", "job_id": 1, "job_url": "http://h/jobs/1",
         "fail_reason": "timeout", "attempts": 1}))
     wrapper = html.split("Открыть задачу")[0].rsplit("<table", 1)[1]
-    assert 'bgcolor="#2e6fd8"' in wrapper and "margin-top:18px" in wrapper
+    assert 'bgcolor="#2e6fd8"' in wrapper and "margin-top:24px" in wrapper
 
 
 def test_paired_buttons_use_single_row_with_gap():
@@ -507,6 +533,10 @@ def test_paired_buttons_use_single_row_with_gap():
     _, html, _ = render_email(_RenderN("alert", {
         "message": "m", "job_url": "http://h/jobs/1",
         "vnc_url": "http://h/vnc.html"}))
+    assert 'width:12px;font-size:0;line-height:0;' in html
+    _, html, _ = render_email(_RenderN("job_failed", {
+        "job_url": "http://h/jobs/1", "vnc_url": "http://h/vnc.html",
+        "fail_reason": "timeout", "attempts": 1, "topic": "T"}))
     assert 'width:12px;font-size:0;line-height:0;' in html
 
 

@@ -195,11 +195,12 @@ def notify_review_pending(job_id: int, reminder: bool = False) -> bool:
     url = f"{ns.base_url}/reviews?job_id={job_id}"
     title = ("Напоминание: ждут уточнения голосов" if reminder
              else "Нужно уточнить голоса во встрече")
-    msg = (f"Встреча: {topic}\n"
-           f"Ожидают уточнения кластеров: {pending}.\n"
-           + (f"Дедлайн уточнений: {deadline.isoformat() if deadline else '—'}\n"
-              if reminder else "")
-           + f"Очередь уточнений: {url}")
+    # тему и ссылку не дублируем в тексте: «Встреча» и «Задача» показывает
+    # таблица полей карточки, ссылка — кнопка «Открыть задачу»
+    msg = (f"Ожидают уточнения кластеров: {pending}."
+           + (f"\nДедлайн уточнений: "
+              f"{deadline.isoformat() if deadline else '—'}"
+              if reminder else ""))
     ns.enqueue("alert", f"[Mnema] {title}: {topic}", msg,
                dedup_key=f"review:{job_id}:{event}",
                data={"message": msg, "topic": topic, "job_id": job_id,

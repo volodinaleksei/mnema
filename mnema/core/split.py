@@ -591,10 +591,10 @@ def _trim_straddlers(s, job_id: int, b: float) -> None:
 
 def _detect_with_budget(transcript: str, topic: str,
                         duration_s: float,
-                        planned: list[float] | None = None) -> list[dict]:
+                        planned: list[dict | float] | None = None) -> list[dict]:
     """Детекция границ под общим LLM-бюджетом (иначе каждое окно живёт
     отдельно и суммарно выходит за RQ-таймаут). planned — подсказка LLM
-    о плановых временах границ (уточнение по стенограмме)."""
+    о плановых встречах/временах границ (уточнение по стенограмме)."""
     from .llm_client import detect_meeting_boundaries, llm_budget
     try:
         seconds = float(settings.get("LLM_JOB_BUDGET_S", "10800") or 10800)

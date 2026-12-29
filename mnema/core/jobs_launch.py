@@ -107,27 +107,52 @@ def find_room_busy(job_id: int) -> tuple[int, str] | None:
         return None
 
 
-def _log_schedule_overlap(busy_id: int, busy_status: str, job_id: int) -> None:
-    """Событие в журнал идущей записи: по расписанию началась другая встреча
-    той же комнаты, но запись продолжается (её разделит split).
+PLANNED_SOURCES = ("mail", "planer", "ics")
 
-    Best effort: сбой записи события не должен ломать gate запуска."""
+
+def _log_schedule_overlap(busy_id: int, busy_status: str, job_id: int) -> None:
+    """Событие в журнал идущей записи: по расписанию должна была начаться
+    следующая плановая встреча той же комнаты, но запись продолжается.
+
+    Только для плановых источников (`created_by` как в planned_boundaries),
+    чтобы ручной/служебный room_busy не выдавался за границу расписания.
+    Дубли по паре (busy_id, job_id) отсекаются. Best effort: сбой записи
+    события не должен ломать gate запуска."""
     if busy_status != "recording":
         return
     try:
+        from sqlalchemy import select
         from .models import Job, SessionEvent
         from .tz import fmt_local
+        from .validation import EVENT_DETAIL_MAX, clip_str
         with get_session() as s:
             busy = s.get(Job, busy_id)
             other = s.get(Job, job_id)
             if busy is None or busy.status != "recording" or other is None:
                 return
+            if (other.created_by not in PLANNED_SOURCES
+                    or other.parent_job_id is not None
+                    or other.source == "split"):
+                return
+            if other.status != "failed" or other.fail_reason != "room_busy":
+                return
+            marker = f"встреча #{job_id} "
+            dup = s.scalars(select(SessionEvent.id).where(
+                SessionEvent.job_id == busy_id,
+                SessionEvent.event == "schedule_overlap",
+                SessionEvent.detail.contains(marker),
+            ).limit(1)).first()
+            if dup is not None:
+                return
             start = fmt_local(other.start_at, "%H:%M") if other.start_at else ""
             topic = (other.topic or "").strip()
-            detail = (f"по расписанию началась другая встреча #{job_id}"
+            detail = ("по расписанию"
+                      + (f" в {start}" if start else "")
+                      + f" должна была начаться другая встреча #{job_id}"
                       + (f" «{topic}»" if topic else "")
-                      + (f" ({start})" if start else "")
                       + " — запись продолжена")
+            detail = clip_str(detail, EVENT_DETAIL_MAX,
+                              field="session_event.detail")
             s.add(SessionEvent(job_id=busy_id, event="schedule_overlap",
                                detail=detail))
             s.commit()

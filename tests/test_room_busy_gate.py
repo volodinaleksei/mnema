@@ -25,12 +25,12 @@ def db(monkeypatch):
     return engine
 
 
-def _mk_job(mid, status, start_at=None, topic="t"):
+def _mk_job(mid, status, start_at=None, topic="t", created_by="api"):
     from mnema.core.db import get_session
     from mnema.core.models import Job
     with get_session() as s:
         j = Job(topic=topic, zoom_meeting_id=mid, status=status,
-                start_at=start_at)
+                start_at=start_at, created_by=created_by)
         s.add(j)
         s.commit()
         return j.id
@@ -122,7 +122,7 @@ def test_fail_if_room_busy_logs_overlap_on_recording_job(db, fake_redis):
     busy_id = _mk_job("111", "recording")
     new_id = _mk_job("111", "scheduled",
                      start_at=dt.datetime(2026, 12, 29, 12, 0),
-                     topic="Вторая встреча")
+                     topic="Вторая встреча", created_by="mail")
     assert jobs_launch.fail_if_room_busy(new_id) is True
     with get_session() as s:
         evs = list(s.scalars(select(SessionEvent).where(
@@ -131,7 +131,49 @@ def test_fail_if_room_busy_logs_overlap_on_recording_job(db, fake_redis):
     assert len(evs) == 1
     assert f"#{new_id}" in evs[0].detail
     assert "Вторая встреча" in evs[0].detail
+    assert "должна была начаться" in evs[0].detail
     assert "запись продолжена" in evs[0].detail
+
+
+def test_fail_if_room_busy_no_overlap_event_for_non_planned_source(db, fake_redis):
+    """Ручной/служебный room_busy не подменяется плановой границей и не
+    засоряет журнал идущей записи."""
+    from sqlalchemy import select
+    from mnema.core import jobs_launch
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+
+    busy_id = _mk_job("111", "recording")
+    new_id = _mk_job("111", "scheduled", created_by="operator")
+    assert jobs_launch.fail_if_room_busy(new_id) is True
+    with get_session() as s:
+        evs = list(s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == busy_id,
+            SessionEvent.event == "schedule_overlap")).all())
+    assert evs == []
+
+
+def test_log_schedule_overlap_dedupes_same_job_pair(db):
+    from sqlalchemy import select
+    from mnema.core import jobs_launch
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, SessionEvent
+
+    busy_id = _mk_job("111", "recording")
+    new_id = _mk_job("111", "failed",
+                     start_at=dt.datetime(2026, 12, 29, 12, 0),
+                     topic="Вторая встреча", created_by="mail")
+    with get_session() as s:
+        j = s.get(Job, new_id)
+        j.fail_reason = "room_busy"
+        s.commit()
+    jobs_launch._log_schedule_overlap(busy_id, "recording", new_id)
+    jobs_launch._log_schedule_overlap(busy_id, "recording", new_id)
+    with get_session() as s:
+        evs = list(s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == busy_id,
+            SessionEvent.event == "schedule_overlap")).all())
+    assert len(evs) == 1
 
 
 def test_fail_if_room_busy_no_overlap_event_for_launching_job(db, fake_redis):

@@ -682,7 +682,8 @@ def boundaries_windows(transcript: str, window_chars: int | None = None
 
 def detect_meeting_boundaries(transcript: str, topic: str = "",
                               duration_s: float = 0.0,
-                              planned: list[float] | None = None) -> list[dict]:
+                              planned: list[dict | float] | None = None
+                              ) -> list[dict]:
     """Одна запись -> список границ между встречами (LLM по стенограмме).
 
     Возвращает [] если границы не найдены. Каждая граница:
@@ -690,9 +691,10 @@ def detect_meeting_boundaries(transcript: str, topic: str = "",
     SPLIT_WINDOW_CHARS — скользящие окна с перекрытием, кандидаты
     мерятся по близости (<60 с — берётся с большей confidence).
 
-    planned — плановые времена границ по расписанию (сек): подсказка LLM,
-    что граница где-то рядом, но фактический момент может сдвинуться
-    (переработка/ранний конец) и его надо взять из стенограммы."""
+    planned — плановые границы по расписанию: числа (сек) или dict'ы с
+    `t`/`topic_after`. Подсказка LLM, сколько встреч и где границы; фактический
+    момент может сдвинуться (переработка/ранний конец), его надо взять из
+    стенограммы."""
     max_chars = int(settings.get("SPLIT_WINDOW_CHARS", "40000") or 40000)
     lines = [_compress_line(ln) for ln in transcript.splitlines() if ln.strip()]
     body = "\n".join(lines) or (transcript or "")

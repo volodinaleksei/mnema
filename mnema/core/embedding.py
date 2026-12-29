@@ -33,6 +33,15 @@ def embed_min_s() -> float:
         return 0.8
 
 
+def overlap_ratio_min() -> float:
+    """OVERLAP_MIN_COVERAGE: доля доминантного говорящего, ниже которой
+    фрагмент считается смешанным (наложение) и в эмбеддинг не идёт."""
+    try:
+        return float(settings.get("OVERLAP_MIN_COVERAGE", "0.7") or 0.7)
+    except ValueError:
+        return 0.7
+
+
 def turn_subrange(turns: list, t0: float, t1: float, label: str
                   ) -> tuple[float, float] | None:
     """Самый длинный подинтервал [t0, t1], покрытый turn `label`."""
@@ -57,7 +66,7 @@ def cluster_embedding(wav: Path, segs: list, turns: list | None = None
     в embedding берётся только часть сегмента, покрытая turn кластера
     (чистый подинтервал >= EMBED_MIN_S); сегменты с наложением пропускаются."""
     cands: list[tuple[float, float, float]] = []  # (dur, t0, t1)
-    overlap_min = 0.7
+    overlap_min = overlap_ratio_min()
     for seg in segs:
         if seg.speaker_source in ("multi_voice", "voice_mix", "voice_skip"):
             continue

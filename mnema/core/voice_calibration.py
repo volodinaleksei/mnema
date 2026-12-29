@@ -17,7 +17,7 @@ from sqlalchemy import select
 
 from .db import get_session
 from .models import VoiceProfile
-from .speaker import cosine, profile_embedding_vectors
+from .speaker import cosine, profile_reference_vectors
 
 
 def collect_pair_scores(groups: dict[int, list[list[float]]]
@@ -120,11 +120,11 @@ def suggest_thresholds(same: list[float], diff: list[float],
 
 
 def collect_profile_groups() -> dict[int, list[list[float]]]:
-    """Совместимые эталоны (embedding + refs) по профилям из БД."""
+    """Совместимые ref-эталоны по профилям из БД (без среднего вектора)."""
     groups: dict[int, list[list[float]]] = {}
     with get_session() as s:
         for v in s.scalars(select(VoiceProfile)).all():
-            vecs = profile_embedding_vectors(v)
+            vecs = profile_reference_vectors(v)
             if vecs:
                 groups[v.id] = vecs
     return groups

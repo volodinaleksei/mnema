@@ -31,11 +31,10 @@ log = setup_logging("speaker")
 
 
 def overlap_ratio_min() -> float:
-    """Доля доминантного говорящего, помечающая сегмент смешанным (overlap)."""
-    try:
-        return float(settings.get("OVERLAP_MIN_COVERAGE", "0.7") or 0.7)
-    except ValueError:
-        return 0.7
+    """Доля доминантного говорящего, помечающая сегмент смешанным (overlap).
+    Единый источник — embedding.overlap_ratio_min (одна настройка на оба пути)."""
+    from .embedding import overlap_ratio_min as _ratio
+    return _ratio()
 
 
 def speaker_merge_cos() -> float:
@@ -83,6 +82,32 @@ def _find_review(s, job_id: int, label: str):
     return existing
 
 
+def complete_linkage_groups(labels: list[str], sim, threshold: float
+                            ) -> dict[str, list[str]]:
+    """Группировка кластеров complete-linkage: две группы сливаются, только
+    если КАЖДАЯ пара их членов имеет sim >= threshold.
+
+    Single-linkage (union-find по парам) склеивал цепочки A~B~C даже при
+    низком cos(A,C): два разных человека получали одно имя. Здесь группа
+    растёт лишь при совместимости со всеми участниками. Возвращает
+    {представитель: [метки]} (представитель — первая метка группы).
+    """
+    groups: list[list[str]] = [[l] for l in labels]
+    while True:
+        best = None  # (min_sim, i, j)
+        for i in range(len(groups)):
+            for j in range(i + 1, len(groups)):
+                m = min(sim(a, b) for a in groups[i] for b in groups[j])
+                if m >= threshold and (best is None or m > best[0]):
+                    best = (m, i, j)
+        if best is None:
+            break
+        _m, i, j = best
+        groups[i] = groups[i] + groups[j]
+        del groups[j]
+    return {g[0]: g for g in groups}
+
+
 def _merge_similar_clusters(s, job_id, segs, by_cluster, centroids, locked,
                             turns):
     """Слить кластеры с близкими центроидами (cosine >= SPEAKER_MERGE_COS).
@@ -97,26 +122,8 @@ def _merge_similar_clusters(s, job_id, segs, by_cluster, centroids, locked,
     labels = [l for l in centroids if l not in locked and centroids.get(l)]
     if len(labels) < 2:
         return by_cluster, centroids, turns
-    parent = {l: l for l in labels}
-
-    def find(x):
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a, b):
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[rb] = ra
-
-    for i, a in enumerate(labels):
-        for b in labels[i + 1:]:
-            if cosine(centroids[a], centroids[b]) >= threshold:
-                union(a, b)
-    groups: dict[str, list[str]] = {}
-    for l in labels:
-        groups.setdefault(find(l), []).append(l)
+    groups = complete_linkage_groups(
+        labels, lambda a, b: cosine(centroids[a], centroids[b]), threshold)
 
     def _dur(lbl: str) -> float:
         return sum(max(0.0, float(x.t_end or 0) - float(x.t_start or 0))
@@ -243,13 +250,14 @@ def run_speaker(job_id: int) -> None:
             embedding = centroids.get(label)
             verdict, profile, sim = (match_cluster(embedding) if embedding
                                      else ("unresolved", None, 0.0))
-            if tiny:
-                # мелкий обрывок (шум/короткая вставка) не выносим оператору:
-                # hint применяем как auto, unresolved оставляем без review
-                if verdict == "hint" and profile is not None:
-                    verdict = "auto"
-                elif verdict != "auto":
-                    verdict = "unresolved"
+            if tiny and verdict != "auto":
+                # мелкий обрывок (шум/короткая вставка) не выносим оператору.
+                # Только auto (порог + отрыв) даёт имя; hint на коротком
+                # фрагменте не повышаем до auto — он обходил SPEAKER_MARGIN
+                # и тихо приписывал чужую реплику сотруднику. Остаётся
+                # безымянным без review.
+                verdict = "unresolved"
+                profile = None
             if operator_locked:
                 locked_labels.add(label)
                 # ответ человека вернее любого нового вердикта; на
@@ -633,24 +641,30 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
                 best, best_cs = lbl, sim
         return best
 
-    def name_for(label: str) -> tuple[str | None, str]:
-        """Имя кластера: уже присвоенное (матчинг/main цикл/ответ оператора),
-        иначе — матчинг центроида нового кластера."""
+    def name_for(label: str) -> tuple[str | None, str, bool]:
+        """Имя кластера: (имя, source, hint). Уже присвоенное (матчинг/main
+        цикл/ответ оператора) — из name_map; иначе — матчинг центроида.
+        hint=True означает «кандидат, а не подтверждение»: строка должна
+        остаться на уточнении (как в основном цикле run_speaker)."""
         if label in name_map:
             return name_map[label]
         if centroids.get(label):
             verdict, profile, _sim = match_cluster(centroids[label])
             if profile and verdict in ("auto", "hint"):
-                return profile.employee_name, "voiceprint"
-        return None, "unresolved"
+                return profile.employee_name, "voiceprint", verdict == "hint"
+        return None, "unresolved", False
 
-    def needs_review_for(label: str, dur: float, source: str) -> bool:
+    def needs_review_for(label: str, dur: float, source: str,
+                         hint: bool = False) -> bool:
         """Флаг уточнения для строки кластера.
 
+        Подтверждённое voiceprint-имя (auto) уточнения не требует; hint —
+        требует, как и в run_speaker (раньше любой voiceprint гасил флаг,
+        и перенесённые фразы по кандидату принимались молча).
         Синтетический подкластер (`base-p<id>`) — выделенный при резке второй
         голос, его нельзя подавлять tiny-skip'ом даже при короткой вставке.
         Для обычных кластеров действует прежний порог SPEAKER_MIN_REVIEW_S."""
-        if source == "voiceprint":
+        if source == "voiceprint" and not hint:
             return False
         return (is_synthetic_label(label)
                 or not (min_review_s > 0 and dur < min_review_s))
@@ -687,12 +701,15 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
     def join_parts(grp: list[dict]) -> str:
         return " ".join((p.get("t") or "").strip() for p in grp).strip()
 
-    name_map: dict[str, tuple[str | None, str]] = {}
+    name_map: dict[str, tuple[str | None, str, bool]] = {}
     for seg in segs:
         lbl = seg.diar_label or seg.speaker_id
         if lbl and seg.speaker_name and lbl not in name_map:
+            # флаг hint наследуем от строки: needs_review у неё и есть
+            # решение основного цикла (auto -> False, hint -> True)
             name_map[lbl] = (seg.speaker_name,
-                             seg.speaker_source or "voiceprint")
+                             seg.speaker_source or "voiceprint",
+                             bool(seg.needs_review))
 
     created = 0
     turn_edits: list[tuple[float, float, str, str]] = []
@@ -716,13 +733,13 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
                 part = parts[0]
                 dl, dr = tl.dominant(float(part["s"]), float(part["e"]))
                 if dl and dl != base and dr >= min_cov:
-                    name, source = name_for(dl)
+                    name, source, hint = name_for(dl)
                     seg.speaker_id = dl
                     seg.diar_label = dl
                     seg.speaker_name = name
                     seg.speaker_source = source
                     dur = float(part["e"]) - float(part["s"])
-                    seg.needs_review = needs_review_for(dl, dur, source)
+                    seg.needs_review = needs_review_for(dl, dur, source, hint)
                     ensure_review(dl, dur)
             continue
         # ключ — индекс части, не id(p): CPython может переиспользовать
@@ -801,14 +818,15 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
         anchor_lbl, anchor_grp = grouped[0]
         rest = grouped[1:]
         if anchor_lbl != base:
-            name, source = name_for(anchor_lbl)
+            name, source, hint = name_for(anchor_lbl)
             anchor_dur = sum(float(p["e"]) - float(p["s"])
                              for _i, p in anchor_grp)
             seg.speaker_id = anchor_lbl
             seg.diar_label = anchor_lbl
             seg.speaker_name = name
             seg.speaker_source = source
-            seg.needs_review = needs_review_for(anchor_lbl, anchor_dur, source)
+            seg.needs_review = needs_review_for(anchor_lbl, anchor_dur, source,
+                                                hint)
             ensure_review(anchor_lbl, anchor_dur)
         elif was_multi and tl is not None:
             # строка была смешанной, но после разбивки якорь стал одноголосым:
@@ -825,11 +843,12 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
         seg.t_start = float(anchor_grp[0][1]["s"])
         seg.t_end = float(anchor_grp[-1][1]["e"])
         for lbl, grp in rest:
-            name, source = name_for(lbl)
+            name, source, hint = name_for(lbl)
             grp_dur = sum(float(p["e"]) - float(p["s"]) for _i, p in grp)
             s.add(Segment(job_id=job_id, speaker_id=lbl, diar_label=lbl,
                           speaker_name=name, speaker_source=source,
-                          needs_review=needs_review_for(lbl, grp_dur, source),
+                          needs_review=needs_review_for(lbl, grp_dur, source,
+                                                        hint),
                           t_start=float(grp[0][1]["s"]),
                           t_end=float(grp[-1][1]["e"]),
                           text=join_parts([p for _i, p in grp]),

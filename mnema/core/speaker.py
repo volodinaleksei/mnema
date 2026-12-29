@@ -78,6 +78,28 @@ def profile_embedding_vectors(v, model: str | None = None) -> list[list[float]]:
     return out
 
 
+def profile_reference_vectors(v, model: str | None = None) -> list[list[float]]:
+    """Совместимые ref-эталоны профиля БЕЗ среднего вектора `embedding`.
+
+    Для калибровки порогов: среднее коррелирует с каждым ref, и пары
+    (среднее, ref) завышали бы «один человек»-распределение. Если ref-сета
+    нет (легаси-профиль с одним вектором), отдаём `embedding` как единственный.
+    """
+    m = model or embedding_model()
+    stored = profile_embedding_model(v)
+    if stored and stored != m:
+        return []
+    dim = embedding_dim(m)
+    refs = [vec for vec in (getattr(v, "ref_embeddings", None) or [])
+            if vec and (dim is None or len(vec) == dim)]
+    if refs:
+        return refs
+    single = getattr(v, "embedding", None)
+    if single and (dim is None or len(single) == dim):
+        return [single]
+    return []
+
+
 def profile_has_compatible_embedding(v) -> bool:
     return bool(profile_embedding_vectors(v))
 
@@ -372,7 +394,10 @@ def apply_review_answer(rid: int, employee_id: int | None, employee_name: str | 
                     v.match_stats = stats
         elif employee_id:
             v = s.get(VoiceProfile, employee_id)
-            name = v.employee_name if v else employee_name
+            if v is None:
+                # несуществующий профиль: иначе dangling FK и 500 на commit
+                raise ValueError(f"профиль голоса {employee_id} не найден")
+            name = v.employee_name
             r.candidate_profile_id = employee_id
         else:
             # гость/не из реестра: имя кластеру — без профиля и без enroll.

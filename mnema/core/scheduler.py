@@ -357,6 +357,11 @@ def maintenance_job() -> None:
     except Exception:  # noqa: BLE001 — P1-1: sweeper не ронит maintenance
         log.exception("stalled_processing_watch failed")
     try:
+        from .split import repair_orphan_reviews
+        repair_orphan_reviews()
+    except Exception:  # noqa: BLE001 — миграция уточнений не ронит maintenance
+        log.exception("repair_orphan_reviews failed")
+    try:
         from .session_health import drain_results
         drain_results()
     except Exception:  # noqa: BLE001 — health-check не ронит maintenance

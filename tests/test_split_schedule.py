@@ -787,3 +787,101 @@ def test_split_falls_back_to_llm_without_planned_parts(env, monkeypatch):
         child = s.get(Job, kids[0])
         assert child.topic == "Из LLM"
         assert s.get(Job, parent).split_json["mode"] == "llm"
+
+
+def test_split_migrates_pending_review_to_child(env, monkeypatch):
+    """Уточнение кластера, чьи сегменты ушли в потомка, переезжает вместе с
+    ними — иначе /reviews показывает пустые «Эталонные фрагменты» без аудио."""
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, ReviewRequest, Segment
+
+    _stub_no_llm(monkeypatch)
+    import mnema.core.export as export
+    monkeypatch.setattr(export, "export_recording", lambda job_id: True)
+
+    parent = _mk_job(topic="Первая", started_ts=START)
+    second = _mk_job(topic="Вторая", status="failed",
+                     fail_reason="room_busy",
+                     start_at=START + dt.timedelta(minutes=30))
+    _mk_segments(parent, count=60, step=120.0, gaps=(1800.0,))
+    label = "SPEAKER_04-p30911"
+    with get_session() as s:
+        seg = s.scalars(select(Segment).where(
+            Segment.job_id == parent, Segment.t_start == 1800.0)).first()
+        seg.speaker_id = label
+        s.add(ReviewRequest(job_id=parent, cluster_label=label,
+                            similarity=0.33))
+        s.commit()
+
+    assert sp.split_job(parent) == [second]
+
+    with get_session() as s:
+        rvs = list(s.scalars(select(ReviewRequest)).all())
+        assert len(rvs) == 1
+        assert rvs[0].job_id == second
+        assert rvs[0].status == "pending"
+
+
+def test_split_copies_pending_review_when_cluster_spans_parts(env, monkeypatch):
+    """Кластер с сегментами в обеих частях спрашивается в каждой части:
+    у родителя заявка остаётся, в потомка добавляется pending-копия."""
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import ReviewRequest, Segment
+
+    _stub_no_llm(monkeypatch)
+    import mnema.core.export as export
+    monkeypatch.setattr(export, "export_recording", lambda job_id: True)
+
+    parent = _mk_job(topic="Первая", started_ts=START)
+    second = _mk_job(topic="Вторая", status="failed",
+                     fail_reason="room_busy",
+                     start_at=START + dt.timedelta(minutes=30))
+    _mk_segments(parent, count=60, step=120.0, gaps=(1800.0,))
+    label = "SPEAKER_07"
+    with get_session() as s:
+        for t in (0.0, 1800.0):
+            seg = s.scalars(select(Segment).where(
+                Segment.job_id == parent,
+                Segment.t_start == t)).first()
+            seg.speaker_id = label
+        s.add(ReviewRequest(job_id=parent, cluster_label=label,
+                            similarity=0.42))
+        s.commit()
+
+    assert sp.split_job(parent) == [second]
+
+    with get_session() as s:
+        rows = list(s.scalars(select(ReviewRequest).where(
+            ReviewRequest.cluster_label == label)).all())
+    assert {r.job_id for r in rows} == {parent, second}
+    assert all(r.status == "pending" and r.similarity == 0.42 for r in rows)
+
+
+def test_repair_orphan_reviews_moves_legacy_pending_and_resumes_parent(env):
+    """Легаси-заявка на родителе без сегментов (split до миграции)
+    переносится в потомка, а родитель с готовым llm_done уходит в done."""
+    from mnema.core import split as sp
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, ReviewRequest, Segment, SessionEvent
+
+    parent = _mk_job(topic="Первая", status="awaiting_review",
+                     started_ts=START)
+    child = _mk_job(topic="Вторая", status="done")
+    with get_session() as s:
+        s.get(Job, child).parent_job_id = parent
+        s.add(Segment(job_id=child, t_start=0.0, t_end=5.0, text="x",
+                      speaker_id="SPK-p1", diar_label="SPK-p1"))
+        s.add(ReviewRequest(job_id=parent, cluster_label="SPK-p1",
+                            similarity=0.4))
+        s.add(SessionEvent(job_id=parent, event="llm_done",
+                           detail="модель: test"))
+        s.commit()
+
+    assert sp.repair_orphan_reviews() == 1
+
+    with get_session() as s:
+        rv = s.scalars(select(ReviewRequest)).one()
+        assert rv.job_id == child and rv.status == "pending"
+        assert s.get(Job, parent).status == "done"

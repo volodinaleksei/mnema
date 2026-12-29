@@ -28,7 +28,7 @@ from sqlalchemy import select, update
 from . import settings
 from .db import get_session
 from .fmt import fmt_ts as _fmt  # noqa: E402  (общий форматтер, core/fmt.py)
-from .models import AudioFile, Job, Segment, SessionEvent
+from .models import AudioFile, Job, ReviewRequest, Segment, SessionEvent
 
 
 def split_enabled() -> bool:
@@ -700,6 +700,131 @@ def refine_planned_boundaries(planned: list[dict],
     return out
 
 
+def _migrate_reviews_for_child(s, job_id: int, child_id: int) -> int:
+    """Перенести pending-уточнения родителя по меткам, ушедшим в потомка.
+
+    ReviewRequest привязан к (job_id, cluster_label), а split переносит
+    сегменты в дочерний job. Без миграции карточка /reviews показывала
+    пустые «Эталонные фрагменты» (у родителя сегментов уже нет), и ответ
+    оператора применялся к несуществующему кластеру. Если метка осталась
+    и в родителе (кластер пересекает границу), в потомка добавляется
+    копия pending-заявки; если ушла целиком — заявка переезжает.
+    """
+    labels = {lbl for lbl in s.scalars(select(Segment.speaker_id).where(
+        Segment.job_id == child_id,
+        Segment.speaker_id.is_not(None)).distinct()).all() if lbl}
+    if not labels:
+        return 0
+    changed = 0
+    rows = s.scalars(select(ReviewRequest).where(
+        ReviewRequest.job_id == job_id,
+        ReviewRequest.status == "pending",
+        ReviewRequest.cluster_label.in_(labels),
+    ).order_by(ReviewRequest.id)).all()
+    for rv in rows:
+        if not rv.cluster_label:
+            continue
+        dup = s.scalars(select(ReviewRequest.id).where(
+            ReviewRequest.job_id == child_id,
+            ReviewRequest.cluster_label == rv.cluster_label).limit(1)).first()
+        left_parent = s.scalars(select(Segment.id).where(
+            Segment.job_id == job_id,
+            Segment.speaker_id == rv.cluster_label).limit(1)).first()
+        if left_parent is None:
+            if dup is None:
+                rv.job_id = child_id
+            else:
+                rv.status = "superseded"
+                rv.answered_by = "split"
+                rv.answered_ts = dt.datetime.now(dt.timezone.utc)
+            changed += 1
+        elif dup is None:
+            s.add(ReviewRequest(
+                job_id=child_id, cluster_label=rv.cluster_label,
+                candidate_profile_id=rv.candidate_profile_id,
+                similarity=rv.similarity, status="pending"))
+            changed += 1
+    return changed
+
+
+def repair_orphan_reviews(limit: int = 100) -> int:
+    """Лечение pending-уточнений, оставшихся на родителе после split.
+
+    До миграции в split заявки второй части оставались на родителе без
+    сегментов/аудио. Ищем pending-заявки без сегментов на своём job'е и
+    переносим/копируем их в дочерние job'ы, где есть сегменты кластера.
+    Без потомков-сегментов (прочий случай потери меток) не трогаем.
+    """
+    now = dt.datetime.now(dt.timezone.utc)
+    changed = 0
+    parents: set[int] = set()
+    with get_session() as s:
+        rows = s.scalars(select(ReviewRequest).where(
+            ReviewRequest.status == "pending"
+        ).order_by(ReviewRequest.id).limit(limit)).all()
+        for rv in rows:
+            own = s.scalars(select(Segment.id).where(
+                Segment.job_id == rv.job_id,
+                Segment.speaker_id == rv.cluster_label).limit(1)).first()
+            if own is not None:
+                continue
+            child_ids = list(s.scalars(select(Job.id).where(
+                Job.parent_job_id == rv.job_id)).all())
+            if not child_ids:
+                continue
+            targets: list[int] = []
+            for cid in child_ids:
+                has_seg = s.scalars(select(Segment.id).where(
+                    Segment.job_id == cid,
+                    Segment.speaker_id == rv.cluster_label).limit(1)).first()
+                if has_seg is None:
+                    continue
+                dup = s.scalars(select(ReviewRequest.id).where(
+                    ReviewRequest.job_id == cid,
+                    ReviewRequest.cluster_label == rv.cluster_label).limit(1)).first()
+                if dup is None:
+                    targets.append(cid)
+            if not targets:
+                continue
+            old_job = rv.job_id
+            parents.add(old_job)
+            rv.job_id = targets[0]
+            changed += 1
+            for cid in targets[1:]:
+                s.add(ReviewRequest(
+                    job_id=cid, cluster_label=rv.cluster_label,
+                    candidate_profile_id=rv.candidate_profile_id,
+                    similarity=rv.similarity, status="pending"))
+                changed += 1
+        s.commit()
+    if not changed:
+        return changed
+    from .pipeline import resume_after_reviews, transition
+    for jid in parents:
+        with get_session() as s:
+            job = s.get(Job, jid)
+            if job is None or job.status != "awaiting_review":
+                continue
+            has_pending = s.scalars(select(ReviewRequest.id).where(
+                ReviewRequest.job_id == jid,
+                ReviewRequest.status == "pending").limit(1)).first()
+            if has_pending is not None:
+                continue
+            proto = s.scalars(select(SessionEvent.id).where(
+                SessionEvent.job_id == jid,
+                SessionEvent.event == "llm_done").limit(1)).first()
+        try:
+            if proto is not None:
+                transition(jid, "done", event="reviews_done")
+            else:
+                resume_after_reviews(jid)
+        except Exception:  # noqa: BLE001 — repair не должен ронять maintenance
+            import logging
+            logging.getLogger("mnema.split").exception(
+                "repair_orphan_reviews: не удалось возобновить job %s", jid)
+    return changed
+
+
 def _claim_child(s, job_id: int, part: dict, idx: int, parent_topic: str,
                  parent_start: dt.datetime | None) -> Job:
     """Потомок: переиспользованный job плана или новая split-job.
@@ -871,6 +996,7 @@ def split_job(job_id: int) -> list[int]:
                 # Иначе coalesce/phrase-resort дают реплики за пределами diar turns
                 # и неверные t_start при клике в плеере.
                 _rebase_child_asr_json(s, cid, b, hi)
+                _migrate_reviews_for_child(s, job_id, cid)
                 s.commit()
             child_ids.append(cid)
             # Фиксируем прогресс сразу: kill после этой точки не должен

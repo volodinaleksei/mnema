@@ -41,7 +41,7 @@
      onclick="markGuest({{ r.id }})">Гость / не из реестра</button></p>
   <p><b>Эталонные фрагменты:</b></p>
   {% for seg in refsegs.get(r.id, []) %}
-    <p><audio class="refseg" controls preload="none" data-start="{{ seg.t_start }}" src="/api/jobs/{{ r.job_id }}/audio?format=wav#t={{ seg.t_start }},{{ seg.t_end }}"></audio>
+    <p><audio class="refseg" controls preload="none" data-start="{{ seg.t_start }}" data-end="{{ seg.t_end }}" src="/api/jobs/{{ r.job_id }}/audio?format=wav"></audio>
     <span class="muted">{{ '%.0f'|format(seg.t_start) }}–{{ '%.0f'|format(seg.t_end) }} с: {{ seg.text[:80] }}</span></p>
     <p class="mt-sm"><button type="button" title="Убрать этот фрагмент из кластера"
             onclick="removeSegment({{ r.id }}, {{ seg.id }})">Удалить из кластера</button>
@@ -105,7 +105,20 @@ async function removeSegment(rid, segId){
   location.reload();
 }
 document.querySelectorAll('audio.refseg').forEach((a) => {
-  a.addEventListener('ended', () => { a.currentTime = parseFloat(a.dataset.start) || 0; });
+  const start = parseFloat(a.dataset.start);
+  const end = parseFloat(a.dataset.end);
+  const seekStart = () => {
+    if (!Number.isFinite(start)) return;
+    if (a.currentTime < start || (Number.isFinite(end) && a.currentTime >= end)) {
+      try { a.currentTime = start; } catch (e) {}
+    }
+  };
+  a.addEventListener('loadedmetadata', seekStart);
+  a.addEventListener('play', seekStart);
+  a.addEventListener('timeupdate', () => {
+    if (Number.isFinite(end) && a.currentTime >= end) a.pause();
+  });
+  a.addEventListener('ended', seekStart);
 });
 async function excludeSegment(rid, segId){
   if(!confirm('Исключить этот фрагмент из анализа полностью? Он не попадёт в стенограмму и протокол.')) return;

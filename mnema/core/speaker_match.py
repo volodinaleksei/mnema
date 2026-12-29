@@ -709,6 +709,21 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
         if words_on:
             parts = split_parts_by_turns(parts, tl, min_cov)
         if len(parts) < 2:
+            # A standalone short utterance has no reliable embedding, but its
+            # diarization turn can still correct a VAD segment assigned to the
+            # preceding speaker.
+            if len(parts) == 1 and tl is not None:
+                part = parts[0]
+                dl, dr = tl.dominant(float(part["s"]), float(part["e"]))
+                if dl and dl != base and dr >= min_cov:
+                    name, source = name_for(dl)
+                    seg.speaker_id = dl
+                    seg.diar_label = dl
+                    seg.speaker_name = name
+                    seg.speaker_source = source
+                    dur = float(part["e"]) - float(part["s"])
+                    seg.needs_review = needs_review_for(dl, dur, source)
+                    ensure_review(dl, dur)
             continue
         # ключ — индекс части, не id(p): CPython может переиспользовать
         # адрес освободившихся dict'ов в двух строках (хрупкий контракт)

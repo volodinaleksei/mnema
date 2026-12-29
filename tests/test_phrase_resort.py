@@ -269,6 +269,23 @@ def test_short_phrase_not_verified(db, monkeypatch):
     assert _resort(107, {"SPEAKER_00": [1.0, 0.0]}) == 0
 
 
+def test_standalone_short_phrase_uses_diarization_label(db, monkeypatch):
+    """Одиночная короткая фраза исправляется по уверенному diar turn."""
+    _script_embeddings(monkeypatch, {})
+    _mk_job(113, [(0.0, 0.5, [{"s": 0.0, "e": 0.5, "t": "да"}],
+                              "SPEAKER_00")])
+    from mnema.core.db import get_session
+    from mnema.core.models import Job
+    with get_session() as s:
+        s.get(Job, 113).diar_turns = [[0.0, 0.5, "SPEAKER_01"]]
+        s.commit()
+
+    assert _resort(113, {"SPEAKER_00": [1.0, 0.0],
+                         "SPEAKER_01": [0.0, 1.0]}) == 0
+    seg = _all_segs(113)[0]
+    assert seg.speaker_id == "SPEAKER_01"
+
+
 def test_keep_threshold(db, monkeypatch):
     """Cos 0.5 с базой (>= PHRASE_KEEP_COS 0.3) — фраза остаётся, несмотря
     на более высокое сходство с чужим центроидом (нет отрыва по правилу)."""

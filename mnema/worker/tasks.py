@@ -11,7 +11,7 @@ import os
 import shutil
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from ..core import settings
 from ..core.db import get_session
@@ -135,10 +135,9 @@ def run_prep(job_id: int) -> list[dict]:
     _prepare_wav(job_id, p)
     _maybe_drop_raw_source(job_id, p)
     with get_session() as s:
-        s.query(SessionEvent).filter(
+        s.execute(delete(SessionEvent).where(
             SessionEvent.job_id == job_id,
-            SessionEvent.event.in_(_STALE_PIPELINE_EVENTS)).delete(
-            synchronize_session=False)
+            SessionEvent.event.in_(_STALE_PIPELINE_EVENTS)))
         s.add(SessionEvent(job_id=job_id, event="vad_start"))
         s.commit()
     from ..core.vad import segment_speech
@@ -163,7 +162,7 @@ def run_prep(job_id: int) -> list[dict]:
             "silent_meeting",
             f"речи нет: VAD вернул 0 сегментов на непустом аудио (job {job_id})")
     with get_session() as s:
-        s.query(Segment).filter(Segment.job_id == job_id).delete()
+        s.execute(delete(Segment).where(Segment.job_id == job_id))
         for seg in raw_segs:
             s.add(Segment(job_id=job_id, raw_track="web-mix",
                           t_start=seg["t_start"], t_end=seg["t_end"], text="",
@@ -505,8 +504,8 @@ def _maybe_drop_raw_source(job_id: int, p: dict) -> None:
         job = s.get(Job, job_id)
         if job is None or job.source != "upload":
             return
-        s.query(AudioFile).filter(AudioFile.job_id == job_id,
-                                  AudioFile.path == str(raw)).delete()
+        s.execute(delete(AudioFile).where(AudioFile.job_id == job_id,
+                                          AudioFile.path == str(raw)))
         for up in s.scalars(_select(Upload).where(Upload.job_id == job_id)).all():
             if up.status == "complete" and up.path == str(raw):
                 up.path = ""

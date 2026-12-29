@@ -650,6 +650,10 @@ REGISTRY: tuple[Block, ...] = (
             readers="worker:speaker", when="макс cos с базой, при котором фраза "
             "создаёт новый синтетический кластер",
             if_empty="0.15 (выше — остаётся в базе как вариация голоса)"),
+        Key("PHRASE_CLASSIFY_MARGIN", DEFAULTED, "0.10",
+            readers="worker:speaker", when="минимальный отрыв чужого центроида "
+            "от своего для переноса фразы в другой кластер",
+            if_empty="0.10"),
         Key("REVIEW_TIMEOUT_HOURS", DEFAULTED, "48",
             readers="worker:speaker", when="тайм-аут уточнения", if_empty="48 ч"),
         Key("REVIEW_REMINDER_HOURS", DEFAULTED, "6",

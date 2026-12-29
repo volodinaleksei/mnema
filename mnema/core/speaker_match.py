@@ -12,7 +12,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from . import settings
 from .coalesce import (min_part_coverage, split_parts_by_turns,
@@ -159,13 +159,18 @@ def _merge_similar_clusters(s, job_id, segs, by_cluster, centroids, locked,
     if turns:
         turns = [[t[0], t[1], merge_map.get(t[2], t[2])] for t in turns]
     for l in merge_map:
+        # pending-вопросы сняты; auto-подтверждённые (voiceprint) заявки
+        # отброшенной метки тоже закрываем — иначе осиротевшая confirmed-заявка
+        # с меткой, которой больше нет, зависала в журнале. Ответы человека
+        # (answered_by != voiceprint) сюда не попадают: locked-кластеры в
+        # слиянии не участвуют.
         for rv in s.scalars(select(ReviewRequest).where(
                 ReviewRequest.job_id == job_id,
-                ReviewRequest.cluster_label == l,
-                ReviewRequest.status == "pending")).all():
-            rv.status = "superseded"
-            rv.answered_by = "voiceprint"
-            rv.answered_ts = dt.datetime.now(dt.timezone.utc)
+                ReviewRequest.cluster_label == l)).all():
+            if rv.status == "pending" or rv.answered_by == "voiceprint":
+                rv.status = "superseded"
+                rv.answered_by = "voiceprint"
+                rv.answered_ts = dt.datetime.now(dt.timezone.utc)
     new_by: dict[str, list] = {}
     for seg in segs:
         new_by.setdefault(seg.diar_label or "unknown", []).append(seg)
@@ -408,10 +413,9 @@ def resort_backfill(job_id: int) -> None:
     # one-shot (аудит 12.2026): wait-событие отработало — убираем, иначе
     # повторный enqueue backfill повторял resort (лишние embeddings)
     with get_session() as s:
-        s.query(SessionEvent).filter(
+        s.execute(delete(SessionEvent).where(
             SessionEvent.job_id == job_id,
-            SessionEvent.event == "phrase_resort_wait").delete(
-            synchronize_session=False)
+            SessionEvent.event == "phrase_resort_wait"))
         s.commit()
 
 
@@ -521,6 +525,17 @@ def phrase_new_cos() -> float:
         return 0.15
 
 
+def phrase_classify_margin() -> float:
+    """Минимальный отрыв чужого центроида от своего при переносе фразы.
+
+    Перенос только при уверенном перевесе: без отрыва два похожих голоса в
+    реестре вырывали бы друг у друга короткие фразы туда-сюда."""
+    try:
+        return max(0.0, float(settings.get("PHRASE_CLASSIFY_MARGIN", "0.10") or 0.10))
+    except ValueError:
+        return 0.10
+
+
 def apply_turn_edits(turns: list, edits: list[tuple[float, float, str, str]]) -> list:
     """Фразы, перенесённые resort, отпечатываются в turns: в окне [w0,w1)
     часть turn'а с меткой from_lbl заменяется на new_lbl, остальные turns и
@@ -612,6 +627,7 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
 
     keep, match_min, new_min = (phrase_keep_cos(), phrase_match_cos(),
                                 phrase_new_cos())
+    classify_margin = phrase_classify_margin()
     min_review_s = speaker_min_review_s()
     min_s = phrase_verify_min_s()
     known_labels = set(centroids)
@@ -637,7 +653,7 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
             if lbl == base or not cen:
                 continue
             sim = cosine(part_emb, cen)
-            if sim >= match_min and sim > best_cs + 0.10:
+            if sim >= match_min and sim > best_cs + classify_margin:
                 best, best_cs = lbl, sim
         return best
 

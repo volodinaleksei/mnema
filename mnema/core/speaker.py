@@ -391,6 +391,7 @@ def apply_review_answer(rid: int, employee_id: int | None, employee_name: str | 
                     v.ref_embeddings = [emb]
                     stats = dict(v.match_stats or {})
                     stats["ref_sources"] = [f"job:{job_id}:{cluster}"]
+                    stats["embedding_model"] = embedding_model()
                     v.match_stats = stats
         elif employee_id:
             v = s.get(VoiceProfile, employee_id)

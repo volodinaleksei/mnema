@@ -290,7 +290,10 @@ def test_run_speaker_tiny_cluster_skips_review(db, monkeypatch):
     run_speaker(1)
     with get_session() as s:
         seg = s.get(m.Segment, 1)
-        assert seg.speaker_name == "Иван"
+        # hint на коротком фрагменте не повышается до auto (обход SPEAKER_MARGIN):
+        # имя не присваивается, на уточнение фрагмент не выносится
+        assert seg.speaker_name is None
+        assert seg.speaker_source == "unresolved"
         assert seg.needs_review is False
         pend = s.scalars(select(m.ReviewRequest).where(
             m.ReviewRequest.job_id == 1,

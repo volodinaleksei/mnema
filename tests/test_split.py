@@ -1058,6 +1058,26 @@ def test_detect_boundaries_includes_planned_hint(monkeypatch):
     assert "00:30:00" in seen["user"]
 
 
+def test_detect_boundaries_planned_hint_lists_scheduled_meetings(monkeypatch):
+    from mnema.core import llm_client
+    seen = {}
+
+    def fake_chat(messages, retries=2):
+        seen["user"] = messages[1]["content"]
+        return '{"boundaries": []}'
+
+    monkeypatch.setattr(llm_client, "_chat", fake_chat)
+    res = llm_client.detect_meeting_boundaries(
+        "00:00:00 S0: привет", "АХД", 5400.0,
+        planned=[{"t": 3868.0, "topic_after": "15:00 совещание по крабам",
+                  "planned_job_id": 100}])
+    assert res == []
+    assert "ВСТРЕЧ: 2" in seen["user"]
+    assert "разделить" in seen["user"]
+    assert "15:00 совещание по крабам" in seen["user"]
+    assert "01:04:28" in seen["user"]
+
+
 def test_detect_with_budget_sets_deadline(monkeypatch):
     from mnema.core import llm_client, split as sp
     seen = {}

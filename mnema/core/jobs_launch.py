@@ -107,6 +107,36 @@ def find_room_busy(job_id: int) -> tuple[int, str] | None:
         return None
 
 
+def _log_schedule_overlap(busy_id: int, busy_status: str, job_id: int) -> None:
+    """Событие в журнал идущей записи: по расписанию началась другая встреча
+    той же комнаты, но запись продолжается (её разделит split).
+
+    Best effort: сбой записи события не должен ломать gate запуска."""
+    if busy_status != "recording":
+        return
+    try:
+        from .models import Job, SessionEvent
+        from .tz import fmt_local
+        with get_session() as s:
+            busy = s.get(Job, busy_id)
+            other = s.get(Job, job_id)
+            if busy is None or busy.status != "recording" or other is None:
+                return
+            start = fmt_local(other.start_at, "%H:%M") if other.start_at else ""
+            topic = (other.topic or "").strip()
+            detail = (f"по расписанию началась другая встреча #{job_id}"
+                      + (f" «{topic}»" if topic else "")
+                      + (f" ({start})" if start else "")
+                      + " — запись продолжена")
+            s.add(SessionEvent(job_id=busy_id, event="schedule_overlap",
+                               detail=detail))
+            s.commit()
+    except Exception:  # noqa: BLE001 — журнал не должен ломать запуск
+        import logging
+        logging.getLogger("mnema.jobs_launch").exception(
+            "schedule_overlap: не удалось записать событие в job %s", busy_id)
+
+
 def fail_if_room_busy(job_id: int) -> bool:
     """Gate запуска: в комнате уже пишет другая встреча — второй агент
     в неё не заходит. Новая job фейлится с fail_reason=room_busy (пишем
@@ -124,10 +154,12 @@ def fail_if_room_busy(job_id: int) -> bool:
         return False
     busy_id, busy_status = busy
     from .pipeline import transition
+    marked = False
     try:
         transition(job_id, "failed", fail_reason="room_busy", event="room_busy",
                    error=f"комната занята: встреча #{busy_id} уже идёт "
                          f"({busy_status}) — второй агент не заходит")
+        marked = True
     except ValueError:
         pass  # status уже сменился (например cancelled) — push всё равно не нужен
     except Exception:  # noqa: BLE001 — сбой БД при переходе: не роняем scheduler,
@@ -135,6 +167,8 @@ def fail_if_room_busy(job_id: int) -> bool:
         logging.getLogger("mnema.jobs_launch").exception(
             "room_busy: не удалось пометить job %s failed (занят встречей %s)",
             job_id, busy_id)
+    if marked:
+        _log_schedule_overlap(busy_id, busy_status, job_id)
     return True
 
 

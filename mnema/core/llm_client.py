@@ -703,11 +703,33 @@ def detect_meeting_boundaries(transcript: str, topic: str = "",
     hint = ""
     if planned:
         from .fmt import fmt_ts
-        hints = ", ".join(fmt_ts(float(t)) for t in sorted(planned))
-        hint = (f"ПЛАНОВЫЕ ГРАНИЦЫ (по расписанию, приблизительно): {hints}. "
+        entries: list[tuple[float, str]] = []
+        for item in planned:
+            if isinstance(item, dict):
+                try:
+                    t = float(item.get("t"))
+                except (TypeError, ValueError):
+                    continue
+                topic = str(item.get("topic_after") or "").strip()
+                entries.append((t, topic))
+            else:
+                try:
+                    entries.append((float(item), ""))
+                except (TypeError, ValueError):
+                    continue
+        if entries:
+            entries.sort(key=lambda x: x[0])
+            hints = ", ".join(
+                fmt_ts(t) + (f" — «{topic}»" if topic else "")
+                for t, topic in entries)
+            n = len(entries) + 1
+            hint = (
+                f"ПО РАСПИСАНИЮ В ЭТОЙ ЗАПИСИ ВСТРЕЧ: {n} — запись нужно "
+                "разделить на части (это не одна встреча).\n"
+                f"ПЛАНОВЫЕ ГРАНИЦЫ (по расписанию, приблизительно): {hints}. "
                 "Фактическая граница может сдвинуться (переработка или "
                 "ранний конец) — укажи фактическое время начала новой "
-                "встречи по стенограмме.\n")
+                "встречи по стенограмме; граница между встречами есть.\n")
     for lo, hi in windows:
         chunk = body[lo:hi]
         user = (f"ТЕМА ПРЕДПОЛОЖИТЕЛЬНО: {topic or '(неизвестна)'}\n"

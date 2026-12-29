@@ -801,7 +801,7 @@ def split_job(job_id: int) -> list[int]:
                 transcript = _transcript_for_split(job_id)
                 candidates = _detect_with_budget(
                     transcript, job_topic, duration_s,
-                    planned=[float(b["t"]) for b in planned])
+                    planned=planned)
                 found = _dedupe_boundaries(refine_planned_boundaries(
                     planned, candidates, segs, min_confidence()))
             except Exception as e:  # noqa: BLE001 — fallback на расписание

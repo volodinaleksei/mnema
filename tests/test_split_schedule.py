@@ -649,7 +649,10 @@ def test_split_by_schedule_refines_boundary_with_llm_overrun(env, monkeypatch):
     kids = sp.split_job(parent)
 
     assert kids == [second]
-    assert calls["planned"] == [1800.0]
+    assert len(calls["planned"]) == 1
+    assert calls["planned"][0]["t"] == 1800.0
+    assert calls["planned"][0]["topic_after"] == "Вторая"
+    assert calls["planned"][0]["planned_job_id"] == second
     with get_session() as s:
         p = s.get(Job, parent)
         b = p.split_json["boundaries"][0]

@@ -25,11 +25,12 @@ def db(monkeypatch):
     return engine
 
 
-def _mk_job(mid, status, start_at=None):
+def _mk_job(mid, status, start_at=None, topic="t"):
     from mnema.core.db import get_session
     from mnema.core.models import Job
     with get_session() as s:
-        j = Job(topic="t", zoom_meeting_id=mid, status=status, start_at=start_at)
+        j = Job(topic=topic, zoom_meeting_id=mid, status=status,
+                start_at=start_at)
         s.add(j)
         s.commit()
         return j.id
@@ -108,6 +109,45 @@ def test_fail_if_room_busy_marks_failed(db, fake_redis):
     with get_session() as s:
         assert s.get(Job, new_id).status == "failed"
         assert s.get(Job, new_id).fail_reason == "room_busy"
+
+
+def test_fail_if_room_busy_logs_overlap_on_recording_job(db, fake_redis):
+    """В журнале идущей записи видно, что по расписанию началась следующая
+    встреча этой комнаты, но запись продолжена (её разделит split)."""
+    from sqlalchemy import select
+    from mnema.core import jobs_launch
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+
+    busy_id = _mk_job("111", "recording")
+    new_id = _mk_job("111", "scheduled",
+                     start_at=dt.datetime(2026, 12, 29, 12, 0),
+                     topic="Вторая встреча")
+    assert jobs_launch.fail_if_room_busy(new_id) is True
+    with get_session() as s:
+        evs = list(s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == busy_id,
+            SessionEvent.event == "schedule_overlap")).all())
+    assert len(evs) == 1
+    assert f"#{new_id}" in evs[0].detail
+    assert "Вторая встреча" in evs[0].detail
+    assert "запись продолжена" in evs[0].detail
+
+
+def test_fail_if_room_busy_no_overlap_event_for_launching_job(db, fake_redis):
+    from sqlalchemy import select
+    from mnema.core import jobs_launch
+    from mnema.core.db import get_session
+    from mnema.core.models import SessionEvent
+
+    busy_id = _mk_job("111", "launching")
+    new_id = _mk_job("111", "scheduled")
+    assert jobs_launch.fail_if_room_busy(new_id) is True
+    with get_session() as s:
+        evs = list(s.scalars(select(SessionEvent).where(
+            SessionEvent.job_id == busy_id,
+            SessionEvent.event == "schedule_overlap")).all())
+    assert evs == []
 
 
 def test_fail_if_room_busy_free_room_noop(db, fake_redis):

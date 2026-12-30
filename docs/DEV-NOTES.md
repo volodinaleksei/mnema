@@ -818,8 +818,19 @@ split по расписанию. Два края, закрытых правко�
   `REVIEW_TIMEOUT_HOURS` идут через `settings.get_float/get_int` — мусор в
   панели настроек больше не роняет ветку ValueError.
 - **Постановки repair идемпотентны.** Continuation-постановка
-  `run_repair_profiles` получила `dedupe=True, dedupe_started=True` как ручная
-  кнопка и автозапрос: живая/стоящая копия не удваивает тяжёлую пересборку.
+  `run_repair_profiles` — `dedupe=True` (без `dedupe_started`): выполняющаяся
+  копия лежит в `StartedJobRegistry` (rq 2.12: `Execution.create` →
+  `add_execution`), и `dedupe_started` нашёл бы её саму — продолжение не
+  встало бы, а остаток ждал бы debounce `VOICE_REPAIR_RETRY_HOURS` (6 ч).
+  Кнопка/автозапрос, наоборот, смотрят и started. Проверка аудитом e70712f.
+- **Стражи «сегменты изменились» сравнивают `(id, t_start, t_end)`.**
+  AUTOINCREMENT в SQLite есть только у `jobs`; rowid `segments` переиспользуется,
+  и rerun prep с тем же числом VAD-окон выдаёт те же id с другой геометрией
+  окна. Сравнение только id это пропускало (регресс-тесты — в
+  `tests/test_audio_audit_fixes.py`). `_ensure_asr_text` вызывается ПОСЛЕ стража: пустой результат устаревшей
+  ветки не валит живой rerun. `dropped`/`engs` учитывают только сегменты с
+  непустым текстом (пустой сегмент вне окна — не потерянная речь и не
+  источник движка строки).
 - **steno.md пишется атомарно** (`.md.part` + `os.replace`): kill посреди
   записи не отдаёт export'у обрезанный файл.
 - **`mean_embedding` выбирает размерность детерминированно** (общий
@@ -828,8 +839,10 @@ split по расписанию. Два края, закрытых правко�
   запускался вовсе; прежняя «pending» вводила в заблуждение на странице).
 - Тесты: `tests/test_audio_audit_fixes.py` (engine строк, asr_unassigned,
   бисекция окна, молчаливый выход веток, reopen автозаявки, memo-match,
-  tie-break, стадии), фейки в старых тестах переведены на 4-й параметр
-  `dropped`.
+  tie-break, стадии), `test_asr_chunks` — пометка движка в
+  `_local_chunk_fallback`/`_gigastt_chunks`/legacy-пути whisper,
+  `test_voice_improvements` — continuation с plain dedupe, фейки в старых
+  тестах переведены на 4-й параметр `dropped`.
 
 # Правила агента (полный текст из `.kilocode/rules/`)
 

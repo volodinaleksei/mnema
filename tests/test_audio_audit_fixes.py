@@ -350,3 +350,115 @@ def test_stage_voiceprint_skipped_when_diar_failed(env):
     states = {st["key"]: st["state"] for st in build_stages(jid)}
     assert states["voiceprint"] == "skipped"
     assert states["speaker"] == "done"
+
+
+# ---- аудит e70712f: пустой текст не речь и не движок ---------------------------
+
+def test_map_verbose_empty_text_not_counted_or_engine_tagged():
+    from mnema.core.asr_client import _map_verbose_to_segments
+    vad = [{"t_start": 0.0, "t_end": 2.0}]
+    payload = {"language": "ru", "segments": [
+        {"start": 0.0, "end": 1.0, "text": "slovo", "engine": "gigastt"},
+        {"start": 1.0, "end": 2.0, "text": " ", "engine": "faster-whisper"},
+        {"start": 999.0, "end": 999.5, "text": "", "engine": "gigastt"}]}
+    dropped: list[float] = []
+    out = _map_verbose_to_segments(payload, vad, dropped)
+    assert out[0]["text"] == "slovo"
+    assert out[0]["engine"] == "gigastt"
+    assert dropped == []
+
+
+# ---- аудит e70712f: гард сравнивает (id, t_start, t_end), не только id ---------
+
+def test_run_asr_text_guard_compares_window_times(env, monkeypatch):
+    """SQLite переиспользует rowid segments: rerun prep может выдать те же id
+    с другими границами окна — гард обязан такое ловить."""
+    _mk_job(1)
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, Segment
+    _job_wav(env, 1)
+    with get_session() as s:
+        s.add(Segment(id=1, job_id=1, t_start=0.0, t_end=1.0, text="?"))
+        s.add(Segment(id=2, job_id=1, t_start=2.0, t_end=3.0, text="?"))
+        s.commit()
+    import mnema.core.asr_client as ac
+    from mnema.worker import tasks
+
+    def fake(wav, vad, degraded, dropped):
+        # те же id, но окна другие (rerun пересоздал строки, rowid совпали)
+        with get_session() as s:
+            rows = s.scalars(select(Segment).where(Segment.job_id == 1)
+                             .order_by(Segment.t_start)).all()
+            rows[0].t_end = 9.0
+            rows[1].t_start = 10.0
+            s.commit()
+        return [{"text": "odna", "lang": "ru", "confidence": None},
+                {"text": "dve", "lang": "ru", "confidence": None}]
+
+    monkeypatch.setattr(ac, "transcribe_segments", fake)
+    tasks.run_asr_text(1)
+    with get_session() as s:
+        assert s.get(Job, 1).status == "processing"
+        segs = s.scalars(select(Segment).where(Segment.job_id == 1)).all()
+        assert all(seg.text == "?" for seg in segs)
+
+
+def test_run_asr_text_empty_stale_result_does_not_fail_live_job(env, monkeypatch):
+    """Пустой результат устаревшей ветки при пересозданных сегментах не
+    должен валить живой rerun: _ensure_asr_text проверяется ПОСЛЕ гарда."""
+    _mk_job(1)
+    from mnema.core.db import get_session
+    from mnema.core.models import Job, Segment
+    _job_wav(env, 1)
+    with get_session() as s:
+        s.add(Segment(id=1, job_id=1, t_start=0.0, t_end=1.0, text="?"))
+        s.commit()
+    import mnema.core.asr_client as ac
+    from mnema.worker import tasks
+
+    def fake(wav, vad, degraded, dropped):
+        with get_session() as s:
+            seg = s.get(Segment, 1)
+            seg.t_end = 7.0
+            s.commit()
+        return [{"text": "", "lang": "ru", "confidence": None}]
+
+    monkeypatch.setattr(ac, "transcribe_segments", fake)
+    tasks.run_asr_text(1)  # не бросает
+    with get_session() as s:
+        assert s.get(Job, 1).status == "processing"
+        assert s.get(Segment, 1).text == "?"
+
+
+def test_run_speaker_id_guard_compares_window_times(env, monkeypatch):
+    _mk_job(1)
+    from mnema.core.db import get_session
+    import mnema.core.models as m
+    _job_wav(env, 1)
+    with get_session() as s:
+        s.add(m.Segment(id=3, job_id=1, t_start=0.2, t_end=2.0, text="y",
+                        speaker_source="unresolved"))
+        s.commit()
+
+    def fake_diar(w, vad):
+        # те же id, другие границы окна
+        with get_session() as s:
+            seg = s.get(m.Segment, 3)
+            seg.t_end = 8.0
+            s.commit()
+        return (["A"], [[0.0, 9.0, "A"]], [1.0])
+
+    monkeypatch.setattr("mnema.core.diarize.diarize_with_turns", fake_diar)
+    called = []
+    monkeypatch.setattr("mnema.worker.tasks._run_speaker",
+                        lambda job_id: called.append(job_id))
+    from mnema.worker.tasks import run_speaker_id
+    run_speaker_id(1)
+    with get_session() as s:
+        assert s.get(m.Job, 1).status == "processing"
+        seg = s.get(m.Segment, 3)
+        assert seg.speaker_id is None
+        evs = [e.event for e in s.query(m.SessionEvent)
+               .filter_by(job_id=1).all()]
+        assert "diar_done" not in evs
+    assert called == []

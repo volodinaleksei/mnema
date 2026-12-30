@@ -260,7 +260,11 @@ def run_asr_text(job_id: int) -> None:
                                detail=f"движок: {engine}"))
             s.commit()
         vad = [{"t_start": s.t_start, "t_end": s.t_end} for s in segs]
-        seg_ids = [s.id for s in segs]
+        # (id, t_start, t_end), а не только id: на SQLite rowid segments
+        # переиспользуется (AUTOINCREMENT есть только у jobs), и после rerun
+        # prep с тем же числом VAD-окон новые строки получают те же id, что
+        # старые. Сравнение по времени ловит такую подмену
+        seg_keys = [(s.id, s.t_start, s.t_end) for s in segs]
         degraded: list[float] = []
         dropped: list[float] = []
         results = transcribe_segments(wav, vad, degraded, dropped)
@@ -268,11 +272,10 @@ def run_asr_text(job_id: int) -> None:
             # отмена пришла, пока шла расшифровка: в терминальную встречу
             # текст не пишем (гард на входе длинной транскрибации недостаточен)
             return
-        _ensure_asr_text(results)
         with get_session() as s:
             rows = s.scalars(select(Segment).where(Segment.job_id == job_id)
                              .order_by(Segment.t_start, Segment.id)).all()
-            if [r.id for r in rows] != seg_ids:
+            if [(r.id, r.t_start, r.t_end) for r in rows] != seg_keys:
                 # набор сегментов изменился, пока шла транскрибация
                 # (параллельный rerun prep пересоздал строки): zip молча
                 # обрезал бы или смешал строки. Прежний raise валил job в
@@ -282,6 +285,10 @@ def run_asr_text(job_id: int) -> None:
                             "результат ветки не привязывается к строкам",
                             job_id)
                 return
+            # пустой ASR-результат — сбой, но проверяем его ПОСЛЕ стража
+            # сегментов: устаревшая ветка с пустым результатом не должна
+            # валить живой rerun через _fail_branch
+            _ensure_asr_text(results)
             for row, txt in zip(rows, results):
                 row.text = txt.get("text", "")
                 row.lang = txt.get("lang")
@@ -329,7 +336,10 @@ def run_speaker_id(job_id: int) -> None:
         if not segs:
             return
         vad = [{"t_start": s.t_start, "t_end": s.t_end} for s in segs]
-        seg_ids = [s.id for s in segs]
+        # (id, t_start, t_end), не только id: rowid segments на SQLite
+        # переиспользуется, и rerun prep может выдать те же id с новыми
+        # временами окна (см. run_asr_text)
+        seg_keys = [(s.id, s.t_start, s.t_end) for s in segs]
         from ..core.diarize import diarize_with_turns, speaker_hint_for
         with get_session() as s:
             s.add(SessionEvent(job_id=job_id, event="diar_start",
@@ -357,7 +367,7 @@ def run_speaker_id(job_id: int) -> None:
         with get_session() as s:
             rows = s.scalars(select(Segment).where(Segment.job_id == job_id)
                              .order_by(Segment.t_start, Segment.id)).all()
-            if [r.id for r in rows] != seg_ids:
+            if [(r.id, r.t_start, r.t_end) for r in rows] != seg_keys:
                 # набор сегментов изменился, пока шла диаризация (rerun prep
                 # пересоздал строки): метки labels[i] разъехались бы с
                 # строками по индексу. Как и в ASR-ветке, устаревшая ветка
@@ -943,11 +953,13 @@ def run_repair_profiles() -> None:
     if len(candidates) > len(ids):
         from ..core.queue import enqueue_job
         try:
-            # как у остальных постановок repair (кнопка, авторемонт):
-            # идемпотентно — стоящая в очереди или уже выполняющаяся копия
-            # не удваивает тяжёлую пересборку эталонов
+            # dedupe БЕЗ dedupe_started: выполняющаяся копия (она в
+            # StartedJobRegistry) нашлась бы сама — продолжение не встало
+            # бы, и остаток ждал бы debounce VOICE_REPAIR_RETRY_HOURS (6 ч).
+            # Голый dedupe ловит только стоящую в очереди копию (кнопка/
+            # автозапрос), а они сами смотрят started и не плодят дублей
             enqueue_job("speaker", "mnema.worker.tasks.run_repair_profiles",
-                        dedupe=True, dedupe_started=True)
+                        dedupe=True)
         except Exception as e:  # noqa: BLE001 — остаток подхватит maintenance
             log.warning("repair continuation enqueue failed: %s", e)
     log.info("repair profiles: обработано %s, осталось %s",

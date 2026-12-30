@@ -242,6 +242,49 @@ def test_chunked_words_get_absolute_times(tmp_path, monkeypatch):
     assert segs[-1]["words"][0]["start"] > 20.0
 
 
+def test_gigastt_chunks_mark_remote_engine(tmp_path, monkeypatch, fake_post):
+    """Фактический движок сегментов remote-ASR (single и chunked пути):
+    строка segment.engine берётся из метки сегмента, а не из глобального
+    ASR_ENGINE (смешение бывает при локальном fallback отдельного чанка)."""
+    from mnema.core.asr_client import _gigastt_chunks
+    monkeypatch.setenv("ASR_ENGINE", "gigastt")
+    monkeypatch.setenv("ASR_MAX_UPLOAD_MB", "1")
+    small = tmp_path / "single.wav"
+    _make_wav(small, 10)
+    out = _gigastt_chunks(small)
+    assert len(fake_post) == 1
+    assert out["segments"]
+    assert all(s["engine"] == "gigastt" for s in out["segments"])
+    fake_post.clear()
+    big = tmp_path / "chunked.wav"
+    _make_wav(big, 60)
+    out = _gigastt_chunks(big)
+    assert len(fake_post) >= 2
+    assert all(s["engine"] == "gigastt" for s in out["segments"])
+
+
+def test_faster_whisper_legacy_path_marks_engine(tmp_path, monkeypatch):
+    """Не-WAV (legacy whole-file путь) тоже помечает сегменты движком
+    «faster-whisper»: без метки строка получала бы глобальный ASR_ENGINE."""
+    from types import SimpleNamespace
+    from mnema.core import asr_client
+    wav = tmp_path / "not_pcm.wav"
+    wav.write_bytes(b"not-a-wav")
+    seg = SimpleNamespace(
+        start=0.0, end=1.0, text="slovo", avg_logprob=-0.2,
+        words=[SimpleNamespace(word="slovo", start=0.0, end=1.0)])
+
+    class _Model:
+        def transcribe(self, path, **kw):
+            return iter([seg]), SimpleNamespace(language="ru")
+
+    monkeypatch.setattr(asr_client, "_whisper_model", lambda: _Model())
+    out = asr_client._faster_whisper_transcribe(
+        wav, [{"t_start": 0.0, "t_end": 2.0}])
+    assert out[0]["text"] == "slovo"
+    assert out[0]["engine"] == "faster-whisper"
+
+
 def test_local_chunk_fallback_shifts_words(monkeypatch):
     from mnema.core import asr_client
     raw = [{"start": 0.0, "end": 1.0, "text": "a",
@@ -252,6 +295,7 @@ def test_local_chunk_fallback_shifts_words(monkeypatch):
     out, lang = asr_client._local_chunk_fallback(b"", 30.0, 16000)
     assert (out[0]["start"], out[0]["end"]) == (30.0, 31.0)
     assert out[0]["words"][0]["start"] == 30.0
+    assert out[0]["engine"] == "faster-whisper"
     assert lang == "en"
 
 

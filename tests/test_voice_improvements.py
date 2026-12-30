@@ -453,13 +453,25 @@ def test_run_repair_profiles_batches_and_continues(db, monkeypatch):
     monkeypatch.setattr("mnema.worker.tasks.run_reverify_profile", rec)
     monkeypatch.setattr("mnema.worker.tasks._enqueue_rematch_pending", lambda: None)
     enq = []
-    monkeypatch.setattr("mnema.core.queue.enqueue_job",
-                        lambda name, func, *a, **kw: enq.append(func) or "rq")
+    enq_kw: list[dict] = []
+
+    def fake_enqueue(name, func, *a, **kw):
+        enq.append(func)
+        enq_kw.append(kw)
+        return "rq"
+
+    monkeypatch.setattr("mnema.core.queue.enqueue_job", fake_enqueue)
     from mnema.worker.tasks import _REPAIR_BATCH, run_repair_profiles
     run_repair_profiles()
     assert len(done) == _REPAIR_BATCH == 5
     assert enq == ["mnema.worker.tasks.run_repair_profiles"]
+    # continuation не должен сам себя подавлять: выполняющаяся копия лежит
+    # в StartedJobRegistry, и dedupe_started нашёл бы её вместо постановки
+    assert enq_kw[0].get("dedupe") is True
+    assert not enq_kw[0].get("dedupe_started"), \
+        "continuation с dedupe_started подавляет сам себя"
     enq.clear()
+    enq_kw.clear()
     run_repair_profiles()
     assert len(done) == 6
     assert enq == []  # кандидаты кончились — продолжение не нужно

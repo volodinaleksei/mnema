@@ -545,16 +545,20 @@ def _map_verbose_to_segments(payload: dict, vad_segments: list[dict],
         if rs is None or re is None:
             continue  # не-число/NaN/Infinity: сегмент внешнего ASR отброшен
         r = dict(r, start=rs, end=re)
+        t = (r.get("text") or "").strip()
         idx = _owner_vad(rs, re, starts, ends, order)
         if idx is None:
-            if dropped is not None:
+            # пустой сегмент вне окон — не потерянная речь: asr_unassigned
+            # считает только сегменты, чей текст реально нигде не прочитан
+            if dropped is not None and t:
                 dropped.append(rs)
             continue
-        eng = r.get("engine")
-        if isinstance(eng, str) and eng:
-            engs[idx].add(eng)
-        t = (r.get("text") or "").strip()
         if t:
+            # движок пустого сегмента строку не красит: учитываем только
+            # сегменты, чей текст попал в стенограмму
+            eng = r.get("engine")
+            if isinstance(eng, str) and eng:
+                engs[idx].add(eng)
             texts[idx].append(t)
             part = {"s": round(rs, 3), "e": round(re, 3), "t": t}
             ws = r.get("words")

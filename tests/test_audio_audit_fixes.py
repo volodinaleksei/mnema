@@ -368,6 +368,30 @@ def test_map_verbose_empty_text_not_counted_or_engine_tagged():
     assert dropped == []
 
 
+def test_map_verbose_empty_text_logprob_does_not_lower_confidence():
+    import math
+    from mnema.core.asr_client import _map_verbose_to_segments
+    vad = [{"t_start": 0.0, "t_end": 2.0}]
+    payload = {"language": "ru", "segments": [
+        {"start": 0.0, "end": 1.0, "text": "slovo", "avg_logprob": -0.1},
+        {"start": 1.0, "end": 2.0, "text": " ", "avg_logprob": -3.0}]}
+    out = _map_verbose_to_segments(payload, vad)
+    assert out[0]["confidence"] == pytest.approx(math.exp(-0.1))
+
+
+def test_map_verbose_non_string_text_is_ignored():
+    from mnema.core.asr_client import _map_verbose_to_segments
+    vad = [{"t_start": 0.0, "t_end": 2.0}]
+    payload = {"language": "ru", "segments": [
+        {"start": 0.0, "end": 1.0, "text": 123, "engine": "gigastt"},
+        {"start": 999.0, "end": 999.5, "text": {"bad": True}}]}
+    dropped: list[float] = []
+    out = _map_verbose_to_segments(payload, vad, dropped)
+    assert out[0]["text"] == ""
+    assert out[0]["engine"] is None
+    assert dropped == []
+
+
 # ---- аудит e70712f: гард сравнивает (id, t_start, t_end), не только id ---------
 
 def test_run_asr_text_guard_compares_window_times(env, monkeypatch):

@@ -545,7 +545,8 @@ def _map_verbose_to_segments(payload: dict, vad_segments: list[dict],
         if rs is None or re is None:
             continue  # не-число/NaN/Infinity: сегмент внешнего ASR отброшен
         r = dict(r, start=rs, end=re)
-        t = (r.get("text") or "").strip()
+        raw_text = r.get("text")
+        t = raw_text.strip() if isinstance(raw_text, str) else ""
         idx = _owner_vad(rs, re, starts, ends, order)
         if idx is None:
             # пустой сегмент вне окон — не потерянная речь: asr_unassigned
@@ -579,11 +580,13 @@ def _map_verbose_to_segments(payload: dict, vad_segments: list[dict],
                 if okw:
                     part["w"] = wl
             parts[idx].append(part)
-        lp = r.get("avg_logprob")
-        if lp is not None and _fnum(lp) is not None:
-            # числовое значение, а не сырой lp: строка "-1.2" проходит
-            # валидацию, но роняет sum() на всём payload (аудит 12.2026)
-            logprobs[idx].append(_fnum(lp))
+        if t:
+            lp = r.get("avg_logprob")
+            if lp is not None and _fnum(lp) is not None:
+                # числовое значение, а не сырой lp: строка "-1.2" проходит
+                # валидацию, но роняет sum() на всём payload (аудит 12.2026)
+                # пустой сегмент не должен размывать confidence строки
+                logprobs[idx].append(_fnum(lp))
     out: list[dict] = []
     for i, seg in enumerate(vad_segments):
         lp = logprobs[i]

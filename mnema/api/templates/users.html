@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import empty_state %}
 {% block title %}Пользователи — Mnema{% endblock %}
 {% block content %}
 <div class="page-head"><h2>Пользователи</h2></div>
@@ -23,6 +24,7 @@
     Смена/сброс пароля отзывают все живые сессии пользователя.</p>
 </div>
 
+{% if users %}
 <div class="table-wrap">
 <table class="users-table">
 <tr><th>№</th><th>Имя входа</th><th>Роль</th><th>Состояние</th>
@@ -65,4 +67,8 @@
 {% endfor %}
 </table>
 </div>
+{% else %}
+<div class="card">{{ empty_state('Пользователей пока нет',
+  'Создайте первую учётную запись в форме выше — она сможет входить в панель.') }}</div>
+{% endif %}
 {% endblock %}

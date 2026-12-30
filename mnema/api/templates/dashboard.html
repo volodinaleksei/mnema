@@ -10,74 +10,86 @@
       <button type="button" onclick="checkCapabilities(true)">Проверить</button></span>
   </div>
   <div class="table-wrap">
-  <table>
-    <tr><th>Языковая модель</th><td>
+  <table class="kv-table svc-table">
+    <tr><th>Языковая модель</th><td><div class="svc-val">
       {%- set l = caps.llm %}
       {%- if l.probe and l.probe.ok %}<span class="badge done" id="cap-llm-badge">Работает</span>
       {%- elif l.probe %}<span class="badge failed" id="cap-llm-badge">Не отвечает</span>
       {%- elif l.state == 'not_configured' %}<span class="badge not_configured" id="cap-llm-badge">Не настроено</span>
       {%- else %}<span class="badge pending" id="cap-llm-badge">Не проверено</span>{% endif %}
       <span class="muted">сервер={{ l.backend or '—' }}, модель={{ l.model or '—' }}</span>
-      <span class="muted" id="cap-llm-detail">{% if l.probe %} · проверка: {{ 'в порядке' if l.probe.ok else l.probe.detail }}{% if l.probe.checked_ts %} · проверено {{ l.probe.checked_ts|msk_iso }}{% endif %}{% endif %}</span></td></tr>
-    <tr><th>Распознавание речи</th><td>
+      <span class="muted" id="cap-llm-detail">{% if l.probe %} · проверка: {{ 'в порядке' if l.probe.ok else l.probe.detail }}{% if l.probe.checked_ts %} · проверено {{ l.probe.checked_ts|msk_iso }}{% endif %}{% endif %}</span>
+    </div></td></tr>
+    <tr><th>Распознавание речи</th><td><div class="svc-val">
       {%- set a = caps.asr %}
       {%- if a.probe and a.probe.ok %}<span class="badge done" id="cap-asr-badge">Работает</span>
       {%- elif a.probe %}<span class="badge failed" id="cap-asr-badge">Не отвечает</span>
       {%- elif a.state == 'not_configured' %}<span class="badge not_configured" id="cap-asr-badge">Не настроено</span>
       {%- else %}<span class="badge pending" id="cap-asr-badge">Не проверено</span>{% endif %}
       <span class="muted">сервер={{ a.backend }}, модель={{ a.model or '—' }}</span>
-      <span class="muted" id="cap-asr-detail">{% if a.probe %} · проверка: {{ 'в порядке' if a.probe.ok else a.probe.detail }}{% if a.probe.checked_ts %} · проверено {{ a.probe.checked_ts|msk_iso }}{% endif %}{% endif %}</span></td></tr>
-    <tr><th>Почта (расписание)</th><td>
+      <span class="muted" id="cap-asr-detail">{% if a.probe %} · проверка: {{ 'в порядке' if a.probe.ok else a.probe.detail }}{% if a.probe.checked_ts %} · проверено {{ a.probe.checked_ts|msk_iso }}{% endif %}{% endif %}</span>
+    </div></td></tr>
+    <tr><th>Почта (расписание)</th><td><div class="svc-val">
       {% set m = caps.mail %}
       <span class="badge {{ mail_health.state }}" id="mail-badge">{{ mail_health.label }}</span>
       <span class="muted">сервер={{ m.host or '—' }}, ящик={{ m.mailbox or '—' }}</span>
       {% if mail_state.last_check_local %}<span class="muted"> · проверено {{ mail_state.last_check_local }}</span>{% endif %}
       {% if mail_health.detail %}<span class="muted"> · {{ mail_health.detail }}</span>{% endif %}
-      <button type="button" id="mail-check" onclick="checkMail()">Проверить</button>
-      <span id="mail-check-status" class="muted"></span>
-      <span class="muted"> · <a href="/mail">настройка и проверка</a></span></td></tr>
-    <tr><th>Выгрузка в шару (SMB)</th><td>
+      <span class="svc-actions">
+        <button type="button" id="mail-check" onclick="checkMail()">Проверить</button>
+        <span id="mail-check-status" class="muted"></span>
+        <span class="muted nowrap"><a href="/mail">настройка и проверка</a></span>
+      </span>
+    </div></td></tr>
+    <tr><th>Выгрузка в шару (SMB)</th><td><div class="svc-val">
       {% set e = caps.export %}
       {% if e.state == 'configured' %}
         <span class="badge done" id="cap-export-badge">Работает</span>
-        <span class="muted">каталог={{ e.path }}</span>
       {% elif e.state == 'not_configured' %}
         <span class="badge not_configured" id="cap-export-badge">Не настроена</span>
-        <span class="muted">{{ e.detail }}</span>
       {% elif e.state == 'pending' %}
         <span class="badge pending" id="cap-export-badge">Не проверено</span>
-        <span class="muted">{{ e.detail }}</span>
       {% else %}
         <span class="badge failed" id="cap-export-badge">Небезопасна</span>
-        <span class="muted">каталог={{ e.path or '—' }} · {{ e.detail }}</span>
       {% endif %}
-      <span class="muted" id="cap-export-detail"></span></td></tr>
-    <tr><th>Сессия Zoom</th><td>
+      <span class="muted" id="cap-export-detail">{% if e.state == 'configured' %}каталог={{ e.path }}{% elif e.state == 'misconfigured' %}каталог={{ e.path or '—' }} · {{ e.detail }}{% else %}{{ e.detail }}{% endif %}</span>
+    </div></td></tr>
+    <tr><th>Сессия Zoom</th><td><div class="svc-val">
       {% if zoom_health %}
         <span class="badge {{ 'done' if zoom_health.ok else 'failed' }}" id="zoom-badge">{{ 'В порядке' if zoom_health.ok else 'Проблема' }}</span>
-        {% if not zoom_health.ok and zoom_health.detail %}<span class="muted">{{ zoom_health.detail }}</span>{% endif %}
+        {% if not zoom_health.ok %}<span class="muted">{{ zoom_health.detail or 'причина не указана — повторите проверку' }}</span>{% endif %}
         <span class="muted"> · проверено {{ zoom_health.checked_ts|msk }}</span>
       {% else %}<span class="badge pending" id="zoom-badge">Не проверено</span>
         <span class="muted">проверка ещё не выполнялась</span>{% endif %}
-      <button type="button" id="zoom-check" onclick="checkZoomSession()">Проверить</button>
-      <span id="zoom-check-status" class="muted"></span></td></tr>
-    <tr><th>VNC: экран настройки</th><td>
+      <span class="svc-actions">
+        <button type="button" id="zoom-check" onclick="checkZoomSession()">Проверить</button>
+        <span id="zoom-check-status" class="muted"></span>
+      </span>
+    </div></td></tr>
+    <tr><th>VNC: экран настройки</th><td><div class="svc-val">
       {% if vnc_setup and vnc_setup.status in ('ready','running') %}
         <span class="badge done">Активна</span>
-        <a href="{{ vnc_setup.url }}" target="_blank" rel="noopener" class="btn"
-           title="Живой браузер с Zoom: войдите в аккаунт — печенье и отпечатки сохранятся в базовый профиль">Открыть экран настройки</a>
-        <button type="button" id="setup-restart" onclick="restartSetupVnc()">Пересоздать</button>
+        <span class="svc-actions">
+          <a href="{{ vnc_setup.url }}" target="_blank" rel="noopener" class="btn"
+             title="Живой браузер с Zoom: войдите в аккаунт — печенье и отпечатки сохранятся в базовый профиль">Открыть экран настройки</a>
+          <button type="button" id="setup-restart" onclick="restartSetupVnc()">Пересоздать</button>
+          <span id="setup-vnc-status" class="muted"></span>
+        </span>
       {% else %}
         {% if vnc_setup and vnc_setup.status == 'failed' %}
           <span class="badge failed">Сбой</span>
           {% if vnc_setup.error %}<span class="muted">{{ vnc_setup.error }}</span>{% endif %}
-        {% else %}<span class="muted">не создана</span>{% endif %}
-        <button type="button" class="primary" id="setup-create" onclick="createSetupVnc()">Создать VNC-сессию настройки</button>
+        {% else %}<span class="badge pending">Не создана</span>{% endif %}
+        <span class="svc-actions">
+          <button type="button" class="primary" id="setup-create" onclick="createSetupVnc()">Создать VNC-сессию настройки</button>
+          <span id="setup-vnc-status" class="muted"></span>
+        </span>
       {% endif %}
-      <span id="setup-vnc-status" class="muted"></span>
-      <div class="muted">В открывшемся браузере выполните вход в Zoom — профиль будет использован всеми записями.</div></td></tr>
-    <tr><th>Очередь задач</th><td>
-      <span class="badge {{ 'done' if queue_ok else 'failed' }}">{{ 'Доступна' if queue_ok else 'Недоступна' }}</span></td></tr>
+      <div class="muted svc-note">В открывшемся браузере выполните вход в Zoom — профиль будет использован всеми записями.</div>
+    </div></td></tr>
+    <tr><th>Очередь задач</th><td><div class="svc-val">
+      <span class="badge {{ 'done' if queue_ok else 'failed' }}">{{ 'Доступна' if queue_ok else 'Недоступна' }}</span>
+    </div></td></tr>
   </table>
   </div>
 </div>
@@ -90,6 +102,7 @@
      hx-target="#dash-live" hx-swap="outerHTML" hx-trigger="every 10s"{% endif %}>
 <div class="card">
   <h3>Активные записи{% if active|selectattr('status', 'equalto', 'recording')|list %} <span class="rec-dot" aria-hidden="true"></span>{% endif %}</h3>
+  {% if active %}
   <div class="table-wrap">
   <table>
     <tr><th>№</th><th>Тема</th><th class="col-zoom">Встреча Zoom</th><th>Начало (МСК)</th><th>Статус</th><th>VNC</th><th>Действия</th></tr>
@@ -106,13 +119,15 @@
       <td>{% if j.status in ('launching','recording') %}
         <button hx-post="/jobs/{{ j.id }}/leave" title="Выйти из созвона: запись будет обработана" hx-confirm="Бот выйдет из созвона, запись будет обработана. Завершить встречу?" hx-swap="none" hx-on="htmx:afterOnLoad: if(event.detail.xhr.status < 400) location.reload()">Выйти</button>
         {% else %}<span class="muted">—</span>{% endif %}</td></tr>
-    {% else %}<tr><td colspan="7">{{ empty_state('Активных записей нет',
-      'Здесь появятся встречи, которые бот записывает прямо сейчас.') }}</td></tr>{% endfor %}
+    {% endfor %}
   </table>
   </div>
+  {% else %}{{ empty_state('Активных записей нет',
+    'Здесь появятся встречи, которые бот записывает прямо сейчас.') }}{% endif %}
 </div>
 <div class="card">
   <h3>Последние сбои</h3>
+  {% if recent_failed %}
   <div class="table-wrap">
   <table>
     <tr><th>№</th><th>Тема</th><th>Причина</th><th class="col-when">Когда (МСК)</th></tr>
@@ -123,10 +138,11 @@
       <td title="{{ action_ru(fcode) }}">{{ reason_ru(fcode) }}
         {% if fcode and fcode != reason_ru(fcode) %}<span class="muted">({{ fcode }})</span>{% endif %}</td>
       <td class="col-when">{{ j.ended_ts|msk }}</td></tr>
-    {% else %}<tr><td colspan="4">{{ empty_state('Сбоев нет',
-      'Последние неудачные встречи появятся здесь.') }}</td></tr>{% endfor %}
+    {% endfor %}
   </table>
   </div>
+  {% else %}{{ empty_state('Сбоев нет',
+    'Последние неудачные встречи появятся здесь.') }}{% endif %}
 </div>
 <div class="card">
   <h3>Задачи по статусам</h3>
@@ -185,7 +201,13 @@ function applyExport(info) {
   badge.className = 'badge ' + cls;
   badge.textContent = label;
   if (detail) {
-    detail.textContent = info.detail ? ' · ' + info.detail : '';
+    if (info.state === 'configured') {
+      detail.textContent = 'каталог=' + (info.path || '—');
+    } else if (info.state === 'misconfigured') {
+      detail.textContent = 'каталог=' + (info.path || '—') + ' · ' + (info.detail || '');
+    } else {
+      detail.textContent = info.detail || '';
+    }
   }
 }
 function checkCapabilities(force) {

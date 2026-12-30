@@ -53,6 +53,22 @@ def _cached_dependencies() -> tuple[bool, dict | None]:
                              queue=queue_ok, session=session_ok)
     return queue_ok, session_ok
 
+def snapshot() -> dict:
+    """Снимок состояния для /health и HTML-страницы /status: без синхронных
+    probe внешних сервисов (LLM/ASR), с кэшированными пробами БД/Redis."""
+    caps = capability_status(probe=False)
+    queue_ok, session_ok = _cached_dependencies()
+    return {
+        "status": "degraded" if not queue_ok else "ok",
+        "capabilities": {
+            "llm": caps["llm"], "asr": caps["asr"], "mail": caps["mail"],
+            "links": caps["links"], "export": caps["export"],
+        },
+        "zoom_session": session_ok,
+        "queue": queue_ok,
+    }
+
+
 @router.get("/health")
 def health(request: Request):
     """P2-5: раньше всегда возвращал 200/"ok", даже когда redis лежал и
@@ -67,27 +83,15 @@ def health(request: Request):
     capabilities и состояние Zoom-сессии — только аутентифицированному
     (машина-ключ или вошедший пользователь)."""
     full = authenticated(request)
-    caps = capability_status(probe=False)
-    queue_ok, session_ok = _cached_dependencies()
-    llm = caps["llm"]
-    asr = caps["asr"]
-    mail = caps["mail"]
-    degraded = not queue_ok
-    payload = {
-        "status": "degraded" if degraded else "ok",
-        "capabilities": {
-            "llm": llm, "asr": asr, "mail": mail, "links": caps["links"],
-            "export": caps["export"],
-        },
-        "zoom_session": session_ok,
-        "queue": queue_ok,
-    }
+    payload = snapshot()
+    degraded = not payload["queue"]
     if degraded:
         return JSONResponse(payload if full else
-                            {"status": payload["status"], "queue": queue_ok},
+                            {"status": payload["status"],
+                             "queue": payload["queue"]},
                             status_code=503)
     if not full:
-        return {"status": payload["status"], "queue": queue_ok}
+        return {"status": payload["status"], "queue": payload["queue"]}
     return payload
 
 

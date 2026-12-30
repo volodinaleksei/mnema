@@ -121,6 +121,17 @@ def _status_counts() -> dict:
         return dict(rows)
 
 
+@router.get("/status", response_class=HTMLResponse)
+def web_status(request: Request):
+    """Стилизованная страница состояния системы (рядом с машинным /health)."""
+    from .health import snapshot
+    from ..core.mail_sync import status as mail_status
+    snap = snapshot()
+    snap["mail_health"] = _mail_health(mail_status())
+    return templates.TemplateResponse(request, "system_status.html", {
+        "request": request, "h": snap})
+
+
 @router.get("/schedule", response_class=HTMLResponse)
 def web_schedule(request: Request, day: str | None = None,
                  week: str | None = None):
@@ -462,7 +473,9 @@ def web_job_log(request: Request, jid: int):
             raise HTTPException(404)
         events = s.scalars(select(SessionEvent).where(
             SessionEvent.job_id == jid).order_by(SessionEvent.ts.desc()).limit(300)).all()
-    return templates.TemplateResponse(request, "job_log.html", {
+    tpl = ("job_log.html" if request.headers.get("HX-Request") == "true"
+           else "job_log_page.html")
+    return templates.TemplateResponse(request, tpl, {
         "request": request, "job": job, "events": events,
         "stages": build_stages(jid)})
 
@@ -474,7 +487,9 @@ def web_job_stages(request: Request, jid: int):
         job = s.get(Job, jid)
         if job is None:
             raise HTTPException(404)
-    return templates.TemplateResponse(request, "job_stages.html", {
+    tpl = ("job_stages.html" if request.headers.get("HX-Request") == "true"
+           else "job_stages_page.html")
+    return templates.TemplateResponse(request, tpl, {
         "request": request, "job": job, "stages": build_stages(jid)})
 
 

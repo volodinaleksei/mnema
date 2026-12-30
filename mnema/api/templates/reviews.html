@@ -17,24 +17,28 @@
     <form onsubmit="answer({{ r.id }}, {{ cand.id }}, null);return false;">
       <button type="submit">Да, это {{ cand.employee_name }}</button>
     </form>
-    <form class="mt-md" onsubmit="return createFor({{ r.id }})">
-      Или выберите другого сотрудника из реестра / создайте нового:
-      <select id="sel_{{ r.id }}">
-        <option value="">— создать нового: </option>
-        {% for p in profiles %}<option value="{{ p.id }}">{{ p.employee_name }}</option>{% endfor %}
-      </select>
-      <input placeholder="ФИО нового (если нет выше)" id="name_{{ r.id }}">
-      <button type="submit">Применить</button>
+    <form class="assign-form" onsubmit="return createFor({{ r.id }})">
+      <span class="muted">Или выберите другого сотрудника из реестра / создайте нового:</span>
+      <div class="form-row">
+        <select id="sel_{{ r.id }}">
+          <option value="">— создать нового: </option>
+          {% for p in profiles %}<option value="{{ p.id }}">{{ p.employee_name }}</option>{% endfor %}
+        </select>
+        <input placeholder="ФИО нового (если нет в реестре)" id="name_{{ r.id }}">
+        <button type="submit">Применить</button>
+      </div>
     </form>
   {% else %}
     <p>Голос не опознан{% if r.similarity %}, лучшее сходство {{ sim_pct }}% (ниже порога){% endif %}. Выберите сотрудника или создайте профиль:</p>
-    <form onsubmit="return createFor({{ r.id }})">
-      <select id="sel_{{ r.id }}">
-        <option value="">— создать нового: </option>
-        {% for p in profiles %}<option value="{{ p.id }}">{{ p.employee_name }}</option>{% endfor %}
-      </select>
-      <input placeholder="ФИО нового (если нет выше)" id="name_{{ r.id }}">
-      <button type="submit">Применить</button>
+    <form class="assign-form" onsubmit="return createFor({{ r.id }})">
+      <div class="form-row">
+        <select id="sel_{{ r.id }}">
+          <option value="">— создать нового: </option>
+          {% for p in profiles %}<option value="{{ p.id }}">{{ p.employee_name }}</option>{% endfor %}
+        </select>
+        <input placeholder="ФИО нового (если нет в реестре)" id="name_{{ r.id }}">
+        <button type="submit">Применить</button>
+      </div>
     </form>
   {% endif %}
   <p class="mt-sm"><button type="button" title="Пометить кластер как гостя/неизвестного участника: имя попадёт в стенограмму, профиль в реестре не создаётся"

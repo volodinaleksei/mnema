@@ -13,7 +13,7 @@
 :root[data-theme="dark"]{
   --bg:#0b0d10; --bg-elev:#14171c; --bg-card:#151920; --bg-hover:#1b2028;
   --border:#252b35; --border-soft:#1e242e;
-  --text:#e8ebf0; --text-muted:#8b94a3; --text-faint:#5d6675;
+  --text:#e8ebf0; --text-muted:#8b94a3; --text-faint:#828c9c;
   --accent:#5b9dff; --accent-soft:rgba(91,157,255,.14);
   --ok:#3ecf8e; --ok-soft:rgba(62,207,142,.14);
   --warn:#e8b33c; --warn-soft:rgba(232,179,60,.14);
@@ -27,7 +27,7 @@
 :root[data-theme="light"]{
   --bg:#f4f6f9; --bg-elev:#ffffff; --bg-card:#ffffff; --bg-hover:#eef2f7;
   --border:#dde3ec; --border-soft:#e7ecf3;
-  --text:#1a2230; --text-muted:#5f6b7d; --text-faint:#93a0b1;
+  --text:#1a2230; --text-muted:#5f6b7d; --text-faint:#687485;
   --accent:#2f6fed; --accent-soft:rgba(47,111,237,.1);
   --ok:#14945c; --ok-soft:rgba(20,148,92,.12);
   --warn:#b2790a; --warn-soft:rgba(178,121,10,.12);
@@ -105,6 +105,9 @@ h3{font-size:1.02rem;font-weight:650;margin:0 0 .8rem}
 .table-wrap{overflow-x:auto;border-radius:12px;border:1px solid var(--border-soft);background:var(--bg-card)}
 table{border-collapse:collapse;width:100%}
 th,td{padding:.55rem .8rem;text-align:left;font-size:.9rem;border-bottom:1px solid var(--border-soft);vertical-align:top}
+.kv-table > tbody > tr > th{width:1%;white-space:nowrap;padding-right:1.2rem}
+.kv-table > tbody > tr > td{min-width:0}
+.prop-table > tbody > tr > th{width:22%;white-space:normal;min-width:9rem}
 th{color:var(--text-muted);font-weight:600;font-size:.78rem;text-transform:uppercase;letter-spacing:.05em;
   background:var(--bg-elev)}
 tr:last-child td{border-bottom:none}
@@ -155,6 +158,10 @@ audio{width:100%;height:36px}
 
 pre{white-space:pre-wrap}
 .log{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.8rem;max-height:400px;overflow:auto;border-radius:12px}
+.log table td:first-child,.log table th:first-child{white-space:nowrap}
+.log table td:nth-child(2){white-space:nowrap}
+.log-detail{display:block;max-height:4.6rem;overflow:auto;margin-top:.2rem;
+  white-space:pre-wrap;overflow-wrap:anywhere;font-size:.82rem;line-height:1.4}
 /* стенограмма протокола свёрнута (см. protocol_detail.html) */
 details.transcript>summary{cursor:pointer;font-size:1.02rem;font-weight:650;margin-bottom:.2rem}
 details.transcript[open]>summary{margin-bottom:.8rem}
@@ -216,7 +223,7 @@ input[type="file"]::file-selector-button:hover{border-color:var(--accent);color:
   body.nav-open{overflow:hidden}
   main{padding:1rem .9rem 2.5rem;min-width:0;max-width:100%}
   .card{min-width:0}
-  .table-wrap{max-width:100%}
+  .table-wrap{max-width:100%;-webkit-overflow-scrolling:touch}
   input,select,textarea{max-width:100%}
 }
 .when-inline{display:none}
@@ -226,16 +233,32 @@ input[type="file"]::file-selector-button:hover{border-color:var(--accent);color:
   /* узкий экран: колонка «Когда» не влезает — дата становится строкой под темой */
   .col-when{display:none}
   .when-inline{display:block;font-size:.78rem;margin-top:.15rem}
-  /* длинные коды (stalled_processing и т.п.) ломали min-content таблицы —
-     без переноса колонка уезжала за край вместо сжатия */
-  .table-wrap td,.table-wrap th{overflow-wrap:anywhere}
+  /* На телефоне таблицы не сжимаем до одной буквы в столбик: широкие
+     списки скроллятся по горизонтали внутри .table-wrap, а таблицы
+     «подпись → значение» раскладываются в карточку (см. .kv-table ниже). */
+  .table-wrap td,.table-wrap th{overflow-wrap:break-word}
+  .table-wrap table:not(.kv-table){min-width:40rem}
+  .table-wrap table.kv-table{min-width:0}
+  .table-wrap table.jobs-table{min-width:34rem}
+  .table-wrap table.voices-table{min-width:60rem}
+  .table-wrap table.users-table{min-width:54rem}
+  .table-wrap .log table{min-width:36rem}
+  .kv-table > tbody > tr{display:block;padding:.5rem .8rem;border-bottom:1px solid var(--border-soft)}
+  .kv-table > tbody > tr:last-child{border-bottom:none}
+  .kv-table > tbody > tr > th,.kv-table > tbody > tr > td{display:block;width:auto;border:none;
+    padding:0;background:transparent;white-space:normal}
+  .kv-table > tbody > tr > th{font-size:.72rem;margin-bottom:.2rem}
+  .kv-table > tbody > tr > td{font-size:.92rem}
+  .kv-table > tbody > tr:hover > td{background:transparent}
+  .svc-actions{margin-left:0}
+  .assign-form select,.assign-form input{flex:1 1 100%}
 }
 input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor:pointer}
 /* Группировка начала и конца встречи в один контрол диапазона */
 .dt-range{display:inline-flex;align-items:center;gap:.45rem;background:var(--bg-elev);
   border:1px solid var(--border);border-radius:.55rem;padding:.3rem .7rem}
 .dt-range:focus-within{outline:2px solid var(--accent);outline-offset:1px}
-.dt-range input[type="datetime-local"]{border:none;background:transparent;padding:0;min-width:0;font-variant-numeric:tabular-nums}
+.dt-range input[type="datetime-local"]{border:none;background:transparent;padding:0;min-width:10rem;flex:1 1 10rem;font-variant-numeric:tabular-nums}
 .dt-range input[type="datetime-local"]:focus{outline:none}
 .dt-range-icon{font-size:.95rem;line-height:1}
 .dt-range-label{font-size:.72rem;text-transform:uppercase;letter-spacing:.05em;color:var(--text-faint);white-space:nowrap}
@@ -275,7 +298,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor
 .status-card.warn{border-top:3px solid var(--warn)}
 .status-card.warn .status-icon{color:var(--warn)}
 .muted-plain{font-weight:400}
-.status-link{color:inherit;text-decoration:none}
+.status-link{color:inherit;text-decoration:none;white-space:nowrap}
 .status-link:hover{text-decoration:none}
 .status-link:hover .badge{border-color:var(--accent)}
 .mt-card{margin-top:1rem}
@@ -295,16 +318,40 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor
 .form-row+.form-row{margin-top:.7rem}
 .preset-row{display:flex;gap:.5rem;align-items:center;margin-bottom:.3rem;flex-wrap:wrap}
 .rec-panel{margin-top:.7rem}
+.svc-val{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .6rem}
+.svc-actions{margin-left:auto;display:inline-flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+.svc-note{flex-basis:100%}
+.schedule-form select{flex:0 1 12rem;min-width:0}
+.schedule-form input[name="meeting_link"],
+.start-form input[name="meeting_link"]{flex:2 1 20rem;min-width:14rem}
+.schedule-form input[name="topic"],
+.start-form input[name="topic"]{flex:1 1 12rem;min-width:9rem}
+.schedule-form .dt-range{flex:0 1 29rem;max-width:100%;min-width:0}
+.preset-add-form input[name="title"]{flex:1 1 16rem;min-width:11rem}
+.preset-add-form input[name="meeting_link"]{flex:2 1 20rem;min-width:14rem}
+.preset-add-form input[name="pwd"]{flex:1 1 13rem;min-width:10rem}
+.start-form select{flex:0 1 12rem;min-width:0}
+@media (max-width:640px){.schedule-form .dt-range{flex:1 1 100%}}
+.assign-form{display:flex;flex-direction:column;gap:.45rem;margin-top:.5rem}
+.assign-form select{flex:1 1 15rem;min-width:12rem}
+.assign-form input{flex:1 1 16rem;min-width:11rem}
+.assign-form button{flex:0 0 auto}
+.audio-label{font-size:.8rem;margin:.4rem 0 .2rem}
+.upload-form{max-width:46rem}
+.upload-form input#topic,.upload-form input#note{width:100%}
+.upload-form input#meeting_date{width:100%;max-width:18rem}
 .voices-table th,.users-table th{white-space:nowrap}
 .voices-table td,.users-table td{vertical-align:middle}
+.voices-table td:nth-child(2){min-width:10.5rem}
+.voices-table td:nth-child(6){min-width:17rem;font-size:.82rem;line-height:1.45}
 .users-table td,.users-table th{padding:.55rem .6rem}
 .users-table td:nth-child(5),.users-table td:nth-child(6){white-space:nowrap}
 .voice-reg-form input:not([type="checkbox"]){flex:1 1 12rem;min-width:9rem}
 .voice-reg-form .check-label{display:inline-flex;align-items:center;gap:.4rem;flex:1 1 20rem;min-width:0;font-size:.85rem}
 .voice-reg-form .check-label input{flex:none;margin:0}
-.voice-actions{display:grid;grid-template-columns:auto auto;gap:.35rem;justify-items:start}
+.voice-actions{display:grid;grid-template-columns:1fr 1fr;gap:.35rem;width:100%;min-width:13rem}
 .voice-actions .btn-wide{grid-column:1/-1}
-.voice-actions button{margin:0;white-space:nowrap;padding:.35rem .65rem;font-size:.85rem}
+.voice-actions button{margin:0;white-space:nowrap;padding:.35rem .65rem;font-size:.85rem;width:100%}
 .user-create-form input[name="username"]{flex:1 1 16rem;min-width:12rem}
 .user-create-form input[name="password"]{flex:1 1 10rem;min-width:8rem}
 .user-role-form{display:flex;gap:.4rem;align-items:center;flex-wrap:nowrap;white-space:nowrap}
@@ -391,7 +438,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor
   border-radius:50%;background:var(--err)}
 .sched-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:.4rem;overflow-x:auto}
 .sched-cell{border:1px solid var(--border-soft);border-radius:.7rem;background:var(--bg-elev);
-  min-height:9.5rem;display:flex;flex-direction:column;min-width:0}
+  min-height:8rem;display:flex;flex-direction:column;min-width:0}
 .sched-cell.is-weekend{background:var(--bg-card)}
 .sched-cell.is-today{border-color:var(--accent)}
 .sched-cell.is-selected{box-shadow:inset 0 0 0 1px var(--accent)}
@@ -448,7 +495,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{opacity:0;cursor
       {% endif %}
       <a href="/voices" class="{{ 'active' if path.startswith('/voices') }}"{% if path.startswith('/voices') %} aria-current="page"{% endif %}>Реестр голосов</a>
       <a href="/mail" class="{{ 'active' if path.startswith('/mail') }}"{% if path.startswith('/mail') %} aria-current="page"{% endif %}>Почта</a>
-      <a href="/health" target="_blank" rel="noopener" class="{{ 'active' if path.startswith('/health') }}"{% if path.startswith('/health') %} aria-current="page"{% endif %}>Состояние системы</a>
+      <a href="/status" class="{{ 'active' if path.startswith('/status') }}"{% if path.startswith('/status') %} aria-current="page"{% endif %}>Состояние системы</a>
       {% if role == 'admin' %}
       <div class="nav-group">Управление</div>
       <a href="/users" class="{{ 'active' if path.startswith('/users') }}"{% if path.startswith('/users') %} aria-current="page"{% endif %}>Пользователи</a>

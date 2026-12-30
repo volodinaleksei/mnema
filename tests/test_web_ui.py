@@ -633,3 +633,124 @@ def test_admin_flag_default_is_fail_closed():
         state=SimpleNamespace())) == "viewer"
     assert t.render(request=SimpleNamespace(
         state=SimpleNamespace(role="admin"))) == "admin"
+
+
+# ---- визуальный аудит 12.2026: мобильные таблицы, статус, журнал, формы ----
+
+def test_status_page_uses_ui_shell_and_sidebar_link(web):
+    """/status — стилизованная страница состояния; пункт меню ведёт на неё,
+    а машинный /health остаётся JSON."""
+    html = web.get("/status").text
+    assert "<title>Состояние системы — Mnema</title>" in html
+    assert 'href="/status" class="active" aria-current="page">Состояние системы' in html
+    assert 'href="/status" class=' in web.get("/").text
+    assert web.get("/health").headers["content-type"].startswith("application/json")
+
+
+def test_status_page_degraded_queue_warning(web, monkeypatch):
+    from mnema.api import health
+
+    monkeypatch.setattr(health, "_cached_dependencies",
+                        lambda: (False, None))
+    html = web.get("/status").text
+    assert "Очередь задач недоступна" in html
+    assert "Недоступна" in html
+
+
+def test_health_snapshot_matches_health_contract(web):
+    from mnema.api.health import snapshot
+    snap = snapshot()
+    assert set(snap) == {"status", "capabilities", "zoom_session", "queue"}
+    assert set(snap["capabilities"]) == {"llm", "asr", "mail", "links", "export"}
+
+
+def test_job_log_direct_link_is_styled_page_fragment_for_htmx(web):
+    jid = _mk_job(status="processing", topic="Журнальная")
+    full = web.get(f"/jobs/{jid}/log").text
+    assert 'class="sidebar"' in full
+    assert 'class="log"' in full
+    frag = web.get(f"/jobs/{jid}/log", headers={"HX-Request": "true"}).text
+    assert 'class="log"' in frag
+    assert 'class="sidebar"' not in frag
+
+
+def test_job_stages_direct_link_is_styled_page_fragment_for_htmx(web):
+    jid = _mk_job(status="processing", topic="Стадийная")
+    full = web.get(f"/jobs/{jid}/stages").text
+    assert 'class="sidebar"' in full
+    assert 'class="stages"' in full
+    frag = web.get(f"/jobs/{jid}/stages", headers={"HX-Request": "true"}).text
+    assert 'class="stages"' in frag
+    assert 'class="sidebar"' not in frag
+
+
+def test_reviews_assignment_form_is_grouped(web):
+    jid = _mk_job()
+    _mk_review(jid)
+    html = web.get("/reviews").text
+    assert 'class="assign-form"' in html
+    assert 'placeholder="ФИО нового (если нет в реестре)"' in html
+
+
+def test_dashboard_export_detail_not_duplicated(web, monkeypatch):
+    from mnema.api import web_ui
+    caps = {
+        "llm": {"state": "not_configured", "backend": "", "model": "", "probe": None},
+        "asr": {"state": "not_configured", "backend": "", "model": "", "probe": None},
+        "mail": {"host": "", "mailbox": ""},
+        "links": {"state": "not_configured", "url": "", "detail": ""},
+        "export": {"state": "not_configured", "path": None,
+                   "detail": "EXPORT_DIR не задан — выгрузка в шару выключена"},
+    }
+    monkeypatch.setattr(web_ui, "capability_status", lambda probe=True: caps)
+    html = web.get("/").text
+    assert html.count("EXPORT_DIR не задан — выгрузка в шару выключена") == 1
+    assert 'id="cap-export-detail"' in html
+
+
+def test_voices_dims_rendered_human_readable(web, monkeypatch):
+    from mnema.core import voice_diagnostics
+    diag = {
+        "current_embedding_model": "model-x",
+        "profiles": {"total": 29, "compatible": 29, "needs_reembed": 0,
+                     "repairable": 0, "unrepairable": 0, "dims": {"256": 29}},
+        "segments": {"total": 0, "unresolved_pct": 0, "by_source": {}},
+        "reviews": {"pending": 0, "timeout": 0},
+        "diarization": {"jobs_with_turns": 0, "jobs_total": 0,
+                        "diar_failed_jobs": 0},
+    }
+    monkeypatch.setattr(voice_diagnostics, "collect_diagnostics",
+                        lambda profiles=None: diag)
+    html = web.get("/voices").text
+    assert "256-D: 29" in html
+    assert "{'256'" not in html
+
+
+def test_stats_text_localizes_metrics():
+    from mnema.api.common import stats_text
+    text = stats_text({
+        "confirmed": 2, "enrollments": 3,
+        "reverify_done": {"ts": "2026-12-01T10:20:30", "detail": "ok"},
+        "profile_reembed": {"ts": "2026-12-02T11:00:00", "detail": "done"},
+        "reverify_failed": {"ts": "2026-12-03T12:00:00", "detail": "err"},
+    })
+    assert "записей: 3" in text
+    assert "перепроверка: 2026-12-01 10:20" in text
+    assert "пересборка эталона: 2026-12-02 11:00" in text
+    assert "ошибка перепроверки: 2026-12-03 12:00" in text
+
+
+def test_mobile_tables_no_letter_wrap_and_kv_cards():
+    """Узкий экран: широкие таблицы скроллятся, а «подпись → значение»
+    раскладываются в карточку — слова не рвутся по буквам."""
+    from pathlib import Path
+    text = Path(__file__).resolve().parents[1].joinpath(
+        "mnema", "api", "templates", "base.html").read_text(encoding="utf-8")
+    assert ".table-wrap td,.table-wrap th{overflow-wrap:anywhere}" not in text
+    assert ".table-wrap table:not(.kv-table){min-width:40rem}" in text
+    assert ".kv-table > tbody > tr{display:block" in text
+
+
+def test_users_empty_state_shown(web):
+    html = web.get("/users").text
+    assert "Пользователей пока нет" in html

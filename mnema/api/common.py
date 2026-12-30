@@ -173,12 +173,14 @@ def stats_text(stats: dict | None) -> str:
     if not stats:
         return "—"
     labels = [("confirmed", "подтверждено"), ("auto_confirmed", "авто"),
-              ("enrollments", "enroll"), ("backfill_clusters", "кластеров в эталоне")]
+              ("enrollments", "записей"), ("backfill_clusters", "кластеров в эталоне")]
     parts = [f"{lbl}: {stats[key]}" for key, lbl in labels if stats.get(key)]
-    for ev in ("reverify_done", "reverify_failed", "profile_reembed"):
+    event_labels = {"reverify_done": "перепроверка",
+                    "reverify_failed": "ошибка перепроверки",
+                    "profile_reembed": "пересборка эталона"}
+    for ev, mark in event_labels.items():
         info = stats.get(ev)
         if isinstance(info, dict) and info.get("ts"):
-            mark = "ошибка перепроверки" if ev == "reverify_failed" else ev
             parts.append(f"{mark}: {info['ts'][:16].replace('T', ' ')} ({info.get('detail', '')})")
     return "; ".join(parts) or "—"
 

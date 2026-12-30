@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Ход обработки встречи №{{ job.id }} — Mnema{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Навигационная цепочка">
+  <a href="/jobs">Встречи</a><span class="sep">/</span>
+  <a href="/jobs/{{ job.id }}">Встреча №{{ job.id }}</a><span class="sep">/</span>
+  <span class="cur">Ход обработки</span>
+</nav>
+<div class="page-head">
+  <h2>Ход обработки встречи №{{ job.id }} — {{ job.topic }}</h2>
+  <a class="btn" href="/jobs/{{ job.id }}">К встрече</a>
+</div>
+<div class="card">
+  {% include "job_stages.html" %}
+</div>
+{% endblock %}

@@ -19,8 +19,10 @@
 {% macro empty_state(title, hint=None, href=None, label=None, compact=False) -%}
 <div class="empty{{ ' compact' if compact }}">
   <svg class="empty-icon" width="26" height="26" viewBox="0 0 24 24" fill="none"
-       stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-    <circle cx="12" cy="12" r="9" stroke-dasharray="3 4"/>
+       stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
+       stroke-linejoin="round" aria-hidden="true">
+    <path d="M4 13h4l1.5 2.5h5L16 13h4"/>
+    <path d="M5.3 5.5h13.4a1.5 1.5 0 0 1 1.4 1l1.7 5.8v4.2a1.5 1.5 0 0 1-1.5 1.5H3.7A1.5 1.5 0 0 1 2.2 16.5v-4.2l1.7-5.8a1.5 1.5 0 0 1 1.4-1z"/>
   </svg>
   <span class="empty-title">{{ title }}</span>
   {% if hint %}<span class="empty-hint">{{ hint }}</span>{% endif %}

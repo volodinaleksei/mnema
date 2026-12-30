@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% set caps = h.capabilities %}
+{% block title %}Состояние системы — Mnema{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h2>Состояние системы</h2>
+  <div class="form-row">
+    <a class="btn" href="/">Панель управления</a>
+    <a class="btn" href="/health" target="_blank" rel="noopener">JSON /health</a>
+  </div>
+</div>
+
+{% if h.status == 'degraded' %}
+<div class="card callout-warn">
+  <strong>Очередь задач недоступна.</strong>
+  Redis не отвечает — новые записи и обработка не запустятся, пока очередь не поднимется.
+</div>
+{% endif %}
+
+<div class="card">
+  <h3>Сервисы</h3>
+  <div class="table-wrap">
+  <table class="kv-table svc-table">
+    <tr><th>Очередь задач</th><td>
+      <span class="badge {{ 'done' if h.queue else 'failed' }}">{{ 'Доступна' if h.queue else 'Недоступна' }}</span>
+    </td></tr>
+    <tr><th>Языковая модель</th><td>
+      {% set l = caps.llm %}
+      {% if l.probe and l.probe.ok %}<span class="badge done">Работает</span>
+      {% elif l.probe %}<span class="badge failed">Не отвечает</span>
+      {% elif l.state == 'not_configured' %}<span class="badge not_configured">Не настроено</span>
+      {% elif l.state == 'misconfigured' %}<span class="badge failed">Ошибка настройки</span>
+      {% else %}<span class="badge pending">Не проверено</span>{% endif %}
+      <span class="muted">сервер={{ l.backend or '—' }}, модель={{ l.model or '—' }}</span>
+      {% if l.probe %}<span class="muted"> · проверка: {{ 'в порядке' if l.probe.ok else l.probe.detail }}{% if l.probe.checked_ts %} · {{ l.probe.checked_ts|msk_iso }}{% endif %}</span>{% endif %}
+    </td></tr>
+    <tr><th>Распознавание речи</th><td>
+      {% set a = caps.asr %}
+      {% if a.probe and a.probe.ok %}<span class="badge done">Работает</span>
+      {% elif a.probe %}<span class="badge failed">Не отвечает</span>
+      {% elif a.state == 'not_configured' %}<span class="badge not_configured">Не настроено</span>
+      {% elif a.state == 'misconfigured' %}<span class="badge failed">Ошибка настройки</span>
+      {% else %}<span class="badge pending">Не проверено</span>{% endif %}
+      <span class="muted">сервер={{ a.backend }}, модель={{ a.model or '—' }}</span>
+      {% if a.probe %}<span class="muted"> · проверка: {{ 'в порядке' if a.probe.ok else a.probe.detail }}{% if a.probe.checked_ts %} · {{ a.probe.checked_ts|msk_iso }}{% endif %}</span>{% endif %}
+    </td></tr>
+    <tr><th>Почта (расписание)</th><td>
+      {% set m = caps.mail %}
+      <span class="badge {{ h.mail_health.state }}">{{ h.mail_health.label }}</span>
+      <span class="muted">сервер={{ m.host or '—' }}, ящик={{ m.mailbox or '—' }}</span>
+      {% if h.mail_health.detail %}<span class="muted"> · {{ h.mail_health.detail }}</span>{% endif %}
+      <a href="/mail">подробнее</a>
+    </td></tr>
+    <tr><th>Выгрузка в шару (SMB)</th><td>
+      {% set e = caps.export %}
+      {% if e.state == 'configured' %}
+        <span class="badge done">Работает</span>
+        <span class="muted">каталог={{ e.path }}</span>
+      {% elif e.state == 'not_configured' %}
+        <span class="badge not_configured">Не настроена</span>
+        <span class="muted">{{ e.detail }}</span>
+      {% elif e.state == 'pending' %}
+        <span class="badge pending">Не проверено</span>
+        <span class="muted">{{ e.detail }}</span>
+      {% else %}
+        <span class="badge failed">Небезопасна</span>
+        <span class="muted">каталог={{ e.path or '—' }} · {{ e.detail }}</span>
+      {% endif %}
+    </td></tr>
+    <tr><th>Ссылки в письмах</th><td>
+      {% set ln = caps.links %}
+      {% if ln.state == 'configured' %}
+        <span class="badge done">В порядке</span>
+        <span class="muted">{{ ln.url }}</span>
+      {% elif ln.state == 'misconfigured' %}
+        <span class="badge failed">Проблема</span>
+        <span class="muted">{{ ln.detail }} ({{ ln.url }})</span>
+      {% else %}
+        <span class="badge not_configured">Не настроено</span>
+        <span class="muted">{{ ln.detail }}</span>
+      {% endif %}
+    </td></tr>
+    <tr><th>Сессия Zoom</th><td>
+      {% if h.zoom_session %}
+        <span class="badge {{ 'done' if h.zoom_session.ok else 'failed' }}">{{ 'В порядке' if h.zoom_session.ok else 'Проблема' }}</span>
+        {% if not h.zoom_session.ok %}<span class="muted">{{ h.zoom_session.detail or 'причина не указана — повторите проверку' }}</span>{% endif %}
+        <span class="muted"> · проверено {{ h.zoom_session.checked_ts|msk }}</span>
+      {% else %}
+        <span class="badge pending">Не проверено</span>
+        <span class="muted">проверка ещё не выполнялась</span>
+      {% endif %}
+    </td></tr>
+  </table>
+  </div>
+  <p class="muted">Страница показывает состояние без синхронных проверок внешних сервисов.
+    Свежую пробу LLM/ASR запускает кнопка «Проверить» на панели управления;
+    машинный ответ — <a href="/health" target="_blank" rel="noopener">/health</a>.</p>
+</div>
+{% endblock %}

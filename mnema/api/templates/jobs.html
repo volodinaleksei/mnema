@@ -7,7 +7,7 @@
 {% if error_text %}<div class="card callout-err">{{ error_text }}</div>{% endif %}
 <div class="card">
   <h3>Запланировать встречу</h3>
-  <form method="post" action="/jobs/create" class="form-row" onsubmit="return validateSchedule(this)">
+  <form method="post" action="/jobs/create" class="form-row schedule-form" onsubmit="return validateSchedule(this)">
     <select name="preset_id" onchange="applyPreset(this)" title="Предопределённая ссылка">
       <option value="">— своя ссылка —</option>
       {% for p in presets %}<option value="{{ p.id }}" data-link="{{ p.meeting_link }}">{{ p.title }}</option>{% endfor %}
@@ -38,7 +38,7 @@
 <div class="card">
   <h3>Начать встречу</h3>
   <p class="muted">Принудительно сразу запустить запись уже идущей встречи.</p>
-  <form method="post" action="/jobs/create" class="form-row" onsubmit="return validateZoomLink(this)">
+  <form method="post" action="/jobs/create" class="form-row start-form" onsubmit="return validateZoomLink(this)">
     <input type="hidden" name="start_now" value="1">
     <select name="preset_id" onchange="applyPreset(this)" title="Предопределённая ссылка">
       <option value="">— своя ссылка —</option>
@@ -68,10 +68,10 @@
   <p class="muted">Предопределённых ссылок пока нет.</p>
   {% endfor %}
   {% if is_admin %}
-  <form method="post" action="/presets/add" class="form-row">
-    <input name="title" placeholder="Название (например: Совет директоров)" required>
+  <form method="post" action="/presets/add" class="form-row preset-add-form">
+    <input name="title" placeholder="Название (например: Gold)" required>
     <input name="meeting_link" placeholder="Ссылка Zoom (или номер встречи)" size="50" required>
-    <input name="pwd" placeholder="Пароль (если в ссылке нет pwd)">
+    <input name="pwd" placeholder="Пароль (необязательно)">
     <button type="submit" class="primary">Добавить ссылку</button>
   </form>
   {% else %}
@@ -95,12 +95,12 @@
 </div>
 {% if jobs %}
 <div class="table-wrap">
-<table>
-<tr><th>№</th><th>Тема</th><th>Встреча Zoom</th><th>Начало (МСК)</th><th>Статус</th><th></th></tr>
+<table class="jobs-table">
+<tr><th>№</th><th>Тема</th><th class="col-zoom">Встреча Zoom</th><th>Начало (МСК)</th><th>Статус</th><th>Действия</th></tr>
 {% for j in jobs %}
 <tr>
  <td><a href="/jobs/{{ j.id }}">{{ j.id }}</a></td>
- <td>{{ j.topic }}</td><td>{{ j.zoom_meeting_id or 'Архив' }}</td><td>{{ j.start_at|msk }}</td>
+ <td>{{ j.topic }}</td><td class="col-zoom">{{ j.zoom_meeting_id or 'Архив' }}</td><td>{{ j.start_at|msk }}</td>
  <td>{{ badge(j.status) }}</td>
  <td class="actions-cell single-line">{% if j.status in ('scheduled','launching','recording','processing','uploading') %}
     <button hx-post="/jobs/{{ j.id }}/cancel" hx-swap="none"

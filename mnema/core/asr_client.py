@@ -11,6 +11,7 @@ import math
 import os
 import time
 import wave
+from bisect import bisect_left, bisect_right
 from pathlib import Path
 
 from . import settings
@@ -66,26 +67,37 @@ def _max_upload_bytes() -> int:
 
 
 def transcribe_segments(wav: Path, vad_segments: list[dict],
-                        degraded: list[float] | None = None) -> list[dict]:
-    """Возвращает [{text, lang, confidence}] параллельно vad_segments.
+                        degraded: list[float] | None = None,
+                        dropped: list[float] | None = None) -> list[dict]:
+    """Возвращает [{text, lang, confidence, engine}] параллельно vad_segments.
 
     degraded (optional, in-out): локальный движок дошёл до куска, который не
     расшифрован после всех повторов, — в список попадают начала пропущенных
     кусков; вызывающий обязан поднять asr_partial, иначе обрезанная
-    стенограмма молча дойдёт до done."""
+    стенограмма молча дойдёт до done.
+
+    dropped (optional, in-out): распознанные сегменты, не пересёкшие ни одно
+    VAD-окно (их текст нигде не будет прочитан) — вызывающий обязан поднять
+    asr_unassigned: раньше такая речь терялась молча.
+
+    engine у результата строки — ФАКТИЧЕСКИЙ движок (gigastt/faster-whisper,
+    «a+b» при смешанных частях), а не глобальный ASR_ENGINE: чанки gigastt
+    деградируют на локальный ASR поштучно, и оператор должен видеть, откуда
+    взялся текст."""
     caps = capability_status()["asr"]
     use_remote = caps["state"] == "configured"
     if use_remote:
         try:
-            return _gigastt_transcribe(wav, vad_segments)
+            return _gigastt_transcribe(wav, vad_segments, dropped)
         except Exception as e:  # noqa: BLE001
             log.warning("remote ASR failed (%s); falling back to faster-whisper", e)
-    return _faster_whisper_transcribe(wav, vad_segments, degraded)
+    return _faster_whisper_transcribe(wav, vad_segments, degraded, dropped)
 
 
-def _gigastt_transcribe(wav: Path, vad_segments: list[dict]) -> list[dict]:
+def _gigastt_transcribe(wav: Path, vad_segments: list[dict],
+                        dropped: list[float] | None = None) -> list[dict]:
     payload = _gigastt_chunks(wav)
-    return _map_verbose_to_segments(payload, vad_segments)
+    return _map_verbose_to_segments(payload, vad_segments, dropped)
 
 
 def _norm_word(w: str) -> str:
@@ -358,7 +370,9 @@ def _local_chunk_fallback(body: bytes, offset: float,
                           rate: int) -> tuple[list[dict], str | None] | None:
     """Расшифровать один chunk локально (faster-whisper) — (сегменты с
     абсолютным временем, язык). None если модель недоступна (тогда поднимем
-    исключение)."""
+    исключение). Каждый сегмент помечается фактическим движком: ветка
+    gigastt деградирует на локальный ASR поштучно, и row.engine обязан это
+    отражать, а не глобальный ASR_ENGINE."""
     raw = _whisper_raw_bytes(body)
     if raw is None:
         return None
@@ -367,6 +381,7 @@ def _local_chunk_fallback(body: bytes, offset: float,
     for s in segs:
         shifted = _shift_segment_time(s, offset)
         if shifted is not None:
+            shifted["engine"] = "faster-whisper"
             out.append(shifted)
     return out, lang
 
@@ -397,10 +412,14 @@ def _gigastt_chunks(wav: Path) -> dict:
         if chunk_frames >= nframes:
             w.rewind()
             remaining = max(1.0, deadline - time.monotonic())
-            return _retrofit_punctuation(
+            payload = _retrofit_punctuation(
                 _gigastt_post_retry(base, headers, model,
                                     _wav_bytes(w.readframes(nframes), nch, sw, rate),
                                     timeout=min(600.0, remaining)))
+            eng = engine_name()
+            return dict(payload,
+                        segments=[dict(s, engine=eng)
+                                  for s in (payload.get("segments") or [])])
 
         raw: list[dict] = []
         lang = None
@@ -419,9 +438,11 @@ def _gigastt_chunks(wav: Path) -> dict:
                 payload = _retrofit_punctuation(
                     _gigastt_post_retry(base, headers, model, body,
                                         timeout=min(600.0, remaining)))
+                eng = engine_name()
                 for s in payload.get("segments") or []:
                     shifted = _shift_segment_time(s, offset)
                     if shifted is not None:
+                        shifted["engine"] = eng
                         raw.append(shifted)
                 lang = lang or payload.get("language")
             except Exception as e:  # noqa: BLE001
@@ -447,33 +468,37 @@ def _dedupe_segments(raw: list[dict]) -> list[dict]:
     Сравнение со ВСЕМИ уже оставленными пересекающимися сегментами (не
     только с последним): при разошедшихся границах фразы двух смежных
     чанков дубль мог стоять не рядом в порядке сортировки и молча
-    удваивать текст у границы."""
+    удваивать текст у границы.
+
+    Линейный скан сохранён сознательно: kept-список не обязан дизъюнктен
+    (две части одной фразы живут перекрываясь) — бисекция по нему была бы
+    неверна; удешевление — границы держатся параллельными числовыми
+    массивами, внутренний цикл больше не парсит float заново."""
     out: list[dict] = []
+    ks: list[float] = []
+    ke: list[float] = []
     for s in sorted(raw, key=lambda x: (x.get("start", 0), x.get("end", 0))):
         st, en = _fnum(s.get("start", 0)), _fnum(s.get("end", 0))
         if st is None or en is None:
             continue
         dup_idx = None
-        for i, prev in enumerate(out):
-            ps = _fnum(prev.get("start", 0))
-            pe = _fnum(prev.get("end", 0))
-            if ps is None or pe is None:
-                continue
-            ov = min(pe, en) - max(ps, st)
-            dur_prev = max(pe - ps, 1e-9)
+        for i in range(len(ks)):
+            ov = min(ke[i], en) - max(ks[i], st)
+            dur_prev = max(ke[i] - ks[i], 1e-9)
             dur_s = max(en - st, 1e-9)
             if ov > 0 and ov >= 0.85 * min(dur_prev, dur_s):
                 dup_idx = i
                 break
         if dup_idx is not None:
-            prev_s = _fnum(out[dup_idx].get("start", 0)) or 0.0
-            prev_e = _fnum(out[dup_idx].get("end", 0)) or 0.0
-            if (en - st) > (prev_e - prev_s):
+            if (en - st) > (ke[dup_idx] - ks[dup_idx]):
                 out[dup_idx] = s
+                ks[dup_idx], ke[dup_idx] = st, en
             continue
         out.append(s)
-    out.sort(key=lambda x: (x.get("start", 0), x.get("end", 0)))
-    return out
+        ks.append(st)
+        ke.append(en)
+    order = sorted(range(len(out)), key=lambda i: (ks[i], ke[i]))
+    return [out[i] for i in order]
 
 
 def _wav_bytes(frames: bytes, nch: int, sw: int, rate: int) -> bytes:
@@ -486,7 +511,8 @@ def _wav_bytes(frames: bytes, nch: int, sw: int, rate: int) -> bytes:
     return buf.getvalue()
 
 
-def _map_verbose_to_segments(payload: dict, vad_segments: list[dict]) -> list[dict]:
+def _map_verbose_to_segments(payload: dict, vad_segments: list[dict],
+                             dropped: list[float] | None = None) -> list[dict]:
     """Соотнести ASR-сегменты с VAD: каждый ASR-сегмент назначается одному
     VAD-сегменту (макс. пересечение), тексты в одном VAD склеиваются по
     времени. Раньше брался только 'лучший' пересек — слова губились, а
@@ -495,21 +521,38 @@ def _map_verbose_to_segments(payload: dict, vad_segments: list[dict]) -> list[di
     Для каждого VAD-ряда сохраняется `parts` — входящие ASR-сегменты
     с их собственными таймстампами: границы говорящих (diar turns) лежат
     между ними, поэтому без них фраза второго голоса при склейке пропадает
-    как одна реплика одного человека."""
+    как одна реплика одного человека.
+
+    `engine` ряда — движки всех назначенных сегментов, через '+' при смешанной
+    фразе («faster-whisper+gigastt»): чанки gigastt деградируют на локальный
+    ASR поштучно, и row.engine обязан отражать источник текста, а не
+    глобальный ASR_ENGINE. Начало сегмента, не пересёкшего ни одно окно,
+    кладётся в `dropped` (вызыватель пишет asr_unassigned) — раньше такая
+    речь терялась молча."""
     raw = sorted(payload.get("segments") or [],
                  key=lambda r: (r.get("start", 0), r.get("end", 0)))
     lang = payload.get("language")
+    order = sorted(range(len(vad_segments)),
+                   key=lambda i: vad_segments[i]["t_start"])
+    starts = [float(vad_segments[i]["t_start"]) for i in order]
+    ends = [float(vad_segments[i]["t_end"]) for i in order]
     texts: list[list[str]] = [[] for _ in vad_segments]
     parts: list[list[dict]] = [[] for _ in vad_segments]
     logprobs: list[list[float]] = [[] for _ in vad_segments]
+    engs: list[set[str]] = [set() for _ in vad_segments]
     for r in raw:
         rs, re = _fnum(r.get("start", 0)), _fnum(r.get("end", 0))
         if rs is None or re is None:
             continue  # не-число/NaN/Infinity: сегмент внешнего ASR отброшен
         r = dict(r, start=rs, end=re)
-        idx = _owner_vad(r, vad_segments)
+        idx = _owner_vad(rs, re, starts, ends, order)
         if idx is None:
+            if dropped is not None:
+                dropped.append(rs)
             continue
+        eng = r.get("engine")
+        if isinstance(eng, str) and eng:
+            engs[idx].add(eng)
         t = (r.get("text") or "").strip()
         if t:
             texts[idx].append(t)
@@ -543,19 +586,28 @@ def _map_verbose_to_segments(payload: dict, vad_segments: list[dict]) -> list[di
         conf = _conf_from_logprob(sum(lp) / len(lp)) if lp else None
         out.append({"text": " ".join(texts[i]).strip(),
                     "lang": lang, "confidence": conf,
-                    "parts": parts[i] or None})
+                    "parts": parts[i] or None,
+                    "engine": "+".join(sorted(engs[i])) or None})
     return out
 
 
-def _owner_vad(raw_seg: dict, vad_segments: list[dict]) -> int | None:
-    """Индекс VAD-сегмента с наибольшим пересечением (0 overlap -> None)."""
-    rs, re = raw_seg["start"], raw_seg["end"]
-    best, best_ov = None, 0.0
-    for i, seg in enumerate(vad_segments):
-        ov = min(re, seg["t_end"]) - max(rs, seg["t_start"])
+def _owner_vad(rs: float, re: float, starts: list[float], ends: list[float],
+               order: list[int]) -> int | None:
+    """Индекс VAD-окна с наибольшим пересечением с [rs, re] (overlap <= 0 ->
+    None).
+
+    VAD-окна дизъюнктны и идут по времени, поэтому вместе с start отсортированы
+    и end, и кандидатов отсекают два бисекта: первые окна с end >= rs и start
+    до re. Прежний скан всех окон на каждый ASR-сегмент был O(V*A) на встречу
+    и на многочасовой записи съедал заметное время воркера."""
+    lo = bisect_left(ends, rs)
+    hi = bisect_right(starts, re)
+    best_pos, best_ov = None, 0.0
+    for p in range(lo, hi):
+        ov = min(ends[p], re) - max(starts[p], rs)
         if ov > best_ov:
-            best, best_ov = i, ov
-    return best
+            best_pos, best_ov = p, ov
+    return None if best_pos is None else order[best_pos]
 
 
 def _conf_from_logprob(v: float) -> float | None:
@@ -648,7 +700,8 @@ def _local_chunk_retry(body: bytes, offset: float,
 
 
 def _faster_whisper_transcribe(wav: Path, vad_segments: list[dict],
-                               degraded: list[float] | None = None) -> list[dict]:
+                               degraded: list[float] | None = None,
+                               dropped: list[float] | None = None) -> list[dict]:
     """Локальный fallback по кускам: не декодирует всю встречу в память.
 
     Раньше model.transcribe(str(wav)) читал весь WAV, и длинная запись
@@ -657,7 +710,8 @@ def _faster_whisper_transcribe(wav: Path, vad_segments: list[dict],
     (absolute offset), а при сбое куска уже расшифрованные куски сохраняются
     и начало куска попадает в `degraded` (вызыватель пишет asr_partial —
     иначе обрезанная стенограмма молча доходила бы до done). Не-WAV/нечитаемый
-    контейнер — старый путь целиком (файл не PCM)."""
+    контейнер — старый путь целиком (файл не PCM). Каждый сегмент помечается
+    движком «faster-whisper»: row.engine обязан отражать источник текста."""
     model = _whisper_model()
     if model is None:
         # Пустой список текстов раньше выглядел как успешный ASR и job
@@ -695,11 +749,12 @@ def _faster_whisper_transcribe(wav: Path, vad_segments: list[dict],
         try:
             seg_iter, info = model.transcribe(str(wav), vad_filter=False,
                                               word_timestamps=True)
-            raw = [_whisper_seg_dict(s) for s in seg_iter]
+            raw = [dict(_whisper_seg_dict(s), engine="faster-whisper")
+                   for s in seg_iter]
             lang = getattr(info, "language", None)
         except Exception as e2:  # noqa: BLE001
             raise RuntimeError(
                 f"faster-whisper transcription failed: {e2}") from e2
     return _map_verbose_to_segments({"segments": raw,
                                      "language": lang or "ru"},
-                                    vad_segments)
+                                    vad_segments, dropped)

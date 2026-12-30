@@ -253,7 +253,7 @@ def test_run_asr_text_reports_partial(db, monkeypatch):
 
     import mnema.core.asr_client as ac
 
-    def fake(wav, vad, degraded):
+    def fake(wav, vad, degraded, dropped):
         degraded.append(30.0)
         return [{"text": "pervaya", "lang": "ru", "confidence": None,
                  "parts": None}]
@@ -268,14 +268,15 @@ def test_run_asr_text_reports_partial(db, monkeypatch):
     assert any("не расшифровано" in (d or "") for _n, d in evs)
 
 
-def test_run_asr_text_fails_on_segment_change_during_asr(db, monkeypatch):
+def test_run_asr_text_silent_on_segment_change_during_asr(db, monkeypatch):
     """Регресс аудита: результат ASR связывается со строками сегментов по
     id, захваченным ДО транскрибации. Если набор сегментов изменился,
-    пока шла расшифровка (параллельный prep пересоздал строки), ветка
-    обязана упасть, а не писать текст в чужие/обрезанные строки
-    (zip молча обрезал бы или смешал бы пары)."""
+    пока шла расшифровка (rerun prep пересоздал строки), устаревшая ветка
+    обязана уйти молча: живой прогон пересоздаёт результат с нуля.
+    Прежний raise валил job в failed(asr_error) вместо ожидания
+    результата живого прогона (zip молча обрезал бы или смешал пары)."""
     from mnema.core.db import get_session
-    from mnema.core.models import Job, Segment
+    from mnema.core.models import Job, Segment, SessionEvent
     from mnema.worker import tasks
     jid = _mkjob()
     job_dir = Path(db) / "jobs" / str(jid)
@@ -288,7 +289,7 @@ def test_run_asr_text_fails_on_segment_change_during_asr(db, monkeypatch):
 
     import mnema.core.asr_client as ac
 
-    def fake(wav, vad, degraded):
+    def fake(wav, vad, degraded, dropped):
         # параллельный prep пересоздал сегменты во время ASR
         with get_session() as s:
             s.query(Segment).filter(Segment.job_id == jid).delete()
@@ -298,12 +299,14 @@ def test_run_asr_text_fails_on_segment_change_during_asr(db, monkeypatch):
                 {"text": "two", "lang": "ru", "confidence": None}]
 
     monkeypatch.setattr(ac, "transcribe_segments", fake)
-    with pytest.raises(RuntimeError, match="изменились"):
-        tasks.run_asr_text(jid)
+    tasks.run_asr_text(jid)  # не бросает: живой прогон перезапишет сам
     with get_session() as s:
-        assert s.get(Job, jid).status == "failed"
+        assert s.get(Job, jid).status == "processing"
         segs = s.query(Segment).filter(Segment.job_id == jid).all()
         assert all(seg.text == "" for seg in segs)
+        evs = [e.event for e in s.query(SessionEvent)
+               .filter_by(job_id=jid).all()]
+        assert "asr_done" not in evs
 
 
 def test_run_asr_text_skips_write_when_cancelled_during_asr(db, monkeypatch):
@@ -324,7 +327,7 @@ def test_run_asr_text_skips_write_when_cancelled_during_asr(db, monkeypatch):
 
     import mnema.core.asr_client as ac
 
-    def fake(wav, vad, degraded):
+    def fake(wav, vad, degraded, dropped):
         # встречу отменили, пока шла транскрибация
         with get_session() as s:
             s.get(Job, jid).status = "cancelled"

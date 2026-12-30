@@ -223,8 +223,10 @@ def cosine(a: list[float], b: list[float]) -> float:
 
 
 def thresholds() -> tuple[float, float]:
-    t_conf = float(settings.get("SPEAKER_T_CONFIRM", "0.65") or 0.65)
-    t_hint = float(settings.get("SPEAKER_T_HINT", "0.45") or 0.45)
+    # get_float, а не float(get(...)): мусорное значение порога в панели
+    # настроек не должно ронять speaker-ветку ValueError на ровном месте
+    t_conf = settings.get_float("SPEAKER_T_CONFIRM", 0.65)
+    t_hint = settings.get_float("SPEAKER_T_HINT", 0.45)
     return t_conf, t_hint
 
 

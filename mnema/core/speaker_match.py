@@ -316,6 +316,23 @@ def run_speaker(job_id: int) -> None:
                             existing.answered_by = "voiceprint"
                             existing.answered_ts = datetime.now(timezone.utc)
                             _bump_auto_confirmed(s, profile)
+                elif (existing.status == "confirmed"
+                      and existing.answered_by == "voiceprint" and not auto):
+                    # подтверждение прошлого автопрогона: перематчинг (свежий
+                    # центроид после backfill/резки) больше не подтверждает
+                    # кластер — заявка открывается обратно. Оставленная
+                    # confirmed делала review_requests_resolved истинной, и
+                    # job молча уходил в done с безымянными сегментами
+                    if tiny:
+                        existing.status = "superseded"
+                        existing.answered_ts = datetime.now(timezone.utc)
+                    else:
+                        existing.status = "pending"
+                        existing.answered_by = None
+                        existing.answered_ts = None
+                        if profile is not None:
+                            existing.candidate_profile_id = profile.id
+                        existing.similarity = sim
             elif not (tiny and not auto):
                 rv = ReviewRequest(job_id=job_id, cluster_label=label,
                                    candidate_profile_id=(profile.id if verdict in ("auto", "hint") and profile else None),
@@ -642,6 +659,18 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
             extract_wav_slice(wav, t0, t1, Path(tf.name))
             return compute_embedding_for_file(Path(tf.name))
 
+    match_memo: dict[str, tuple] = {}
+
+    def match_for(label: str):
+        """match_cluster центроида один раз на кластер (memo): name_for и
+        ensure_review иначе перематчили бы одну метру на каждую фразу —
+        по полному проходу cosine по реестру на каждое перенесённое слово."""
+        if label not in match_memo:
+            cen = centroids.get(label)
+            match_memo[label] = (match_cluster(cen) if cen
+                                 else ("unresolved", None, 0.0))
+        return match_memo[label]
+
     def classify(part_emb: list[float], base: str) -> str | None:
         """Кластер фразы: свой при cs>=keep; иначе — подошедший чужой
         (cs>=match_min и с отрывом от своего); None если ни на кого не похожа."""
@@ -664,10 +693,9 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
         остаться на уточнении (как в основном цикле run_speaker)."""
         if label in name_map:
             return name_map[label]
-        if centroids.get(label):
-            verdict, profile, _sim = match_cluster(centroids[label])
-            if profile and verdict in ("auto", "hint"):
-                return profile.employee_name, "voiceprint", verdict == "hint"
+        verdict, profile, _sim = match_for(label)
+        if profile and verdict in ("auto", "hint"):
+            return profile.employee_name, "voiceprint", verdict == "hint"
         return None, "unresolved", False
 
     def needs_review_for(label: str, dur: float, source: str,
@@ -702,10 +730,8 @@ def phrase_resort(s, job_id: int, wav: Path, segs: list,
             ReviewRequest.cluster_label == label)).first()
         if dup is not None:
             return
-        profile, sim, auto = None, 0.0, False
-        if centroids.get(label):
-            verdict, profile, sim = match_cluster(centroids[label])
-            auto = verdict == "auto" and profile is not None
+        verdict, profile, sim = match_for(label)
+        auto = verdict == "auto" and profile is not None
         s.add(ReviewRequest(
             job_id=job_id, cluster_label=label,
             candidate_profile_id=(profile.id if profile else None),

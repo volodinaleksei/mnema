@@ -117,7 +117,8 @@ def run_orchestrate(job_id: int) -> None:
 # resort молча пропускался бы по «уже готовому» asr_done. run_prep чистит
 # их до пересоздания сегментов; пользовательские записи журнала не трогаем.
 _STALE_PIPELINE_EVENTS = ("vad_start", "vad_done", "asr_start", "asr_done",
-                          "asr_partial", "diar_start", "diar_done",
+                          "asr_partial", "asr_unassigned", "diar_start",
+                          "diar_done",
                           "diar_failed", "diar_merge", "voiceprint_start",
                           "voiceprint_done", "phrase_resort_wait",
                           "phrase_resort", "phrase_backfill_error",
@@ -261,7 +262,8 @@ def run_asr_text(job_id: int) -> None:
         vad = [{"t_start": s.t_start, "t_end": s.t_end} for s in segs]
         seg_ids = [s.id for s in segs]
         degraded: list[float] = []
-        results = transcribe_segments(wav, vad, degraded)
+        dropped: list[float] = []
+        results = transcribe_segments(wav, vad, degraded, dropped)
         if not _job_still_processing(job_id):
             # отмена пришла, пока шла расшифровка: в терминальную встречу
             # текст не пишем (гард на входе длинной транскрибации недостаточен)
@@ -272,16 +274,20 @@ def run_asr_text(job_id: int) -> None:
                              .order_by(Segment.t_start, Segment.id)).all()
             if [r.id for r in rows] != seg_ids:
                 # набор сегментов изменился, пока шла транскрибация
-                # (параллельный prep/результат): zip молча обрезал бы или
-                # смешал строки — лучше уронить ветку, чем записать чужой текст
-                raise TaskFailure(
-                    "asr_error",
-                    f"сегменты job {job_id} изменились во время ASR — "
-                    "результат не привязывается к строкам")
+                # (параллельный rerun prep пересоздал строки): zip молча
+                # обрезал бы или смешал строки. Прежний raise валил job в
+                # failed(asr_error), хотя живой прогон пересоздаёт результат
+                # с нуля — устаревшая ветка просто уходит молча
+                log.warning("job %s: сегменты изменились во время ASR — "
+                            "результат ветки не привязывается к строкам",
+                            job_id)
+                return
             for row, txt in zip(rows, results):
                 row.text = txt.get("text", "")
                 row.lang = txt.get("lang")
-                row.engine = engine
+                # фактический движок строки (чанки gigastt деградируют на
+                # локальный ASR поштучно); без метки — глобальный ASR_ENGINE
+                row.engine = txt.get("engine") or engine
                 row.confidence = txt.get("confidence")
                 row.asr_json = txt.get("parts")
             if degraded:
@@ -293,6 +299,14 @@ def run_asr_text(job_id: int) -> None:
                     detail=f"не расшифровано кусков: {len(degraded)}; "
                            f"с секунд: "
                            f"{', '.join(str(round(x)) for x in degraded[:8])}"))
+            if dropped:
+                # распознаваемая речь не попала ни в одно VAD-окно: текст
+                # нигде не прочитан — молчаливая потеря реплик, теперь событие
+                s.add(SessionEvent(
+                    job_id=job_id, event="asr_unassigned",
+                    detail=f"сегменты вне VAD-окон: {len(dropped)}; "
+                           f"с секунд: "
+                           f"{', '.join(str(round(x)) for x in dropped[:8])}"))
             s.add(SessionEvent(job_id=job_id, event="asr_done",
                                detail=f"движок: {engine}"))
             s.commit()
@@ -315,6 +329,7 @@ def run_speaker_id(job_id: int) -> None:
         if not segs:
             return
         vad = [{"t_start": s.t_start, "t_end": s.t_end} for s in segs]
+        seg_ids = [s.id for s in segs]
         from ..core.diarize import diarize_with_turns, speaker_hint_for
         with get_session() as s:
             s.add(SessionEvent(job_id=job_id, event="diar_start",
@@ -342,6 +357,14 @@ def run_speaker_id(job_id: int) -> None:
         with get_session() as s:
             rows = s.scalars(select(Segment).where(Segment.job_id == job_id)
                              .order_by(Segment.t_start, Segment.id)).all()
+            if [r.id for r in rows] != seg_ids:
+                # набор сегментов изменился, пока шла диаризация (rerun prep
+                # пересоздал строки): метки labels[i] разъехались бы с
+                # строками по индексу. Как и в ASR-ветке, устаревшая ветка
+                # уходит молча — живой прогон пересоздаёт результат с нуля
+                log.warning("job %s: сегменты изменились во время диаризации — "
+                            "метки ветки не привязываются к строкам", job_id)
+                return
             for i, row in enumerate(rows):
                 label = labels[i] if i < len(labels) else "SPEAKER_UNKNOWN"
                 if row.speaker_source in ("voice_mix", "voice_skip"):
@@ -454,7 +477,9 @@ def _route_awaiting_review_if_unresolved(job_id: int) -> bool:
     if review_requests_resolved(job_id):
         return False
     import datetime as dt
-    hours = int(settings.get("REVIEW_TIMEOUT_HOURS", "48") or 48)
+    # get_int, а не int(get(...)): мусорное значение в панели настроек не
+    # должно ронять ветку ValueError на ровном месте
+    hours = settings.get_int("REVIEW_TIMEOUT_HOURS", 48)
     with get_session() as s:
         job = s.get(Job, job_id)
         job.review_deadline = (dt.datetime.now(dt.timezone.utc)
@@ -918,7 +943,11 @@ def run_repair_profiles() -> None:
     if len(candidates) > len(ids):
         from ..core.queue import enqueue_job
         try:
-            enqueue_job("speaker", "mnema.worker.tasks.run_repair_profiles")
+            # как у остальных постановок repair (кнопка, авторемонт):
+            # идемпотентно — стоящая в очереди или уже выполняющаяся копия
+            # не удваивает тяжёлую пересборку эталонов
+            enqueue_job("speaker", "mnema.worker.tasks.run_repair_profiles",
+                        dedupe=True, dedupe_started=True)
         except Exception as e:  # noqa: BLE001 — остаток подхватит maintenance
             log.warning("repair continuation enqueue failed: %s", e)
     log.info("repair profiles: обработано %s, осталось %s",
@@ -1063,7 +1092,11 @@ def _write_steno(job_id: int, p: dict) -> Path:
                 bool(seg.needs_review) and not getattr(seg, "two_voices", False))
              else "")
         lines.append(f"{_fmt(seg.t_start)} {speaker_display(seg)}{tag}: {seg.text}")
-    p["steno"].write_text("\n".join(lines), encoding="utf-8")
+    # атомарно (.part + rename): kill воркера посреди записи не оставит
+    # обрезанный steno.md, который export зеркалит в шару как готовый
+    tmp = p["steno"].with_name(p["steno"].name + ".part")
+    tmp.write_text("\n".join(lines), encoding="utf-8")
+    os.replace(tmp, p["steno"])
     with get_session() as s:
         s.add(SessionEvent(job_id=job_id, event="steno_done",
                            detail=str(p["steno"])))

@@ -170,7 +170,7 @@ def env(tmp_path, monkeypatch):
     import mnema.core.asr_client as ac
     monkeypatch.setattr(
         ac, "transcribe_segments",
-        lambda wav, vad, degraded=None: [
+        lambda wav, vad, degraded=None, dropped=None: [
             {"text": "slova", "lang": "ru", "confidence": 0.9} for _ in vad])
     return tmp_path
 
@@ -237,7 +237,7 @@ def test_asr_branch_persists_parts(env, monkeypatch):
     parts = [{"s": 0.5, "e": 1.5, "t": "slova"}]
     monkeypatch.setattr(
         ac, "transcribe_segments",
-        lambda wav, vad, degraded=None: [
+        lambda wav, vad, degraded=None, dropped=None: [
             {"text": "slova", "lang": "ru", "confidence": 0.9,
              "parts": list(parts)} for _ in vad])
     _mkjob_with_segs()

@@ -53,12 +53,19 @@ def mean_embedding(vecs: list[list[float]]) -> list[float] | None:
 
     Векторы другой размерности (легаси 32-D hash-stub'ы, появившиеся
     старым api-без-pyannote) пропускаются: `v[i]` по первому вектору
-    уехал бы их в среднее и портил кеш эмбеддинга."""
+    уехал бы их в среднее и портил кеш эмбеддинга.
+
+    Размерность выбирает общий `_modal_dimension` (та же семантика, что у
+    centroid_from_embeddings): при равенстве частот — первая встреченная,
+    а не max(set(...)), где порядок перебора зависел от хэша и tie-break
+    разъезжался между прогонами."""
     if not vecs:
         return None
-    dims = [len(v) for v in vecs]
-    dim = max(set(dims), key=dims.count)
-    use = [v for v in vecs if len(v) == dim]
+    from .speaker_match import _modal_dimension
+    dim = _modal_dimension(vecs)
+    if not dim:
+        return None
+    use = [v for v in vecs if v and len(v) == dim]
     return _l2_normalize([sum(v[i] for v in use) / len(use) for i in range(dim)])
 
 

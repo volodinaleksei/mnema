@@ -65,6 +65,7 @@ def build_stages(job_id: int) -> list[dict]:
     vad_done = has("vad_done")
     asr_done = has("asr_done")
     diar_done = has("diar_done")
+    diar_failed = has("diar_failed")
     vp_done = has("voiceprint_done")
 
     states: dict[str, str] = {}
@@ -125,6 +126,11 @@ def build_stages(job_id: int) -> list[dict]:
         states["voiceprint"] = "done"
     elif failed_stage == "speaker":
         states["voiceprint"] = "failed"
+    elif diar_failed:
+        # диаризация недоступна/сорвалась: voiceprint не запускался вовсе
+        # (один общий кластер схлопнул бы все голоса) — имена вынесены
+        # оператору, стадия честно «пропущена», а не «в ожидании»
+        states["voiceprint"] = "skipped"
     elif diar_done and (status in ("awaiting_review", "done") or reviews_open):
         states["voiceprint"] = "done"
     elif status == "processing" and diar_done:

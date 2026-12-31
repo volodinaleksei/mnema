@@ -176,9 +176,12 @@ def _attach_top_level_words(payload: dict) -> dict:
 
 
 def _retrofit_punctuation(payload: dict) -> dict:
-    """gigastt в verbose_json держит segments[].text сырым (без пунктуации и
-    регистра) - переносом, ITN и пунктуация привьются только к top-level 'text'
-    (docs/api.md gigastt).
+    """gigastt v3-rnnt в verbose_json держит segments[].text сырым (без
+    пунктуации и регистра) - переносом, ITN и пунктуация привьются только к
+    top-level 'text' (docs/api.md gigastt). У v4/e2e-профилей наоборот: текст
+    уже нормализован у источника, но verbose_json там не отдаётся вовсе
+    (OpenAI-роут v4: только json/text/srt/vtt), поэтому retrofit жив только
+    на v3-пути.
 
     Линейное двухточечное выравнивание сырых слов с токенами top-level
     text по скелетам (регистр/пунктуация не важны): совпавший токен

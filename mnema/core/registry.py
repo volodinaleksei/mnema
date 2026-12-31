@@ -491,8 +491,12 @@ REGISTRY: tuple[Block, ...] = (
             readers="worker:asr", when="gigastt с API_TOKEN",
             if_empty="без auth"),
         Key("ASR_MODEL", CAPABILITY, "ml_ctc_large", capability="asr",
-            readers="worker:asr", when="выбор модели gigastt",
-            if_empty="ml_ctc_large"),
+            readers="worker:asr", when="выбор модели ASR; v3-роут gigastt поле model "
+            "игнорирует — голов выбран на сервере (gigaam-v3-rnnt)",
+            if_empty="ml_ctc_large",
+            comment="значение решает только для faster-whisper-fallback: "
+                   "ml_ctc/ml_ctc_large → WHISPER_FALLBACK_MODEL; у v4-профилей "
+                   "model, наоборот, обязателен и точен (не подключены)"),
         Key("ASR_MAX_UPLOAD_MB", DEFAULTED, "40",
             readers="worker:asr", when="gigastt >=2.21 (GIGASTT_BODY_LIMIT_BYTES=1 GiB)",
             if_empty="40 MB (чанкование)"),
